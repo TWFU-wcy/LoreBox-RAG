@@ -23,6 +23,7 @@
       '<symbol id="ico-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></symbol>' +
       '<symbol id="ico-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></symbol>' +
       '<symbol id="ico-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>' +
+      '<symbol id="ico-arrow-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="m18 13-6 6-6-6"/></symbol>' +
     '</defs></svg>';
   document.body.insertAdjacentHTML("afterbegin", ICON_SPRITE);
 
@@ -44,6 +45,7 @@
   var shortcutCloseBtn = document.getElementById("shortcutCloseBtn");
 
   var chatScroll = document.getElementById("chatScroll");
+  var scrollBottomBtn = document.getElementById("scrollBottomBtn");
   var welcomeView = document.getElementById("welcomeView");
   var welcomeTitle = document.getElementById("welcomeTitle");
   var welcomeDesc = document.getElementById("welcomeDesc");
@@ -385,6 +387,7 @@
     optionBar.classList.remove("show");
     optionBar.innerHTML = "";
     renderEvidencePanel([], "", []);
+    updateScrollBottomBtn();
     promptInput.focus();
   }
 
@@ -1136,8 +1139,13 @@
     var lastRenderTs = 0;
 
     function renderNow(mdText, streaming) {
+      var shouldStick = isNearBottom(120);
       bodyEl.innerHTML = solver.renderMarkdownSafe(mdText);
       enhanceRenderedBody(bodyEl, streaming);
+      if (shouldStick) {
+        chatScroll.scrollTop = chatScroll.scrollHeight;
+      }
+      updateScrollBottomBtn();
     }
 
     function scheduleRender(mdText, force) {
@@ -1714,7 +1722,47 @@
       closeAllCustomSelects(false);
     }
   });
-  window.addEventListener("resize", function () { closeAllCustomSelects(false); });
+  window.addEventListener("resize", function () {
+    closeAllCustomSelects(false);
+    updateScrollBottomBtn();
+  });
+
+  // 跳转到最新内容（回到底部）悬浮按钮联动
+  var scrollBtnHideTimer = null;
+  function isNearBottom(threshold) {
+    var limit = typeof threshold === "number" ? threshold : 120;
+    return (chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight) <= limit;
+  }
+
+  function updateScrollBottomBtn() {
+    if (!scrollBottomBtn) return;
+    var hasMessages = messageList.children.length > 0;
+    var shouldShow = hasMessages && !isNearBottom(120);
+    if (shouldShow) {
+      if (scrollBtnHideTimer) { clearTimeout(scrollBtnHideTimer); scrollBtnHideTimer = null; }
+      if (scrollBottomBtn.hidden) {
+        scrollBottomBtn.hidden = false;
+        requestAnimationFrame(function () { scrollBottomBtn.classList.add("show"); });
+      } else {
+        scrollBottomBtn.classList.add("show");
+      }
+    } else {
+      scrollBottomBtn.classList.remove("show");
+      if (!scrollBottomBtn.hidden && !scrollBtnHideTimer) {
+        scrollBtnHideTimer = setTimeout(function () {
+          scrollBtnHideTimer = null;
+          if (!scrollBottomBtn.classList.contains("show")) scrollBottomBtn.hidden = true;
+        }, 160);
+      }
+    }
+  }
+
+  chatScroll.addEventListener("scroll", updateScrollBottomBtn, { passive: true });
+  if (scrollBottomBtn) {
+    scrollBottomBtn.addEventListener("click", function () {
+      chatScroll.scrollTo({ top: chatScroll.scrollHeight, behavior: "smooth" });
+    });
+  }
 
   enhanceSelect(packSelect, { variant: "pack", placement: "down" });
   enhanceSelect(modeSelect, { variant: "mini", placement: "up" });
