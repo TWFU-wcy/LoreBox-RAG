@@ -1,4 +1,4 @@
-# LoreBox RAG（知匣）v0.3.1
+# LoreBox RAG（知匣）
 
 > **Offline Hybrid RAG Workbench** · 本地小模型底座 + 可热插拔 RAG 知识库工作台
 
@@ -30,7 +30,7 @@
 
 ### 1. 准备运行组件（不入库）
 
-为保持仓库精简，以下大体积运行组件未提交到 Git。请从本仓库 **[GitHub Releases（`v0.3.1`）](https://github.com/TWFU-wcy/LoreBox-RAG/releases/tag/v0.3.1)** 直接下载运行组件压缩包 **[`LoreBox-RAG-v0.3.1-runtime-win-x64.zip`](https://github.com/TWFU-wcy/LoreBox-RAG/releases/download/v0.3.1/LoreBox-RAG-v0.3.1-runtime-win-x64.zip)**，将其解压到**仓库根目录**（合并覆盖 `bin/` 与 `web/assets/`，即可落到对应位置；压缩包内不含 `.gguf` 模型与完整知识库）：
+为保持仓库精简，以下大体积运行组件未提交到 Git。请前往本仓库 **[GitHub Releases（Latest）](https://github.com/TWFU-wcy/LoreBox-RAG/releases/latest)** 下载其中的 Windows x64 运行组件压缩包（`LoreBox-RAG-*-runtime-win-x64.zip`），将其解压到**仓库根目录**（合并覆盖 `bin/` 与 `web/assets/`，即可落到对应位置；压缩包内不含 `.gguf` 模型与完整知识库）：
 
 | 解压后本地路径 | 内容 | 官方来源 |
 | :--- | :--- | :--- |
@@ -55,7 +55,7 @@
 2. 在顶部下拉框随时切换知识库，或切换到「无知识库 · 纯本地模型对话」。
 3. 使用完毕后双击 **`LoreBox_停止.bat`** 安全退出。
 
-## 核心特性（v0.3.1 通用底座架构）
+## 核心特性
 
 - **底座与知识库彻底解耦**：
   - 前端为极简模块化双栏工作台（`web/index.html`），支持顶部下拉**秒级热切换知识库**（无需重启 `llama-server.exe`）与纯本地对话模式。
@@ -117,7 +117,7 @@ LoreBox_RAG/
 ├── tests/
 │   └── test_lorebox_v2.js        # 核心引擎与 Markdown 渲染测试
 ├── docs/
-│   ├── ARCHITECTURE.md           # v0.3.1 架构与模块详解
+│   ├── ARCHITECTURE.md           # 架构与模块详解
 │   └── ROADMAP.md                # 完成度与后续规划
 ├── LICENSE                       # MIT License (Copyright (c) 2026 @TWFU-wcy)
 └── THIRD_PARTY_NOTICES.md        # 第三方组件与模型许可说明

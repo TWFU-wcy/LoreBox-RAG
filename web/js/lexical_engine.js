@@ -1,4 +1,4 @@
-// LoreBox RAG v0.3.1 — 通用词法检索与 RRF 混合融合引擎
+// LoreBox RAG — 通用词法检索与 RRF 混合融合引擎
 // 支持加载知识库专属 anchors.json，也支持零词典自动通用分词（BM25/IDF + RRF）
 (function (root) {
   "use strict";

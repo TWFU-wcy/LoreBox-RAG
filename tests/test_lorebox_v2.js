@@ -1,4 +1,4 @@
-// LoreBox RAG v0.3.1 全面单元测试与知识库完整性校验套件
+// LoreBox RAG 全面单元测试与知识库完整性校验套件
 const fs = require("fs");
 const path = require("path");
 const { createLexicalEngine } = require("../web/js/lexical_engine.js");
@@ -216,4 +216,4 @@ assert(qObserver.results.some((r) => /enable_consensus=false/.test(r.item.text |
 const qGrep = lexOps.search("查看节点进程 grep -v grep connected +++ 日志", { maxResults: 5 });
 assert(qGrep.results.some((r) => /grep -v grep/.test(r.item.text || "")), "standard process/log check command retrieved from placeholder KB");
 
-console.log("[ALL 12 LOREBOX V0.3.1 TESTS PASSED]");
+console.log("[ALL 12 LOREBOX TESTS PASSED]");

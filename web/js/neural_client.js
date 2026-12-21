@@ -1,4 +1,4 @@
-// LoreBox RAG v0.3.1 — 主线程 Neural Worker 客户端 + 查询级 LRU 缓存
+// LoreBox RAG — 主线程 Neural Worker 客户端 + 查询级 LRU 缓存
 // 彻底消除列表检索与 AI RAG 之间的重复 BGE 编码，支持知识库向量秒级热切换
 (function (root) {
   "use strict";

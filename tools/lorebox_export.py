@@ -23,7 +23,7 @@ STORE_EXTS = {".gguf", ".bin", ".onnx", ".zip", ".7z", ".png", ".jpg", ".jpeg", 
 
 README_BEFORE_USE_TEXT = "\r\n".join([
     "====================================================================",
-    "                  知匣 LoreBox RAG v0.3.1 · 使用前请看",
+    "                  知匣 LoreBox RAG · 使用前请看",
     "                        由 @TWFU-wcy 制作",
     "                 GitHub: https://github.com/TWFU-wcy",
     "====================================================================",
@@ -301,7 +301,7 @@ def main():
     kbs = scan_knowledges()
 
     print("============================================================")
-    print("  知匣 LoreBox RAG v0.3.1 — U盘便携包打包工具")
+    print("  知匣 LoreBox RAG — U盘便携包打包工具")
     print("============================================================\n")
 
     print(f"[本地模型] 共 {len(models)} 个 (models/):")

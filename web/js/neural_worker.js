@@ -1,4 +1,4 @@
-// LoreBox RAG v0.3.1 — Web Worker 离线 BGE 向量检索运行时
+// LoreBox RAG — Web Worker 离线 BGE 向量检索运行时
 // 在独立线程执行 ONNX WASM SIMD 推理与 int8 矩阵点积，不阻塞 UI 主线程，支持知识库向量热切换
 /* global importScripts, ort */
 "use strict";
