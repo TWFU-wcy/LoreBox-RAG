@@ -142,4 +142,27 @@ assert(m3Msg[1].content.includes("【本大题补充背景/日志】") && m3Msg[
 const qDeploy = lexOps.search("FISCO BCOS 控制台 console 部署合约 CreditRecord deploy 命令", { maxResults: 5 });
 assert(qDeploy.results.some((r) => /deploy\s+</i.test(r.item.text || "")), "console deploy command retrieved from KB");
 
-console.log("[ALL 11 LOREBOX V0.3 TESTS PASSED]");
+// 12. 校验无数字编号、仅按末尾分值（X 分）标注的多大题拆分与新增运维条目检索
+const scoreTaggedExam = [
+  "背景：基于 FISCO BCOS 搭建学历存证联盟链，高校 A、B、C、D 参与主群组，仅 A、C 参与微证书群组，教育厅作为观察节点同步主群组数据，部署在 server1(192.168.10.11) 和 server2(192.168.10.12)。",
+  "第一题：网络规划与节点配置（8 分）",
+  "设计群组划分方案：需要创建几个群组？各群组分别包含哪些机构的节点？（2 分）",
+  "若使用 build_chain.sh 生成配置，请写出 ipconf 文件的核心内容。（4 分）",
+  "教育厅节点作为观察节点，在配置上应该怎样区别于其他共识节点？（2 分）",
+  "第二题：节点启动与状态验证（7 分）",
+  "假设节点目录位于 /root/fisco/nodes/192.168.10.11。",
+  "写出启动该服务器所有节点的命令。（1 分）",
+  "写出查看 FISCO BCOS 节点进程是否正常运行的命令。（2 分）",
+  "写出查看 node0 日志中连接状态（connected）的命令。（2 分）",
+  "写出查看 node0 日志中共识状态（+++ 标识）的命令。（2 分）"
+].join("\n");
+const parsedScore = solver.parseEssaySubQuestions(scoreTaggedExam);
+assert(parsedScore && parsedScore.subQuestions.length === 7, `expected 7 score-tagged sub-questions, got ${parsedScore ? parsedScore.subQuestions.length : 0}`);
+assert(parsedScore.subQuestions[3].sectionContext.includes("/root/fisco/nodes/192.168.10.11"), "section 2 path context preserved on score-tagged sub-questions");
+
+const qObserver = lexOps.search("观察节点 enable_consensus=false 归属主群组", { maxResults: 5 });
+assert(qObserver.results.some((r) => /enable_consensus=false/.test(r.item.text || "")), "observer config retrieved from KB");
+const qGrep = lexOps.search("查看 FISCO BCOS 节点进程 grep -v grep connected +++ 日志", { maxResults: 5 });
+assert(qGrep.results.some((r) => /grep -v grep/.test(r.item.text || "")), "standard process/log check command retrieved from KB");
+
+console.log("[ALL 12 LOREBOX V0.3 TESTS PASSED]");

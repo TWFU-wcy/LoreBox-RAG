@@ -136,6 +136,41 @@
         if (res) return res;
         res = tryExtract(/(^|\n)\s*(\d{1,2})\s*[\.、．\)）]\s*/g, function (t) { return t + "."; }, true);
         if (res) return res;
+
+        // 兜底：无编号但按行/段末尾带分值标注的子问（如「...（2 分）」「...（4 分）」）
+        var rawLines = block.split("\n");
+        var scoreRe = /[（(]\s*\d+(?:\.\d+)?\s*分\s*[）)]\s*[。；;！!]?\s*$/;
+        var scoreLineIndices = [];
+        var offset = 0;
+        for (var li = 0; li < rawLines.length; li++) {
+          var ln = rawLines[li];
+          var trimmed = ln.trim();
+          if (trimmed && !inBlockFence(offset) && scoreRe.test(trimmed) && !/^(?:总分|满分|共\s*\d+|本题共)/.test(trimmed)) {
+            scoreLineIndices.push(li);
+          }
+          offset += ln.length + 1;
+        }
+        if (scoreLineIndices.length >= 2) {
+          var firstIdx = scoreLineIndices[0];
+          var bgLines = rawLines.slice(0, firstIdx).map(function (x) { return x.trim(); }).filter(Boolean);
+          var scoreSubs = [];
+          for (var si2 = 0; si2 < scoreLineIndices.length; si2++) {
+            var curLi = scoreLineIndices[si2];
+            var prevLi = (si2 === 0) ? curLi : (scoreLineIndices[si2 - 1] + 1);
+            var segText = rawLines.slice(prevLi, curLi + 1).map(function (x) { return x.trim(); }).filter(Boolean).join("\n");
+            if (segText.length >= 4) {
+              scoreSubs.push({
+                index: scoreSubs.length + 1,
+                num: scoreSubs.length + 1,
+                label: "(" + (scoreSubs.length + 1) + ")",
+                text: segText
+              });
+            }
+          }
+          if (scoreSubs.length >= 2) {
+            return { background: bgLines.join("\n"), subQuestions: scoreSubs };
+          }
+        }
         return null;
       }
 
