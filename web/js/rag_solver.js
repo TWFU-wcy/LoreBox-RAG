@@ -62,64 +62,137 @@
         return -1;
       }
 
-      function tryExtract(regex, buildLabel, requireSequential) {
-        var hits = [];
-        regex.lastIndex = 0;
-        var m;
-        while ((m = regex.exec(src)) !== null) {
-          var prefix = m[1] || "";
-          var markerStart = m.index + prefix.length;
-          if (inCodeFence(markerStart)) continue;
-          var rawNumTok = m[2] || m[3] || "";
-          var num = parseNumToken(rawNumTok);
-          if (num < 1 || num > 10) continue;
-          hits.push({
-            num: num,
-            label: buildLabel(rawNumTok, num),
-            start: markerStart,
-            contentStart: m.index + m[0].length
-          });
-        }
-        if (hits.length < 2) return null;
+      function extractFlatSubQuestions(textBlock) {
+        var block = String(textBlock || "").trim();
+        if (!block || block.length < 12) return null;
 
-        var startIdx = -1;
-        for (var i = 0; i < hits.length; i++) {
-          if (hits[i].num === 1) { startIdx = i; break; }
+        var bFenceRanges = [];
+        var bFenceRe = /```[\s\S]*?```/g;
+        var bfm;
+        while ((bfm = bFenceRe.exec(block)) !== null) {
+          bFenceRanges.push([bfm.index, bfm.index + bfm[0].length]);
         }
-        if (startIdx === -1) return null;
-
-        var seqHits = [hits[startIdx]];
-        for (var j = startIdx + 1; j < hits.length; j++) {
-          var prevNum = seqHits[seqHits.length - 1].num;
-          var curNum = hits[j].num;
-          if (requireSequential ? (curNum === prevNum + 1) : (curNum > prevNum && curNum <= prevNum + 2)) {
-            seqHits.push(hits[j]);
+        function inBlockFence(pos) {
+          for (var i = 0; i < bFenceRanges.length; i++) {
+            if (pos >= bFenceRanges[i][0] && pos < bFenceRanges[i][1]) return true;
           }
+          return false;
         }
-        if (seqHits.length < 2) return null;
 
-        var bg = src.slice(0, seqHits[0].start).trim();
-        var subs = [];
-        for (var k = 0; k < seqHits.length; k++) {
-          var endPos = (k + 1 < seqHits.length) ? seqHits[k + 1].start : src.length;
-          var text = src.slice(seqHits[k].contentStart, endPos).trim();
-          if (text.length >= 3) {
-            subs.push({ index: subs.length + 1, num: seqHits[k].num, label: seqHits[k].label, text: text });
+        function tryExtract(regex, buildLabel, requireSequential) {
+          var hits = [];
+          regex.lastIndex = 0;
+          var m;
+          while ((m = regex.exec(block)) !== null) {
+            var prefix = m[1] || "";
+            var markerStart = m.index + prefix.length;
+            if (inBlockFence(markerStart)) continue;
+            var rawNumTok = m[2] || m[3] || "";
+            var num = parseNumToken(rawNumTok);
+            if (num < 1 || num > 10) continue;
+            hits.push({
+              num: num,
+              label: buildLabel(rawNumTok, num),
+              start: markerStart,
+              contentStart: m.index + m[0].length
+            });
           }
+          if (hits.length < 2) return null;
+
+          var startIdx = -1;
+          for (var i = 0; i < hits.length; i++) {
+            if (hits[i].num === 1) { startIdx = i; break; }
+          }
+          if (startIdx === -1) return null;
+
+          var seqHits = [hits[startIdx]];
+          for (var j = startIdx + 1; j < hits.length; j++) {
+            var prevNum = seqHits[seqHits.length - 1].num;
+            var curNum = hits[j].num;
+            if (requireSequential ? (curNum === prevNum + 1) : (curNum > prevNum && curNum <= prevNum + 2)) {
+              seqHits.push(hits[j]);
+            }
+          }
+          if (seqHits.length < 2) return null;
+
+          var bg = block.slice(0, seqHits[0].start).trim();
+          var subs = [];
+          for (var k = 0; k < seqHits.length; k++) {
+            var endPos = (k + 1 < seqHits.length) ? seqHits[k + 1].start : block.length;
+            var text = block.slice(seqHits[k].contentStart, endPos).trim();
+            if (text.length >= 3) {
+              subs.push({ index: subs.length + 1, num: seqHits[k].num, label: seqHits[k].label, text: text });
+            }
+          }
+          if (subs.length < 2) return null;
+          return { background: bg, subQuestions: subs };
         }
-        if (subs.length < 2) return null;
-        return { background: bg, subQuestions: subs };
+
+        var res = tryExtract(/(^|[\s。！？；：?!;，,])[（(]\s*(\d{1,2})\s*[）)]\s*/g, function (t) { return "(" + t + ")"; }, true);
+        if (res) return res;
+        res = tryExtract(/(^|[\s。！？；：?!;，,]?)([①②③④⑤⑥⑦⑧⑨⑩])\s*/g, function (t) { return t; }, true);
+        if (res) return res;
+        res = tryExtract(/(^|[\s。！？；：?!;，,])(?:第\s*([一二三四五六七八九十\d]{1,2})\s*问|问题\s*(\d{1,2}))[：:\s]*/g, function (_, n) { return "第" + n + "问"; }, true);
+        if (res) return res;
+        res = tryExtract(/(^|\n)\s*(\d{1,2})\s*[\.、．\)）]\s*/g, function (t) { return t + "."; }, true);
+        if (res) return res;
+        return null;
       }
 
-      var res = tryExtract(/(^|[\s。！？；：?!;，,])[（(]\s*(\d{1,2})\s*[）)]\s*/g, function (t) { return "(" + t + ")"; }, true);
-      if (res) return res;
-      res = tryExtract(/(^|[\s。！？；：?!;，,]?)([①②③④⑤⑥⑦⑧⑨⑩])\s*/g, function (t) { return t; }, true);
-      if (res) return res;
-      res = tryExtract(/(^|[\s。！？；：?!;，,])(?:第\s*([一二三四五六七八九十\d]{1,2})\s*问|问题\s*(\d{1,2}))[：:\s]*/g, function (_, n) { return "第" + n + "问"; }, true);
-      if (res) return res;
-      res = tryExtract(/(^|\n)\s*(\d{1,2})\s*[\.、．\)）]\s+/g, function (t) { return t + "."; }, true);
-      if (res) return res;
-      return null;
+      // 优先识别两级大题结构（如「题目一：... 1. 2. 3. / 题目二：... 1. 2. / 题目三：... 1. 2.」）
+      var secRegex = /(^|\n)\s*((?:题目|问题|任务|场景|部分)\s*[一二三四五六七八九十\d]{1,2}|第\s*[一二三四五六七八九十\d]{1,2}\s*题|[一二三四五六七八九十]\s*、)\s*[：:.\s]*([^\n]*)/g;
+      var secHits = [];
+      var sm;
+      while ((sm = secRegex.exec(src)) !== null) {
+        var sPrefix = sm[1] || "";
+        var sStart = sm.index + sPrefix.length;
+        if (inCodeFence(sStart)) continue;
+        var sLabel = (sm[2] || "").replace(/\s+/g, "").replace(/[：:、]+$/, "");
+        var sRest = (sm[3] || "").trim();
+        secHits.push({
+          label: sLabel,
+          title: sRest ? (sLabel + "：" + sRest) : sLabel,
+          start: sStart,
+          bodyStart: sm.index + sm[0].length
+        });
+      }
+
+      if (secHits.length >= 2) {
+        var globalBg = src.slice(0, secHits[0].start).trim();
+        var mergedSubs = [];
+        for (var si = 0; si < secHits.length; si++) {
+          var secEnd = (si + 1 < secHits.length) ? secHits[si + 1].start : src.length;
+          var secBody = src.slice(secHits[si].bodyStart, secEnd).trim();
+          var nested = extractFlatSubQuestions(secBody);
+          if (nested && nested.subQuestions && nested.subQuestions.length >= 2) {
+            for (var ni = 0; ni < nested.subQuestions.length; ni++) {
+              var nq = nested.subQuestions[ni];
+              mergedSubs.push({
+                index: mergedSubs.length + 1,
+                num: mergedSubs.length + 1,
+                label: secHits[si].label + " · " + nq.label,
+                sectionTitle: secHits[si].title,
+                sectionContext: nested.background || "",
+                text: nq.text
+              });
+            }
+          } else if (secBody.length >= 3) {
+            mergedSubs.push({
+              index: mergedSubs.length + 1,
+              num: mergedSubs.length + 1,
+              label: secHits[si].label,
+              sectionTitle: secHits[si].title,
+              sectionContext: "",
+              text: secBody
+            });
+          }
+        }
+        if (mergedSubs.length >= 2) {
+          return { background: globalBg, subQuestions: mergedSubs };
+        }
+      }
+
+      return extractFlatSubQuestions(src);
     }
 
     function detectQuestionType(raw, mode, profile) {
@@ -308,7 +381,7 @@
 
     async function collectSubQuestionRagEvidence(parsedEssay, engine, neuralEngine, indexItems, optsArg) {
       optsArg = optsArg || {};
-      var maxPerSub = optsArg.maxPerSub || 3;
+      var maxPerSub = optsArg.maxPerSub || 5;
       var anchorsConfig = optsArg.anchorsConfig || null;
       var bgAnchors = extractBackgroundAnchors(parsedEssay.background, anchorsConfig);
       var subs = parsedEssay.subQuestions || [];
@@ -316,10 +389,17 @@
       var queryLabels = [];
 
       for (var i = 0; i < subs.length; i++) {
-        var sqText = (subs[i].text || "").trim();
-        var q = bgAnchors ? (bgAnchors + " " + sqText) : sqText;
-        queries.push(q.trim());
-        queryLabels.push("第" + (i + 1) + "问");
+        var sq = subs[i];
+        var sqText = (sq.text || "").trim();
+        var secParts = [];
+        if (sq.sectionTitle) secParts.push(sq.sectionTitle);
+        if (sq.sectionContext) secParts.push(extractBackgroundAnchors(sq.sectionContext, anchorsConfig) || sq.sectionContext.slice(0, 120));
+        var qParts = [];
+        if (bgAnchors) qParts.push(bgAnchors);
+        if (secParts.length) qParts.push(secParts.join(" "));
+        qParts.push(sqText);
+        queries.push(qParts.join(" ").trim());
+        queryLabels.push(sq.label ? sq.label : ("第" + (i + 1) + "问"));
       }
 
       var cosList = null;
@@ -330,13 +410,13 @@
       var allEvidence = [];
       var globalByIdx = Object.create(null);
       var subEvidenceLists = [];
-      var perSubCharBudget = 1450;
+      var perSubCharBudget = contextWindow >= 8192 ? 2600 : 1600;
 
       for (var qi = 0; qi < subs.length; qi++) {
         var qText = queries[qi];
         var fromLabel = queryLabels[qi];
-        var lex = engine.search(qText, { maxResults: cosList ? indexItems.length : 12 });
-        var res = (cosList && cosList[qi]) ? engine.fuseWithNeural(qText, lex, cosList[qi], { maxResults: 8 }) : lex;
+        var lex = engine.search(qText, { maxResults: cosList ? indexItems.length : 16 });
+        var res = (cosList && cosList[qi]) ? engine.fuseWithNeural(qText, lex, cosList[qi], { maxResults: 10 }) : lex;
         var cands = res.results || [];
         var subPicked = [];
         var subSeen = Object.create(null);
@@ -345,7 +425,8 @@
         for (var c = 0; c < cands.length && subPicked.length < maxPerSub; c++) {
           var r = cands[c];
           if (!r || subSeen[r.idx]) continue;
-          var snip = formatEvidenceSnippet(r.item, 440);
+          var snipMax = (r.item && r.item.stype === "code") ? 820 : 620;
+          var snip = formatEvidenceSnippet(r.item, snipMax);
           if (subPicked.length > 0 && subChars + snip.length > perSubCharBudget) continue;
           subSeen[r.idx] = 1;
           subChars += snip.length;
@@ -454,7 +535,8 @@
         "核心准则：",
         "1. 只作答【当前小问】，不要提前回答其他小问，不要复述题干，不要写套话，直接输出结构化要点。",
         "2. 优先严格依据【本小问参考证据】作答，关键数字、命令、参数忠实于原文，标注 `[证据k]`。",
-        "3. 若【本小问参考证据】未覆盖该考点，先在第一行写「⚠️ 知识库无直接原文，以下基于通用知识推理：」，再严谨作答。"
+        "3. 若【本小问参考证据】未覆盖该考点，先在第一行写「⚠️ 知识库无直接原文，以下基于通用知识推理：」，再严谨作答。",
+        "4. 严格审题：若题干或括号内明确指定了参数/格式要求（如「需体现 -l 与 -p」），必须在答案中完整落实，不得擅自替换或遗漏；涉及数量计算时必须先写明「单位数 × 每单位数量 = 总数」再给结果。"
       ].concat(prof.essayRules);
 
       var evText = "（未检索到直接相关原文）";
@@ -468,7 +550,12 @@
       if (bgClean.length > 1100) bgClean = bgClean.slice(0, 1100) + "\n...（背景过长已截断）";
 
       var userParts = ["【本小问参考证据】\n" + evText];
-      if (bgClean) userParts.push("【背景信息】\n" + bgClean);
+      if (bgClean) userParts.push("【全局背景信息】\n" + bgClean);
+      if (subQ.sectionTitle || subQ.sectionContext) {
+        var secBlock = [subQ.sectionTitle || "", subQ.sectionContext || ""].filter(Boolean).join("\n");
+        if (secBlock.length > 900) secBlock = secBlock.slice(0, 900) + "\n...（已截断）";
+        userParts.push("【本大题补充背景/日志】\n" + secBlock);
+      }
       userParts.push("【当前作答（第 " + subIndex + "/" + totalSubs + " 问）】\n" + subQ.label + " " + subQ.text);
       userParts.push("请直接分条给出本小问的完整答案：");
 

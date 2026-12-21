@@ -115,4 +115,31 @@ const newIndexHtml = fs.readFileSync(path.join(BASE, "web", "index.html"), "utf8
 assert(Buffer.byteLength(newIndexHtml, "utf8") < 15000, "new web/index.html should be lightweight (<15KB)");
 assert(newIndexHtml.includes("./js/lexical_engine.js") && newIndexHtml.includes("./js/app.js"), "modular scripts loaded");
 
-console.log("[ALL 10 LOREBOX V0.2 TESTS PASSED]");
+// 11. 校验两级大题结构拆分（题目一/二/三 + 嵌套 1. 2. 3.）与局部上下文保留
+const multiSectionExam = [
+  "背景材料：基于 FISCO BCOS 搭建联盟链，A、B、C、D 参与 group1，仅 A 和 C 参与 group2，每个参与方部署 2 个节点。",
+  "题目一：群组网络搭建与启动配置（8分）",
+  "1. ipconf 中节点条目总数是多少？同时属于 group1 和 group2 的节点有多少个？",
+  "2. 写出 build_chain.sh 命令（需体现 -l 与 -p 端口起始值）。",
+  "3. 启动所有节点的命令是什么？仅启动 A 的节点如何操作？",
+  "题目二：节点同步故障排查（7分）",
+  "新增节点日志出现：Request missing predecessor / Drop duplicate block (block num=1)。",
+  "1. 指出该节点无法同步的直接原因。",
+  "2. 分析可能导致该现象的根因并给出排查方法。",
+  "题目三：智能合约部署与调用（5分）",
+  "需在 group1 部署 CreditRecord.sol 合约。",
+  "1. 写出使用 FISCO BCOS 控制台 (console) 部署该合约的完整命令。",
+  "2. 调用 registerCredit(address,uint256) 的控制台命令。"
+].join("\n");
+const parsedMulti = solver.parseEssaySubQuestions(multiSectionExam);
+assert(parsedMulti && parsedMulti.subQuestions.length === 7, `expected 7 sub-questions, got ${parsedMulti ? parsedMulti.subQuestions.length : 0}`);
+assert(parsedMulti.subQuestions[3].sectionContext.includes("Request missing predecessor"), "section 2 log preserved on sub-question 4");
+assert(parsedMulti.subQuestions[5].sectionContext.includes("CreditRecord.sol"), "section 3 context preserved on sub-question 6");
+const m3Msg = solver.buildSubQuestionMessages(parsedMulti.background, parsedMulti.subQuestions[3], [], 4, 7, profile);
+assert(m3Msg[1].content.includes("【本大题补充背景/日志】") && m3Msg[1].content.includes("Request missing predecessor"), "sectionContext injected into sub-question prompt");
+
+// 验证 题目三·1 检索能否命中控制台 deploy 命令
+const qDeploy = lexOps.search("FISCO BCOS 控制台 console 部署合约 CreditRecord deploy 命令", { maxResults: 5 });
+assert(qDeploy.results.some((r) => /deploy\s+</i.test(r.item.text || "")), "console deploy command retrieved from KB");
+
+console.log("[ALL 11 LOREBOX V0.2 TESTS PASSED]");

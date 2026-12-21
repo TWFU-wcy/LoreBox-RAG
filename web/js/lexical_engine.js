@@ -56,10 +56,11 @@
 
     for (var idx = 0; idx < items.length; idx++) {
       var it = items[idx];
+      it._modLower = (it.mod || "").toLowerCase();
       it._titleLower = (it.title || "").toLowerCase();
       it._textLower = (it.text || "").toLowerCase();
       it._secLower = (it.sec || "").toLowerCase();
-      it._allLower = it._titleLower + " " + it._textLower + " " + it._secLower;
+      it._allLower = it._modLower + " " + it._titleLower + " " + it._textLower + " " + it._secLower;
 
       var seenDoc = Object.create(null);
       var asc = it._allLower.match(/[a-z0-9_.:=-]{2,}/g) || [];
@@ -203,8 +204,13 @@
           var pos = 0;
           var unmatchedRun = "";
           var flushUnmatched = function () {
-            if (unmatchedRun.length === 2 && !STOPWORDS[unmatchedRun]) {
-              addTok(unmatchedRun, 0.85, false, unmatchedRun, true, true);
+            if (unmatchedRun.length === 2) {
+              if (!STOPWORDS[unmatchedRun]) addTok(unmatchedRun, 0.95, false, unmatchedRun, true, true);
+            } else if (unmatchedRun.length > 2) {
+              for (var ug = 0; ug <= unmatchedRun.length - 2; ug++) {
+                var ubg = unmatchedRun.slice(ug, ug + 2);
+                if (!STOPWORDS[ubg]) addTok(ubg, 0.85, false, ubg, true, true);
+              }
             }
             unmatchedRun = "";
           };
@@ -388,7 +394,8 @@
           var titleM = matchWord(it._titleLower, term);
           var textM = matchWord(it._textLower, term);
           var secM = matchWord(it._secLower, term);
-          var bestM = Math.max(titleM, textM, secM);
+          var modM = matchWord(it._modLower, term);
+          var bestM = Math.max(titleM, textM, secM, modM);
           if (bestM === 0) continue;
 
           var termScore = 0;
@@ -402,6 +409,8 @@
             termScore = w * 0.2;
           } else if (secM === 2) {
             termScore = w * 2.2;
+          } else if (modM === 2) {
+            termScore = w * 1.6;
           } else {
             termScore = w * 0.16;
           }
@@ -454,6 +463,11 @@
         }
 
         score *= computeActionPenalty(it, actionPols);
+
+        // 超长文档长度归一化：避免万字原始实验报告仅靠长度覆盖挤掉精准速查命令卡片
+        if (it._textLower.length > 1500) {
+          score *= 1 / (1 + 0.45 * Math.log(it._textLower.length / 800));
+        }
 
         if (score >= 1.5 || keepAllCandidates) {
           results.push({

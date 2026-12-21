@@ -753,7 +753,7 @@
           lexicalEngine,
           neuralMode ? neural : null,
           currentItems,
-          { maxPerSub: 3, anchorsConfig: currentAnchors }
+          { maxPerSub: 5, anchorsConfig: currentAnchors }
         );
         if (mySeq !== activeRunSeq) return;
         negEl.hidden = !subRag.isNegated;
