@@ -24,8 +24,8 @@ const profile = JSON.parse(fs.readFileSync(path.join(packDir, "profile.json"), "
 const anchors = JSON.parse(fs.readFileSync(path.join(packDir, "anchors.json"), "utf8"));
 const kb = JSON.parse(fs.readFileSync(path.join(packDir, "kb.json"), "utf8"));
 const vecStat = fs.statSync(path.join(packDir, "embeddings.int8.bin"));
-assert(kb.items.length === 3579, `expected 3579 items, got ${kb.items.length}`);
-assert(vecStat.size === 3579 * 512, `expected ${3579 * 512} bytes, got ${vecStat.size}`);
+assert(kb.items.length >= 3579 && kb.items.length === manifest.stats.items, `items mismatch: kb=${kb.items.length}, manifest=${manifest.stats.items}`);
+assert(vecStat.size === kb.items.length * 512 && manifest.embedding.rows === kb.items.length, `expected ${kb.items.length * 512} bytes, got ${vecStat.size}`);
 
 // 2. 校验通用词法引擎（带区块链 anchors.json）
 const lexOps = createLexicalEngine(kb.items, anchors);

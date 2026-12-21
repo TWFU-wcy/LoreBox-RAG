@@ -536,7 +536,7 @@
         "1. 只作答【当前小问】，不要提前回答其他小问，不要复述题干，不要写套话，直接输出结构化要点。",
         "2. 优先严格依据【本小问参考证据】作答，关键数字、命令、参数忠实于原文，标注 `[证据k]`。",
         "3. 若【本小问参考证据】未覆盖该考点，先在第一行写「⚠️ 知识库无直接原文，以下基于通用知识推理：」，再严谨作答。",
-        "4. 严格审题：若题干或括号内明确指定了参数/格式要求（如「需体现 -l 与 -p」），必须在答案中完整落实，不得擅自替换或遗漏；涉及数量计算时必须先写明「单位数 × 每单位数量 = 总数」再给结果。"
+        "4. 严格审题：若题干或括号内明确指定了参数/格式要求（如「需体现 -l 与 -p」），必须在命令中真实写出该参数并解释其真实含义，不得用互斥参数替代或遗漏；涉及数量计算时必须先逐项列出「参与方 → 节点数」再求和，算出正确结果后严禁自我推翻；涉及日志故障须分清「日志直接现象/机制」与「底层根因」；涉及清理数据重启节点须写全「停节点 → 清数据 → 启节点 → 验日志」完整步骤与路径。"
       ].concat(prof.essayRules);
 
       var evText = "（未检索到直接相关原文）";
@@ -628,11 +628,16 @@
 
       var qType = params.qType || "qa";
       var maxTokens = resolveMaxTokens(qType, params.maxTokens, params.messages);
-      var repeatPenalty = typeof params.repeatPenalty === "number" ? params.repeatPenalty : 1.12;
-      var frequencyPenalty = typeof params.frequencyPenalty === "number" ? params.frequencyPenalty : 0.2;
+      var repeatPenalty = typeof params.repeatPenalty === "number" ? params.repeatPenalty : 1.05;
+      var frequencyPenalty = typeof params.frequencyPenalty === "number" ? params.frequencyPenalty : 0;
       var tStart = performance.now();
+      var tFirstToken = null;
       var ttft = null;
       var fullText = "";
+      var streamTokens = 0;
+      var serverTps = 0;
+      var serverTokens = 0;
+      var serverGenMs = 0;
 
       var resp = await fetch(baseUrl + "/v1/chat/completions", {
         method: "POST",
@@ -646,7 +651,8 @@
           repeat_penalty: repeatPenalty,
           frequency_penalty: frequencyPenalty,
           max_tokens: maxTokens,
-          stream: true
+          stream: true,
+          stream_options: { include_usage: true }
         })
       });
       if (!resp.ok) {
@@ -671,17 +677,50 @@
           if (payload === "[DONE]") continue;
           try {
             var obj = JSON.parse(payload);
+            if (obj && obj.timings) {
+              if (typeof obj.timings.predicted_per_second === "number" && obj.timings.predicted_per_second > 0) {
+                serverTps = obj.timings.predicted_per_second;
+              }
+              if (typeof obj.timings.predicted_n === "number" && obj.timings.predicted_n > 0) {
+                serverTokens = obj.timings.predicted_n;
+              }
+              if (typeof obj.timings.predicted_ms === "number" && obj.timings.predicted_ms > 0) {
+                serverGenMs = obj.timings.predicted_ms;
+              }
+            }
+            if (obj && obj.usage && typeof obj.usage.completion_tokens === "number" && obj.usage.completion_tokens > 0) {
+              if (!serverTokens) serverTokens = obj.usage.completion_tokens;
+            }
             var delta = obj && obj.choices && obj.choices[0] && obj.choices[0].delta && obj.choices[0].delta.content;
             if (delta) {
-              if (ttft === null) ttft = (performance.now() - tStart) / 1000;
+              var now = performance.now();
+              if (ttft === null) {
+                tFirstToken = now;
+                ttft = (now - tStart) / 1000;
+              }
+              streamTokens++;
               fullText += delta;
-              if (params.onDelta) params.onDelta(fullText, ttft, (performance.now() - tStart) / 1000);
+              var genSecNow = tFirstToken !== null ? (now - tFirstToken) / 1000 : 0;
+              var liveTps = serverTps > 0 ? serverTps : (streamTokens >= 2 && genSecNow > 0.05 ? streamTokens / genSecNow : 0);
+              if (params.onDelta) params.onDelta(fullText, ttft, (now - tStart) / 1000, liveTps);
             }
           } catch (je) {}
         }
       }
       if (currentAbort === ctrl) currentAbort = null;
-      return { text: fullText, ttft: ttft || 0, totalSec: (performance.now() - tStart) / 1000 };
+      var tEnd = performance.now();
+      var totalSec = (tEnd - tStart) / 1000;
+      var genMs = serverGenMs > 0 ? serverGenMs : (tFirstToken !== null ? Math.max(1, tEnd - tFirstToken) : 0);
+      var finalTokens = serverTokens || streamTokens;
+      var finalTps = serverTps > 0 ? serverTps : (finalTokens > 0 && genMs > 20 ? finalTokens / (genMs / 1000) : 0);
+      return {
+        text: fullText,
+        ttft: ttft || 0,
+        totalSec: totalSec,
+        tokens: finalTokens,
+        genMs: genMs,
+        tps: finalTps
+      };
     }
 
     async function solveEssayStepByStep(params) {
@@ -693,6 +732,8 @@
       var totalSubs = subs.length;
       var tOverallStart = performance.now();
       var firstTtft = null;
+      var totalTokens = 0;
+      var totalGenMs = 0;
       var completedSections = [];
 
       for (var i = 0; i < totalSubs; i++) {
@@ -712,12 +753,12 @@
           maxTokens: params.maxTokensPerSub || 720,
           messages: msgs,
           _preserveRunId: true,
-          onDelta: function (subText, subTtft) {
+          onDelta: function (subText, subTtft, _subSec, subTps) {
             if (myRunId !== activeRunId || (params.isStale && params.isStale())) return;
             if (firstTtft === null) firstTtft = subTtft;
             var curBlock = secHeader + "\n" + subText;
             var combined = completedSections.length ? (completedSections.join("\n\n") + "\n\n" + curBlock) : curBlock;
-            if (params.onDelta) params.onDelta(combined, firstTtft || 0, (performance.now() - tOverallStart) / 1000, i + 1, totalSubs);
+            if (params.onDelta) params.onDelta(combined, firstTtft || 0, (performance.now() - tOverallStart) / 1000, i + 1, totalSubs, subTps || 0);
           }
         });
 
@@ -725,14 +766,19 @@
           var ae2 = new Error("Aborted"); ae2.name = "AbortError"; throw ae2;
         }
         if (firstTtft === null) firstTtft = subRes.ttft || 0;
+        totalTokens += subRes.tokens || 0;
+        totalGenMs += subRes.genMs || 0;
         completedSections.push(secHeader + "\n" + (subRes.text || "（本小问未返回内容）").trim());
       }
 
+      var avgTps = totalTokens > 0 && totalGenMs > 20 ? totalTokens / (totalGenMs / 1000) : 0;
       return {
         text: completedSections.join("\n\n"),
         ttft: firstTtft || 0,
         totalSec: (performance.now() - tOverallStart) / 1000,
-        subCount: totalSubs
+        subCount: totalSubs,
+        tokens: totalTokens,
+        tps: avgTps
       };
     }
 

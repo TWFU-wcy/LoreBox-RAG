@@ -1184,6 +1184,9 @@
 
     try {
       var recentHist = memoryEnabled ? historyTurns.slice(-2) : [];
+      function fmtTps(tps) {
+        return (typeof tps === "number" && isFinite(tps) && tps > 0) ? (" · " + tps.toFixed(1) + " t/s") : "";
+      }
 
       // 分支 A：无知识库纯本地模型对话
       if (!lexicalEngine) {
@@ -1193,16 +1196,16 @@
         var donePure = await solver.streamSolve({
           qType: "qa",
           messages: msgsPure,
-          onDelta: function (txt, ttft, sec) {
+          onDelta: function (txt, ttft, sec, tps) {
             if (mySeq !== activeRunSeq) return;
             scheduleRender(txt, false);
-            metaEl.textContent = "纯本地对话 · 首字 " + ttft.toFixed(1) + "s · " + sec.toFixed(1) + "s";
+            metaEl.textContent = "纯本地对话" + fmtTps(tps) + " · 首字 " + ttft.toFixed(1) + "s · " + sec.toFixed(1) + "s";
           }
         });
         if (mySeq !== activeRunSeq) return;
         isGenerating = false;
         scheduleRender(donePure.text || "（未返回内容）", true);
-        metaEl.textContent = "完成（纯本地对话）· 首字 " + donePure.ttft.toFixed(1) + "s · 总计 " + donePure.totalSec.toFixed(1) + "s";
+        metaEl.textContent = "完成（纯本地对话）" + fmtTps(donePure.tps) + " · 首字 " + donePure.ttft.toFixed(1) + "s · 总计 " + donePure.totalSec.toFixed(1) + "s";
         historyTurns.push({ user: raw, assistant: donePure.text || "" });
         return;
       }
@@ -1240,16 +1243,16 @@
             if (mySeq !== activeRunSeq) return;
             metaEl.textContent = "分步作答 · 第 " + cur + "/" + total + " 问…";
           },
-          onDelta: function (txt, ttft, sec, cur, total) {
+          onDelta: function (txt, ttft, sec, cur, total, tps) {
             if (mySeq !== activeRunSeq) return;
             scheduleRender(txt, false);
-            metaEl.textContent = "分步作答第 " + cur + "/" + total + " 问 · 首字 " + ttft.toFixed(1) + "s · " + sec.toFixed(1) + "s";
+            metaEl.textContent = "分步作答第 " + cur + "/" + total + " 问" + fmtTps(tps) + " · 首字 " + ttft.toFixed(1) + "s · " + sec.toFixed(1) + "s";
           }
         });
         if (mySeq !== activeRunSeq) return;
         isGenerating = false;
         scheduleRender(doneSub.text || "（未返回内容）", true);
-        metaEl.textContent = "完成（" + doneSub.subCount + " 小问分步）· 首字 " + doneSub.ttft.toFixed(1) + "s · 总计 " + doneSub.totalSec.toFixed(1) + "s";
+        metaEl.textContent = "完成（" + doneSub.subCount + " 小问分步）" + fmtTps(doneSub.tps) + " · 首字 " + doneSub.ttft.toFixed(1) + "s · 总计 " + doneSub.totalSec.toFixed(1) + "s";
         historyTurns.push({ user: raw, assistant: doneSub.text || "" });
         return;
       }
@@ -1278,16 +1281,16 @@
       var done = await solver.streamSolve({
         qType: qType,
         messages: msgs,
-        onDelta: function (txt, ttft, sec) {
+        onDelta: function (txt, ttft, sec, tps) {
           if (mySeq !== activeRunSeq) return;
           scheduleRender(txt, false);
-          metaEl.textContent = pathDesc + " · 首字 " + ttft.toFixed(1) + "s · " + sec.toFixed(1) + "s";
+          metaEl.textContent = pathDesc + fmtTps(tps) + " · 首字 " + ttft.toFixed(1) + "s · " + sec.toFixed(1) + "s";
         }
       });
       if (mySeq !== activeRunSeq) return;
       isGenerating = false;
       scheduleRender(done.text || "（未返回内容）", true);
-      metaEl.textContent = "完成 · " + pathDesc + " · 首字 " + done.ttft.toFixed(1) + "s · 总计 " + done.totalSec.toFixed(1) + "s";
+      metaEl.textContent = "完成 · " + pathDesc + fmtTps(done.tps) + " · 首字 " + done.ttft.toFixed(1) + "s · 总计 " + done.totalSec.toFixed(1) + "s";
       historyTurns.push({ user: raw, assistant: done.text || "" });
     } catch (err) {
       if (mySeq !== activeRunSeq) return;
