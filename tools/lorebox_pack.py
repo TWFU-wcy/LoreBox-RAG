@@ -12,7 +12,7 @@ LoreBox RAG v0.3 — 通用一键生成知识库工具链 (lorebox-pack)
 
 最简用法：
   直接拖放文件夹到 LoreBox_导入知识库.bat，或运行：
-  python tools/lorebox_pack.py D:\Notes\ops
+  python tools/lorebox_pack.py <你的文档目录>
 """
 import argparse
 import collections

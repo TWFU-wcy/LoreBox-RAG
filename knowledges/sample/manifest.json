@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "id": "sample",
+  "name": "示例知识库",
+  "subtitle": "开源演示样例（仅包含少量精选条目，完整知识库另行获取）",
+  "version": "1.0.0",
+  "icon": "📚",
+  "mode": "qa",
+  "language": "zh",
+  "embedding": {
+    "model": "bge-small-zh",
+    "dim": 512,
+    "quant": "int8",
+    "queryPrefix": "为这个句子生成表示以用于检索相关文章：",
+    "rows": 10
+  },
+  "files": {
+    "kb": "kb.json",
+    "embeddings": "embeddings.int8.bin",
+    "profile": "profile.json",
+    "anchors": "anchors.json"
+  },
+  "categories": [
+    {
+      "id": "all",
+      "label": "全部 (2)"
+    }
+  ],
+  "stats": {
+    "modules": 2,
+    "items": 10
+  }
+}

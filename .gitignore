@@ -1,20 +1,36 @@
 # Large LLM models & inference binaries
-models/*.gguf
-models/*.bin
-bin/*.exe
-bin/*.dll
+models/
+bin/
+*.gguf
+*.exe
+*.dll
 
-# Large ONNX / WASM / int8 vector binary assets
+# Vector files, ONNX models & WASM runtimes
+*.bin
+*.onnx
+*.wasm
 web/assets/*.onnx
 web/assets/*.wasm
 web/assets/*.bin
-knowledges/**/*.bin
-web/knowledges
 
-# Logs & temporary files
+# Full paid knowledge bases (keep only the small sample KB)
+knowledges/*
+!knowledges/sample/
+web/knowledges/
+
+# Backups, copies & temporary files
 *.log
 *.tmp
 *.bak
+*.new.txt
+*.pid
+*_backup/
+*冻结*/
+*副本*/
+
+# Environment & secrets
+.env
+.env*
 
 # Python
 __pycache__/
@@ -22,6 +38,7 @@ __pycache__/
 *$py.class
 .venv/
 venv/
+.cache/
 
 # Node
 node_modules/
@@ -33,5 +50,5 @@ desktop.ini
 .vscode/
 .idea/
 
-# U盘便携打包输出目录
+# Portable USB export output
 dist/

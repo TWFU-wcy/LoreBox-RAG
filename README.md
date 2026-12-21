@@ -1,86 +1,125 @@
 # LoreBox RAG（知匣）v0.3
 
-> **Cartridge-Style Offline Hybrid RAG Workbench** · 本地小模型底座 + 可热插拔 RAG 知识库工作台
+> **Offline Hybrid RAG Workbench** · 本地小模型底座 + 可热插拔 RAG 知识库工作台
+
+作者：[@TWFU-wcy](https://github.com/TWFU-wcy) · 协议：[MIT License](./LICENSE)
+
+**LoreBox RAG（知匣）** 是一套面向断网、内网和隐私敏感环境的**纯离线、免安装、便携式本地大模型与 RAG 知识库工作台**。  
+基于单机托管 `llama-server.exe`（Vulkan 显卡加速 / CPU 兜底）与浏览器端 Web Worker ONNX Runtime Web（WASM SIMD）量化向量检索，在**零云端 API、零后端数据库依赖**的前提下，实现本地模型切换、多领域知识库热切换、毫秒级 RRF 混合召回与可点击证据溯源。
+
+> **关于知识库**：本开源仓库仅包含工作台代码、工具链与一份极小的**样例知识库**（`knowledges/sample/`），用于演示结构与验证检索。作者整理的完整领域知识库**不包含在本仓库中，需另行获取**。
 
 ## 使用声明
 
-知匣是课程资料的本地检索与复习工具，仅供个人日常学习、自学和复习使用。
-- 是否允许在考试、测验或其他考核中使用，以任课老师和学校的要求为准，由使用者自行判断并承担责任。
+知匣是资料的本地检索与复习工具，仅供个人日常学习、自学和复习使用。
+- 是否允许在特定考核或场景中使用，以相关规则和老师/学校要求为准，由使用者自行判断并承担责任。
 - 回答由本地模型根据知识库原文生成，可能有错，命令和配置请以原文为准。
-- 知识库内容仅供个人学习，请勿转卖或公开传播。
+- 完整知识库内容仅供个人学习，请勿转卖或公开传播。
 
-**LoreBox RAG（知匣）** 是一套面向断网/内网/隐私敏感环境的**纯离线、免安装、便携式本地大模型与 RAG 知识库插拔工作台**。  
-基于单机托管 `llama-server.exe`（Vulkan 全显卡 GPU 加速）与浏览器端 Web Worker ONNX Runtime Web（WASM SIMD）量化向量检索，在**零云端 API、零后端数据库依赖**的前提下，实现任意本地小模型切换、多学科/业务知识库秒级热插拔、毫秒级 RRF 混合召回与可点击证据溯源。
+## 配置要求
+
+- **操作系统**：Windows 10 / 11（64 位），新版 Edge / Chrome 浏览器
+- **显卡与显存**（`LoreBox_启动.bat` 自动检测 NVIDIA / AMD / Intel Vulkan 加速）：
+  - 显存 `>= 6.5 GB`：自动开启 GPU 全层加速，运行 7B（Q4_K_M）流畅
+  - 显存 `3.5 ~ 6.5 GB`：自动进入 GPU + CPU 混合加速
+  - 无独显或显存 `< 3.5 GB`：自动回退纯 CPU 模式（可正常使用，速度较慢）
+- **内存**：运行 7B 模型建议 16 GB 及以上；轻量场景建议 8 GB 及以上
+- **Python 环境**：日常检索与对话**不需要 Python**；仅在本地用 `tools/lorebox_pack.py` 新建/重建知识库向量时需要 Python 3
+
+## 安装与启动
+
+### 1. 准备运行组件（不入库）
+
+为保持仓库精简，以下大体积运行组件未提交到 Git，请从本仓库 **GitHub Releases** 附件或对应官方上游获取后放到对应位置：
+
+| 本地路径 | 内容 | 官方来源 |
+| :--- | :--- | :--- |
+| `bin/` | `llama-server.exe` 及 Vulkan/CPU DLL（llama.cpp Windows x64 Vulkan 版） | [ggml-org/llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases) |
+| `web/assets/ort-wasm-simd.wasm` | ONNX Runtime Web WASM SIMD 运行时 | [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime) |
+| `web/assets/bge_model_quantized.onnx` | `bge-small-zh-v1.5` int8 量化 ONNX 模型 | [BAAI/bge-small-zh-v1.5](https://huggingface.co/BAAI/bge-small-zh-v1.5)（ONNX 量化版：`Xenova/bge-small-zh-v1.5`） |
+
+### 2. 下载本地模型（放入 `models/`）
+
+推荐下载采用 **Apache 2.0** 协议（可商用）的量化模型：
+- **Qwen2.5-7B-Instruct (GGUF Q4_K_M)**：约 4.4 GB，中文理解与指令遵循均衡，适合 8 GB 显存 / 16 GB 内存设备。
+  - 官方模型页：[Qwen/Qwen2.5-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct)
+  - 将下载好的 `*.gguf` 文件放入 `models/` 目录即可，启动时自动发现。
+
+### 3. 启动工作台
+
+1. 双击 **`LoreBox_启动.bat`**，等待模型加载完成，浏览器会自动打开工作台。
+2. 在顶部下拉框随时切换知识库，或切换到「无知识库 · 纯本地模型对话」。
+3. 使用完毕后双击 **`LoreBox_停止.bat`** 安全退出。
 
 ## 核心特性（v0.3 通用底座架构）
 
-- **底座与知识库彻底解耦（Cartridge-Style）**：
-  - 前端已重构为极简模块化双栏工作台（`web/index.html` 仅 `~6 KB`），支持顶部下拉**秒级热切换知识库**（无需重启 `llama-server.exe`），并支持「无知识库 · 纯本地模型对话」模式。
-  - 每个知识库独立存放在根目录 `knowledges/<知识库名称>/`（如 `knowledges/区块链部署与运维/`），与 `models/` 一样支持即插即用、启动自动发现，根目录内不散落任何多余索引文件。
+- **底座与知识库彻底解耦**：
+  - 前端为极简模块化双栏工作台（`web/index.html`），支持顶部下拉**秒级热切换知识库**（无需重启 `llama-server.exe`）与纯本地对话模式。
+  - 每个知识库独立存放在根目录 `knowledges/<知识库名称>/`，启动自动发现，根目录不散落多余索引文件。
 - **Web Worker 离线语义引擎 + RRF 混合融合**：
-  - 将 `BGE-small-zh` 512 维 int8 量化向量推理移入独立 Web Worker（`web/js/neural_worker.js`），不阻塞 UI 主线程，并内置查询级 LRU 缓存消除重复编码。
-  - 词法引擎（`web/js/lexical_engine.js`）同时支持专属词典 MMSEG 分词与**零词典自动通用分词**，采用 **RRF（倒数排名融合）+ 强锚点门控 + 正反极性守卫**，跨领域免调参。
-- **通用对话 + 学习/运维多路 RAG 兼备**：
-  - 支持动态上下文安全护栏（适配 `-c 8192`）、流式未闭合代码块/表格/列表 Markdown 渲染与点击 `[证据k]` 直达右侧原文卡片。
-  - 保留并参数化了「选项辨析多路检索」与「分点长问拆路 + 逐小问分步流式作答」。
+  - `BGE-small-zh` 512 维 int8 量化向量推理运行在独立 Web Worker（`web/js/neural_worker.js`），内置查询级 LRU 缓存避免重复编码。
+  - 词法引擎（`web/js/lexical_engine.js`）支持专属词典 MMSEG 分词与**零词典自动通用分词**，结合 **RRF（倒数排名融合）+ 强锚点门控 + 正反极性守卫**。
+- **通用对话与结构化问答兼备**：
+  - 支持动态上下文安全护栏（适配 `-c 8192`）、流式 Markdown / 代码块 / 表格渲染，以及点击 `[证据k]` 直达右侧原文卡片。
 - **多模型自动发现 + 全品牌 Vulkan GPU 启动器**：
-  - `LoreBox_启动.bat` 自动扫描 `models\*.gguf`（单模型直启，多模型交互选择），支持 **NVIDIA / AMD / Radeon / Intel** Vulkan 显卡自动加速与纯 CPU 兜底，自动探测空闲端口并记录 PID，`LoreBox_停止.bat` 精准关闭当前实例。
+  - 自动扫描 `models\*.gguf`（单模型直启，多模型交互选择），自动探测空闲端口并记录 PID。
 - **一键生成知识库工具链（`tools/lorebox_pack.py`）**：
-  - 支持将任意 `.md` / `.txt` / `.html` / `.docx` / `.pdf` 文档自动按标题与代码块语义切片、增量 BGE int8 编码、自动抽取高频术语初稿并生成到 `knowledges/<知识库名称>/`。
+  - 支持将 `.md` / `.txt` / `.html` / `.docx` / `.pdf` 文档自动按标题与代码块切片、增量 BGE int8 编码、抽取高频术语初稿并生成到 `knowledges/<知识库名称>/`。
+
+## 导入你自己的知识库
+
+- **方式一（拖拽导入）**：把任意文件夹或文档（`.md` / `.txt` / `.docx` / `.pdf` / `.html`）直接拖到 `LoreBox_导入知识库.bat` 图标上松手，回车即可完成切片、编码并注册。
+- **方式二（双击选目录）**：双击 `LoreBox_导入知识库.bat`，在弹窗中选择目标目录并按提示确认。
+- 导入完成后，回到浏览器点击顶部知识库旁的 **`↻`** 刷新按钮即可秒挂载，无需重启模型服务。
+
+命令行方式：
+```powershell
+# 示例：将本地文档目录打包为知识库
+python tools\lorebox_pack.py <你的文档目录>
+
+# 校验已安装知识库的条目数与向量一致性
+python tools\inspect_pack.py
+
+# 运行核心引擎单元测试
+node tests\test_lorebox_v2.js
+```
 
 ## 目录结构
 
 ```text
-知匣LoreBox RAG/
-├── LoreBox_启动.bat              # 多模型发现 + 全显卡 Vulkan 检测 + 空闲端口 + PID 记录
-├── LoreBox_导入知识库.bat         # 拖放文件/文件夹或双击弹窗选目录，零命令一键生成知识库
-├── LoreBox_打包带走.bat           # 交互式选择模型与知识库，一键生成 U 盘离线便携包
+LoreBox_RAG/
+├── LoreBox_启动.bat              # 多模型发现 + Vulkan GPU 检测 + 空闲端口 + PID 记录
+├── LoreBox_导入知识库.bat         # 拖放文件/文件夹或弹窗选目录，一键生成知识库
+├── LoreBox_打包带走.bat           # 交互式选择模型与知识库，生成 U 盘离线便携包
 ├── LoreBox_停止.bat              # 按 PID 精准停止本地模型服务
-├── bin/                          # [不入库] llama-server.exe (Vulkan) 及运行库
-├── models/                       # [不入库] 放入任意 *.gguf 本地模型（自动发现）
-├── knowledges/                   # 独立 RAG 知识库目录（即插即用，启动自动发现）
-│   └── 区块链部署与运维/          # 《区块链部署与运维》知识库（56 模块 / 3,585 条）
+├── bin/                          # [已忽略] llama-server.exe 与 DLL，见 Release 附件
+├── models/                       # [已忽略] 放入 *.gguf 本地模型（自动发现）
+├── knowledges/
+│   └── sample/                   # 开源附带的样例知识库（完整知识库另行获取）
 ├── web/
-│   ├── index.html                # 全新极简前端壳（~6 KB）
-│   ├── css/app.css               # 现代双栏工作台样式（浅色/深色主题）
+│   ├── index.html                # 极简前端壳
+│   ├── css/app.css               # 双栏工作台样式（浅色/深色主题）
 │   ├── js/
 │   │   ├── lexical_engine.js     # 通用词法检索 + 零词典退化 + RRF 混合融合
-│   │   ├── neural_worker.js      # Web Worker 版 ONNX WASM SIMD 推理与热换向量
+│   │   ├── neural_worker.js      # Web Worker 版 ONNX WASM SIMD 推理
 │   │   ├── neural_client.js      # Worker 客户端 + 查询级 LRU 缓存
-│   │   ├── rag_solver.js         # Profile 驱动 RAG 编排 + 增强 Markdown 渲染
-│   │   └── app.js                # 知识库热切换、rAF 节流流式对话、右侧证据/知识浏览器
-│   └── assets/                   # ORT WASM 运行时、BGE ONNX 模型与词表
+│   │   ├── rag_solver.js         # Profile 驱动 RAG 编排 + 安全 Markdown 渲染
+│   │   └── app.js                # 知识库热切换、流式对话、证据/知识浏览器
+│   └── assets/                   # ORT JS/词表（.onnx/.wasm 见 Release 附件）
 ├── tools/
 │   ├── lorebox_pack.py           # 通用一键生成知识库 CLI（支持增量编码）
-│   ├── inspect_pack.py           # 知识库完整性与 BGE 编码一致性校验
-│   └── lorebox_export.py         # U 盘便携包打包 CLI（免压缩直写模型/向量）
+│   ├── inspect_pack.py           # 知识库完整性与向量一致性校验
+│   └── lorebox_export.py         # U 盘便携包打包 CLI
 ├── tests/
-│   └── test_lorebox_v2.js        # 11 项核心引擎、Markdown 渲染与知识库完整性测试
-└── docs/
-    ├── ARCHITECTURE.md           # v0.3 架构与模块详解
-    └── ROADMAP.md                # 完成度与后续规划
+│   └── test_lorebox_v2.js        # 核心引擎与 Markdown 渲染测试
+├── docs/
+│   ├── ARCHITECTURE.md           # v0.3 架构与模块详解
+│   └── ROADMAP.md                # 完成度与后续规划
+├── LICENSE                       # MIT License (Copyright (c) 2026 @TWFU-wcy)
+└── THIRD_PARTY_NOTICES.md        # 第三方组件与模型许可说明
 ```
 
-## 快速上手
+## 开源许可
 
-### 1. 启动工作台
-1. 将任意 `.gguf` 模型放入 `models/`（默认已配置 `Qwen2.5-7B-Instruct-Q4_K_M.gguf`）。
-2. 双击 **`LoreBox_启动.bat`**，等待模型加载完成后浏览器自动打开工作台。
-3. 在顶部下拉框随时切换知识库或「无知识库 · 纯本地模型对话」。
-4. 使用完毕后双击 **`LoreBox_停止.bat`** 安全退出。
-
-### 2. 导入并挂载你自己的知识库（零命令）
-
-- **方式一（最简单，拖放即完成）**：把任意文件夹或文档（`.md` / `.txt` / `.docx` / `.pdf` / `.html`）**直接用鼠标拖到 `LoreBox_导入知识库.bat` 图标上松手**，回车即可自动切片、离线编码并注册。
-- **方式二（双击弹窗选目录）**：直接双击 **`LoreBox_导入知识库.bat`**，在弹出的 Windows 文件夹窗口里点选目录，一路回车即可完成。
-- 导入完成后，回到浏览器点一下顶部知识库旁的 **`↻`** 刷新按钮即可秒挂载，无需重启模型服务。
-
-> 进阶命令行也已简化为单参数：`python tools\lorebox_pack.py D:\你的文档目录`（其余参数自动推导）。
-
-```powershell
-# 校验所有已安装知识库的条目数与向量一致性
-python tools\inspect_pack.py
-
-# 运行核心引擎与前端完整性单元测试
-node tests\test_lorebox_v2.js
-```
+本项目代码采用 [MIT License](./LICENSE) 开源，版权归 [@TWFU-wcy](https://github.com/TWFU-wcy) 所有。  
+用到的第三方组件与推荐模型的许可说明见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)。

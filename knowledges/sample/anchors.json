@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "terms": [
+    "区块链",
+    "联盟链",
+    "公有链",
+    "私有链",
+    "Ubuntu",
+    "Linux",
+    "JDK",
+    "SSH",
+    "Netplan",
+    "端口"
+  ],
+  "aliases": {},
+  "strongAnchors": [
+    "Netplan",
+    "JDK",
+    "SSH"
+  ]
+}
