@@ -13,30 +13,81 @@ function assert(cond, msg) {
   }
 }
 
-// 1. 校验知识库注册表与 blockchain-ops 知识库完整性
+// 1. 校验知识库注册表结构（不绑定具体业务知识库）
 const indexJson = JSON.parse(fs.readFileSync(path.join(BASE, "web", "knowledges_index.json"), "utf8"));
-assert(indexJson.defaultPack === "blockchain-ops", "defaultPack should be blockchain-ops");
+assert(indexJson.schemaVersion === 2, "schemaVersion should be 2");
+assert(typeof indexJson.defaultPack === "string" && indexJson.defaultPack.length > 0, "defaultPack should be non-empty string");
 assert(Array.isArray(indexJson.packs) && indexJson.packs.length >= 1, "at least 1 pack registered");
+assert(indexJson.packs.some((p) => p.id === indexJson.defaultPack), "defaultPack should exist in packs");
 
-const packDir = path.join(BASE, "knowledges", "区块链部署与运维");
-const manifest = JSON.parse(fs.readFileSync(path.join(packDir, "manifest.json"), "utf8"));
-const profile = JSON.parse(fs.readFileSync(path.join(packDir, "profile.json"), "utf8"));
-const anchors = JSON.parse(fs.readFileSync(path.join(packDir, "anchors.json"), "utf8"));
-const kb = JSON.parse(fs.readFileSync(path.join(packDir, "kb.json"), "utf8"));
-const vecStat = fs.statSync(path.join(packDir, "embeddings.int8.bin"));
-assert(kb.items.length >= 3579 && kb.items.length === manifest.stats.items, `items mismatch: kb=${kb.items.length}, manifest=${manifest.stats.items}`);
-assert(vecStat.size === kb.items.length * 512 && manifest.embedding.rows === kb.items.length, `expected ${kb.items.length * 512} bytes, got ${vecStat.size}`);
+// 使用内联占位符数据，避免单元测试依赖私有完整知识库或示例知识库
+const profile = {
+  schemaVersion: 2,
+  rolePrompt: "你是 LoreBox（知匣）离线知识库助手（测试占位符）。",
+  coreRules: ["1. 优先依据【参考证据】作答。"],
+  essayRules: ["严禁误判为重入漏洞"],
+  enableStudyPipeline: true,
+  suggestedPrompts: []
+};
+const anchors = {
+  schemaVersion: 2,
+  terms: ["txpool.pricelimit", "enable_consensus=false", "grep -v grep", "deploy"],
+  aliases: {},
+  strongAnchors: ["txpool.pricelimit", "enable_consensus=false"]
+};
+const placeholderItems = [
+  {
+    id: "p0",
+    modId: "m1",
+    cat: "ops",
+    mod: "占位符模块A",
+    sec: "节点参数",
+    stype: "block",
+    title: "交易池最低价格参数",
+    text: "启动私有链时可通过 --txpool.pricelimit 0 允许免费交易进入交易池。"
+  },
+  {
+    id: "p1",
+    modId: "m1",
+    cat: "ops",
+    mod: "占位符模块A",
+    sec: "合约部署",
+    stype: "block",
+    title: "控制台部署合约命令",
+    text: "在控制台执行 deploy <ContractName> 命令部署智能合约。"
+  },
+  {
+    id: "p2",
+    modId: "m2",
+    cat: "ops",
+    mod: "占位符模块B",
+    sec: "观察节点",
+    stype: "block",
+    title: "观察节点配置",
+    text: "观察节点在群组配置中设置 enable_consensus=false 并归属主群组。"
+  },
+  {
+    id: "p3",
+    modId: "m2",
+    cat: "ops",
+    mod: "占位符模块B",
+    sec: "运维验证",
+    stype: "block",
+    title: "进程与日志检查",
+    text: "使用 ps -ef | grep node | grep -v grep 检查进程，并在日志中 grep connected 与 +++。"
+  }
+];
 
-// 2. 校验通用词法引擎（带区块链 anchors.json）
-const lexOps = createLexicalEngine(kb.items, anchors);
-const r1 = lexOps.search("Geth 私有链 --txpool.pricelimit 0 允许免费交易入池", { maxResults: 5 });
-assert(r1.results.length > 0, "blockchain lexical search should hit");
+// 2. 校验通用词法引擎（带占位符 anchors）
+const lexOps = createLexicalEngine(placeholderItems, anchors);
+const r1 = lexOps.search("私有链 --txpool.pricelimit 0 允许免费交易入池", { maxResults: 5 });
+assert(r1.results.length > 0, "placeholder lexical search should hit");
 assert(r1.results[0].item.text.includes("txpool.pricelimit"), "top hit should mention txpool.pricelimit");
 
 // 3. 校验 RRF 混合融合（模拟余弦数组）
-const fakeCos = new Float32Array(kb.items.length);
+const fakeCos = new Float32Array(placeholderItems.length);
 fakeCos[r1.results[0].idx] = 0.88;
-const fused = lexOps.fuseWithNeural("Geth 私有链 --txpool.pricelimit 0", r1, fakeCos, { maxResults: 5 });
+const fused = lexOps.fuseWithNeural("私有链 --txpool.pricelimit 0", r1, fakeCos, { maxResults: 5 });
 assert(fused.neuralUsed === true && fused.results.length > 0, "RRF fusion works");
 assert(fused.results[0].idx === r1.results[0].idx, "RRF keeps high-agreement top result");
 
@@ -139,8 +190,8 @@ const m3Msg = solver.buildSubQuestionMessages(parsedMulti.background, parsedMult
 assert(m3Msg[1].content.includes("【本大题补充背景/日志】") && m3Msg[1].content.includes("Request missing predecessor"), "sectionContext injected into sub-question prompt");
 
 // 验证 题目三·1 检索能否命中控制台 deploy 命令
-const qDeploy = lexOps.search("FISCO BCOS 控制台 console 部署合约 CreditRecord deploy 命令", { maxResults: 5 });
-assert(qDeploy.results.some((r) => /deploy\s+</i.test(r.item.text || "")), "console deploy command retrieved from KB");
+const qDeploy = lexOps.search("控制台 console 部署合约 CreditRecord deploy 命令", { maxResults: 5 });
+assert(qDeploy.results.some((r) => /deploy\s+</i.test(r.item.text || "")), "console deploy command retrieved from placeholder KB");
 
 // 12. 校验无数字编号、仅按末尾分值（X 分）标注的多大题拆分与新增运维条目检索
 const scoreTaggedCase = [
@@ -161,8 +212,8 @@ assert(parsedScore && parsedScore.subQuestions.length === 7, `expected 7 score-t
 assert(parsedScore.subQuestions[3].sectionContext.includes("/root/fisco/nodes/192.168.10.11"), "section 2 path context preserved on score-tagged sub-questions");
 
 const qObserver = lexOps.search("观察节点 enable_consensus=false 归属主群组", { maxResults: 5 });
-assert(qObserver.results.some((r) => /enable_consensus=false/.test(r.item.text || "")), "observer config retrieved from KB");
-const qGrep = lexOps.search("查看 FISCO BCOS 节点进程 grep -v grep connected +++ 日志", { maxResults: 5 });
-assert(qGrep.results.some((r) => /grep -v grep/.test(r.item.text || "")), "standard process/log check command retrieved from KB");
+assert(qObserver.results.some((r) => /enable_consensus=false/.test(r.item.text || "")), "observer config retrieved from placeholder KB");
+const qGrep = lexOps.search("查看节点进程 grep -v grep connected +++ 日志", { maxResults: 5 });
+assert(qGrep.results.some((r) => /grep -v grep/.test(r.item.text || "")), "standard process/log check command retrieved from placeholder KB");
 
 console.log("[ALL 12 LOREBOX V0.3 TESTS PASSED]");

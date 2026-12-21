@@ -1,16 +1,16 @@
 {
   "schemaVersion": 2,
-  "defaultPack": "blockchain-ops",
+  "defaultPack": "sample",
   "packs": [
     {
-      "id": "blockchain-ops",
-      "name": "区块链部署与运维",
-      "subtitle": "FISCO BCOS · WeBASE · Fabric · Geth · Linux/K8s 全栈实战库",
-      "icon": "⛓️",
-      "mode": "study",
-      "modules": 57,
-      "items": 3603,
-      "path": "区块链部署与运维"
+      "id": "sample",
+      "name": "示例知识库",
+      "subtitle": "开源演示样例（仅包含少量精选条目，完整知识库另行获取）",
+      "icon": "📚",
+      "mode": "qa",
+      "modules": 2,
+      "items": 10,
+      "path": "sample"
     }
   ]
 }
