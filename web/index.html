@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>知匣 LoreBox RAG · 本地小模型与可插拔知识库工作台</title>
+<link rel="stylesheet" href="./css/app.css">
+</head>
+<body>
+<div class="app-shell">
+  <!-- 顶部精简导航栏 -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark">匣</span>
+        <div class="brand-text">
+          <span class="brand-name">LoreBox</span>
+          <span class="brand-sub">知匣</span>
+        </div>
+      </div>
+
+      <div class="pack-switcher-wrap" title="热切换本地知识库卡带（无需重启模型服务）">
+        <span class="pack-label">知识卡带</span>
+        <select id="packSelect" class="pack-select" aria-label="选择知识卡带">
+          <option value="">加载卡带列表中...</option>
+        </select>
+        <button type="button" id="refreshPacksBtn" class="pack-refresh-btn" title="刷新卡带列表（用「LoreBox_导入知识库.bat」导入新卡带后点此立即生效）">↻</button>
+        <span id="packStats" class="pack-stats"></span>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <span id="llmStatus" class="status-pill loading" title="本地 llama-server 推理服务状态">⏳ 检测本地模型...</span>
+      <span id="neuralStatus" class="status-pill loading" title="浏览器端 Web Worker BGE 语义引擎状态">⏳ 加载 BGE...</span>
+      <button type="button" id="drawerToggleBtn" class="icon-btn active" title="展开/收起右侧证据与知识库面板">证据面板</button>
+      <button type="button" id="themeBtn" class="icon-btn" title="切换浅色/深色主题">深色</button>
+    </div>
+  </header>
+
+  <!-- 主工作区：左侧对话流 + 右侧可折叠证据/知识浏览抽屉 -->
+  <div class="workspace" id="workspace">
+    <!-- 中央对话与 RAG 求解区 -->
+    <main class="chat-stage">
+      <div id="chatScroll" class="chat-scroll">
+        <!-- 空状态欢迎页 -->
+        <div id="welcomeView" class="welcome-view">
+          <div class="welcome-badge" id="welcomeBadge">离线本地底座 · 零云端依赖</div>
+          <h1 class="welcome-title" id="welcomeTitle">知匣 LoreBox RAG</h1>
+          <p class="welcome-desc" id="welcomeDesc">挂载任意知识卡带即可毫秒级词法+语义混合召回并由本地模型作答；卸载卡带即可纯本地自由对话。</p>
+          <div id="suggestedGrid" class="suggested-grid"></div>
+        </div>
+
+        <!-- 多轮消息流 -->
+        <div id="messageList" class="message-list"></div>
+      </div>
+
+      <!-- 底部固定输入台 -->
+      <footer class="composer-wrap">
+        <div class="composer-card" id="composerCard">
+          <div id="optionBar" class="option-bar"></div>
+          <textarea
+            id="promptInput"
+            class="composer-input"
+            rows="2"
+            placeholder="输入问题、粘贴报错日志或整道考题（Enter 发送，Shift+Enter 换行，Ctrl+K 聚焦）…"
+            autocomplete="off"
+          ></textarea>
+          <div class="composer-toolbar">
+            <div class="toolbar-left">
+              <select id="modeSelect" class="mini-select" title="指定回答模式">
+                <option value="auto">模式：自动识别</option>
+                <option value="qa">通用问答</option>
+                <option value="choice">选择题多路</option>
+                <option value="tf">判断题</option>
+                <option value="blank">填空题</option>
+                <option value="error">报错排错</option>
+                <option value="essay">综合大题拆问</option>
+              </select>
+              <button type="button" id="memoryBtn" class="pill-toggle active" title="开启后自动携带最近 2 轮对话用于追问">多轮记忆: 开</button>
+              <button type="button" id="retrievalModeBtn" class="pill-toggle active" title="切换混合语义检索或纯词法检索">混合语义</button>
+              <button type="button" id="clearChatBtn" class="pill-toggle" title="清空当前会话记录">新对话</button>
+            </div>
+            <div class="toolbar-right">
+              <button type="button" id="stopBtn" class="btn-stop" hidden>停止生成</button>
+              <button type="button" id="sendBtn" class="btn-send">发送</button>
+            </div>
+          </div>
+        </div>
+      </footer>
+    </main>
+
+    <!-- 右侧证据溯源与知识库浏览面板 -->
+    <aside class="side-drawer" id="sideDrawer">
+      <div class="drawer-tabs">
+        <button type="button" class="drawer-tab active" data-tab="evidence">🎯 命中证据 <span id="evCountBadge" class="tab-count">0</span></button>
+        <button type="button" class="drawer-tab" data-tab="browse">📚 知识库浏览 <span id="kbCountBadge" class="tab-count">0</span></button>
+      </div>
+
+      <!-- Tab 1: 命中证据面板 -->
+      <div id="tabEvidence" class="drawer-pane active">
+        <div class="drawer-search-row">
+          <input type="text" id="quickSearchInput" class="drawer-search" placeholder="直接检索当前卡带原文（不触发 LLM）…">
+        </div>
+        <div id="evMetaBar" class="drawer-meta">等待提问或输入关键词检索原文证据</div>
+        <div id="evList" class="drawer-list">
+          <div class="empty-hint">发送问题后，本地混合检索引擎召回的 Top 证据会显示在这里；点击回答中的 <code>证据k</code> 标签可直接高亮定位。</div>
+        </div>
+      </div>
+
+      <!-- Tab 2: 知识库浏览器 -->
+      <div id="tabBrowse" class="drawer-pane">
+        <div class="browse-controls">
+          <div id="catPills" class="cat-pills"></div>
+          <div class="browse-filter-row">
+            <select id="moduleSelect" class="browse-select" aria-label="选择知识模块"></select>
+            <input type="text" id="browseFilterInput" class="drawer-search" placeholder="过滤当前模块条目…">
+          </div>
+        </div>
+        <div id="browseMetaBar" class="drawer-meta">选择模块浏览原始条目</div>
+        <div id="browseList" class="drawer-list"></div>
+      </div>
+    </aside>
+  </div>
+</div>
+
+<!-- 源码模块化按需加载（零构建、纯离线静态托管） -->
+<script src="./js/lexical_engine.js"></script>
+<script src="./js/neural_client.js"></script>
+<script src="./js/rag_solver.js"></script>
+<script src="./js/app.js"></script>
+</body>
+</html>

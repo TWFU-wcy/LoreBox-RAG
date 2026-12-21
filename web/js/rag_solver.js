@@ -1,0 +1,781 @@
+// LoreBox RAG v0.2 — 通用 RAG 编排器 & 本地小模型流式客户端
+// 支持：profile.json 驱动 Prompt、无卡带纯对话、多轮追问、动态上下文预算、选择题多路、大题拆问、完整安全 Markdown 渲染
+(function (root) {
+  "use strict";
+
+  var DEFAULT_PROFILE = {
+    rolePrompt: "你是 LoreBox（知匣）本地知识库助手。请严格、简洁、准确地用中文直接回答用户问题，严禁废话与编造。",
+    coreRules: [
+      "1. 优先严格依据下方【参考证据】作答，关键数字、命令、参数、定义必须忠实于证据原文，并在句末标注引用编号 `[证据k]`。",
+      "2. 若【参考证据】未覆盖该问题，请在第一行注明「⚠️ 知识库未直接命中，以下基于通用知识推理：」，再严谨作答。",
+      "3. 严禁编造不存在的参数、文件路径或数据；不确定时明确指出边界。"
+    ],
+    essayRules: [
+      "【综合分析作答准则】",
+      "A. 逐项回应提问中的全部子要求，按逻辑分条清晰作答，不漏项、不写空话套话。",
+      "B. 涉及命令、配置或代码时优先复用【参考证据】原文，绝不臆造未出现过的参数。",
+      "C. 涉及计算或对比时先给出公式或对比维度，再逐步推导结论。"
+    ],
+    choiceHint: "",
+    enableExamPipeline: true
+  };
+
+  function createRagSolver(opts) {
+    opts = opts || {};
+    var baseUrl = opts.baseUrl || "";
+    var contextWindow = opts.contextWindow || 8192;
+    var currentAbort = null;
+    var activeRunId = 0;
+    var loadedModelName = "local-llm";
+
+    var CIRCLED_NUMS = "①②③④⑤⑥⑦⑧⑨⑩";
+    var CN_NUMS = "一二三四五六七八九十";
+
+    function isChoiceLike(s) {
+      return /(?:^|[\s\n•·-])A[\.、．\)]\s*\S/.test(s) && /(?:^|[\s\n•·-])B[\.、．\)]\s*\S/.test(s);
+    }
+
+    function parseEssaySubQuestions(raw) {
+      var src = String(raw || "").replace(/\r\n/g, "\n").trim();
+      if (!src || src.length < 16 || isChoiceLike(src)) return null;
+
+      var fenceRanges = [];
+      var fenceRe = /```[\s\S]*?```/g;
+      var fm;
+      while ((fm = fenceRe.exec(src)) !== null) {
+        fenceRanges.push([fm.index, fm.index + fm[0].length]);
+      }
+      function inCodeFence(pos) {
+        for (var i = 0; i < fenceRanges.length; i++) {
+          if (pos >= fenceRanges[i][0] && pos < fenceRanges[i][1]) return true;
+        }
+        return false;
+      }
+
+      function parseNumToken(tok) {
+        var d = parseInt(tok, 10);
+        if (!isNaN(d)) return d;
+        var ci = CIRCLED_NUMS.indexOf(tok);
+        if (ci !== -1) return ci + 1;
+        var cni = CN_NUMS.indexOf(tok);
+        if (cni !== -1) return cni + 1;
+        return -1;
+      }
+
+      function tryExtract(regex, buildLabel, requireSequential) {
+        var hits = [];
+        regex.lastIndex = 0;
+        var m;
+        while ((m = regex.exec(src)) !== null) {
+          var prefix = m[1] || "";
+          var markerStart = m.index + prefix.length;
+          if (inCodeFence(markerStart)) continue;
+          var rawNumTok = m[2] || m[3] || "";
+          var num = parseNumToken(rawNumTok);
+          if (num < 1 || num > 10) continue;
+          hits.push({
+            num: num,
+            label: buildLabel(rawNumTok, num),
+            start: markerStart,
+            contentStart: m.index + m[0].length
+          });
+        }
+        if (hits.length < 2) return null;
+
+        var startIdx = -1;
+        for (var i = 0; i < hits.length; i++) {
+          if (hits[i].num === 1) { startIdx = i; break; }
+        }
+        if (startIdx === -1) return null;
+
+        var seqHits = [hits[startIdx]];
+        for (var j = startIdx + 1; j < hits.length; j++) {
+          var prevNum = seqHits[seqHits.length - 1].num;
+          var curNum = hits[j].num;
+          if (requireSequential ? (curNum === prevNum + 1) : (curNum > prevNum && curNum <= prevNum + 2)) {
+            seqHits.push(hits[j]);
+          }
+        }
+        if (seqHits.length < 2) return null;
+
+        var bg = src.slice(0, seqHits[0].start).trim();
+        var subs = [];
+        for (var k = 0; k < seqHits.length; k++) {
+          var endPos = (k + 1 < seqHits.length) ? seqHits[k + 1].start : src.length;
+          var text = src.slice(seqHits[k].contentStart, endPos).trim();
+          if (text.length >= 3) {
+            subs.push({ index: subs.length + 1, num: seqHits[k].num, label: seqHits[k].label, text: text });
+          }
+        }
+        if (subs.length < 2) return null;
+        return { background: bg, subQuestions: subs };
+      }
+
+      var res = tryExtract(/(^|[\s。！？；：?!;，,])[（(]\s*(\d{1,2})\s*[）)]\s*/g, function (t) { return "(" + t + ")"; }, true);
+      if (res) return res;
+      res = tryExtract(/(^|[\s。！？；：?!;，,]?)([①②③④⑤⑥⑦⑧⑨⑩])\s*/g, function (t) { return t; }, true);
+      if (res) return res;
+      res = tryExtract(/(^|[\s。！？；：?!;，,])(?:第\s*([一二三四五六七八九十\d]{1,2})\s*问|问题\s*(\d{1,2}))[：:\s]*/g, function (_, n) { return "第" + n + "问"; }, true);
+      if (res) return res;
+      res = tryExtract(/(^|\n)\s*(\d{1,2})\s*[\.、．\)）]\s+/g, function (t) { return t + "."; }, true);
+      if (res) return res;
+      return null;
+    }
+
+    function detectQuestionType(raw, mode, profile) {
+      if (mode && mode !== "auto") return mode;
+      var s = (raw || "").trim();
+      var examOn = !profile || profile.enableExamPipeline !== false;
+      if (examOn && isChoiceLike(s)) return "choice";
+      if (examOn && /判断|对错|正确与否|下列说法.{0,12}(对|错|正确|错误)[？?。\s]*$/.test(s) && s.length < 180) return "tf";
+      if (parseEssaySubQuestions(s)) return "essay";
+      if (/(error|exception|failed|denied|conflict|timeout|refused|oomkilled|crashloopbackoff|502|504|429|1040|x509)/i.test(s) && s.length < 280) return "error";
+      if (examOn && /_{2,}|（\s*）|\(\s*\)|填空/.test(s) && s.length < 140) return "blank";
+      if (
+        /设计|方案|流程|步骤|简述|对比|说明如何|sop|模板|架构|案例|排查步骤|安全审计|漏洞分析/i.test(s) ||
+        s.length > 180 ||
+        (s.length > 95 && /计算|排查|诊断|分析|漏洞|修复|原因|差异|区别|给出命令|列出|配置|脚本/.test(s))
+      ) {
+        return "essay";
+      }
+      return "qa";
+    }
+
+    function isGenericStem(stem, anchorsConfig) {
+      if (!stem) return true;
+      var extraNoise = (anchorsConfig && anchorsConfig.genericStemNoise) || [];
+      var stripped = stem.replace(/^\s*\d{1,3}\s*[\.．、\)]\s*/, "");
+      for (var i = 0; i < extraNoise.length; i++) {
+        if (extraNoise[i]) stripped = stripped.split(extraNoise[i]).join("");
+      }
+      stripped = stripped.replace(/(以下|下列|关于|说法|选项|叙述|描述|说法中|做法|哪项|哪个|哪条|错误的是|正确的是|不正确的是|不当的是|最规范的是|最合理的是|可以|的|是|中|有|以下说法|请问|[（）()？?！!，,。；;：:\s])/g, "");
+      return stripped.length < 4;
+    }
+
+    function formatEvidenceSnippet(it, maxLen) {
+      maxLen = maxLen || 420;
+      var head = "[" + (it.mod ? it.mod.split("：")[0] : "知识库") + (it.sec ? (" · " + it.sec) : "") + "] ";
+      var body = "";
+      if (it.stype === "table" && it.headers && it.headers.length && it.cells && it.cells.length) {
+        var parts = [];
+        for (var i = 0; i < it.cells.length; i++) {
+          parts.push((it.headers[i] || ("列" + (i + 1))) + ": " + it.cells[i]);
+        }
+        body = parts.join(" | ");
+      } else if (it.stype === "code") {
+        body = (it.title || "") + "\n" + (it.text || "");
+      } else {
+        body = it.text || it.title || "";
+      }
+      body = body.replace(/\s+\n/g, "\n").trim();
+      if (body.length > maxLen) body = body.slice(0, maxLen) + "...";
+      return head + body;
+    }
+
+    function extractBackgroundAnchors(bg, anchorsConfig) {
+      if (!bg) return "";
+      var clean = String(bg).replace(/```[\s\S]*?```/g, " ").replace(/\s+/g, " ").trim();
+      if (clean.length <= 75) return clean;
+      var patterns = (anchorsConfig && anchorsConfig.backgroundAnchorPatterns) || [];
+      var found = [];
+      var seen = Object.create(null);
+      for (var i = 0; i < patterns.length; i++) {
+        var re;
+        try { re = new RegExp(patterns[i], "gi"); } catch (e) { continue; }
+        var matches = bg.match(re);
+        if (!matches) continue;
+        for (var j = 0; j < matches.length; j++) {
+          var tok = matches[j].trim();
+          var key = tok.toLowerCase();
+          if (!seen[key]) {
+            seen[key] = 1;
+            found.push(tok);
+            if (found.length >= 8) break;
+          }
+        }
+        if (found.length >= 8) break;
+      }
+      if (found.length) return found.join(" ");
+      return clean.slice(0, 75);
+    }
+
+    // 粗略 token 估算（中文约 1.4 字/token，ASCII 约 3.5 字符/token）
+    function estimateTokens(str) {
+      if (!str) return 0;
+      var s = String(str);
+      var nonAscii = (s.match(/[^\x00-\x7f]/g) || []).length;
+      var ascii = s.length - nonAscii;
+      return Math.ceil(nonAscii * 0.85 + ascii * 0.32);
+    }
+
+    async function collectRagEvidence(rawInput, engine, neuralEngine, indexItems, optsArg) {
+      optsArg = optsArg || {};
+      var maxEvidence = optsArg.maxEvidence || 6;
+      var anchorsConfig = optsArg.anchorsConfig || null;
+      var charBudget = optsArg.charBudget || (contextWindow >= 8192 ? 3200 : 2200);
+      var parsed = engine.parseQuestionOptions(rawInput);
+      var queries = [];
+      var queryLabels = [];
+
+      if (parsed && parsed.options && parsed.options.length >= 2) {
+        var stemClean = (parsed.stem || "").trim();
+        var emptyStem = isGenericStem(stemClean, anchorsConfig);
+        if (stemClean.length >= 4 && !emptyStem) {
+          queries.push(stemClean);
+          queryLabels.push("题干");
+        }
+        for (var oi = 0; oi < parsed.options.length; oi++) {
+          var op = parsed.options[oi];
+          var optQuery = (!emptyStem && stemClean.length <= 45) ? (stemClean + " " + op.text) : op.text;
+          if (optQuery.trim().length >= 2) {
+            queries.push(optQuery.trim());
+            queryLabels.push("选项" + op.key);
+          }
+        }
+        if (!queries.length) {
+          queries.push(rawInput.trim());
+          queryLabels.push("全文");
+        }
+      } else {
+        queries.push((rawInput || "").trim());
+        queryLabels.push("全文");
+      }
+
+      var cosList = null;
+      if (neuralEngine && neuralEngine.isReady()) {
+        try { cosList = await neuralEngine.encodeBatchAndScore(queries); } catch (e) { cosList = null; }
+      }
+
+      var perQueryTop = [];
+      for (var qi = 0; qi < queries.length; qi++) {
+        var qText = queries[qi];
+        var lex = engine.search(qText, { maxResults: cosList ? indexItems.length : 12 });
+        var res = (cosList && cosList[qi]) ? engine.fuseWithNeural(qText, lex, cosList[qi], { maxResults: 8 }) : lex;
+        perQueryTop.push({ label: queryLabels[qi], query: qText, results: res.results || [] });
+      }
+
+      var picked = [];
+      var seenIdx = Object.create(null);
+      var totalChars = 0;
+
+      function tryAdd(r, fromLabel) {
+        if (!r || seenIdx[r.idx]) return false;
+        var snip = formatEvidenceSnippet(r.item, 440);
+        if (picked.length > 0 && totalChars + snip.length > charBudget) return false;
+        seenIdx[r.idx] = 1;
+        totalChars += snip.length;
+        picked.push({
+          evidenceId: picked.length + 1,
+          from: fromLabel,
+          score: r.score,
+          semSim: r.semSim || 0,
+          semPct: r.semPct || Math.round(Math.max(0, Math.min(1, r.semSim || 0)) * 100),
+          item: r.item,
+          snippet: snip
+        });
+        return true;
+      }
+
+      if (perQueryTop.length && perQueryTop[0].label === "题干") {
+        var stemRes = perQueryTop[0].results;
+        for (var sr = 0; sr < Math.min(2, stemRes.length) && picked.length < maxEvidence; sr++) {
+          tryAdd(stemRes[sr], "题干");
+        }
+      }
+      for (var pq = 0; pq < perQueryTop.length && picked.length < maxEvidence; pq++) {
+        if (perQueryTop[pq].label === "题干") continue;
+        if (perQueryTop[pq].results.length > 0) tryAdd(perQueryTop[pq].results[0], perQueryTop[pq].label);
+      }
+      var pool = [];
+      for (var p = 0; p < perQueryTop.length; p++) {
+        for (var k = 0; k < perQueryTop[p].results.length; k++) {
+          pool.push({ r: perQueryTop[p].results[k], label: perQueryTop[p].label });
+        }
+      }
+      pool.sort(function (a, b) { return b.r.score - a.r.score; });
+      for (var pl = 0; pl < pool.length && picked.length < maxEvidence; pl++) {
+        tryAdd(pool[pl].r, pool[pl].label);
+      }
+
+      return {
+        evidence: picked,
+        isOptionMultiPath: !!(parsed && parsed.options && parsed.options.length >= 2),
+        queriesUsed: queryLabels,
+        primaryResults: perQueryTop.length ? perQueryTop[0].results : [],
+        isNegated: engine.detectNegation(rawInput)
+      };
+    }
+
+    async function collectSubQuestionRagEvidence(parsedEssay, engine, neuralEngine, indexItems, optsArg) {
+      optsArg = optsArg || {};
+      var maxPerSub = optsArg.maxPerSub || 3;
+      var anchorsConfig = optsArg.anchorsConfig || null;
+      var bgAnchors = extractBackgroundAnchors(parsedEssay.background, anchorsConfig);
+      var subs = parsedEssay.subQuestions || [];
+      var queries = [];
+      var queryLabels = [];
+
+      for (var i = 0; i < subs.length; i++) {
+        var sqText = (subs[i].text || "").trim();
+        var q = bgAnchors ? (bgAnchors + " " + sqText) : sqText;
+        queries.push(q.trim());
+        queryLabels.push("第" + (i + 1) + "问");
+      }
+
+      var cosList = null;
+      if (neuralEngine && neuralEngine.isReady() && queries.length) {
+        try { cosList = await neuralEngine.encodeBatchAndScore(queries); } catch (e) { cosList = null; }
+      }
+
+      var allEvidence = [];
+      var globalByIdx = Object.create(null);
+      var subEvidenceLists = [];
+      var perSubCharBudget = 1450;
+
+      for (var qi = 0; qi < subs.length; qi++) {
+        var qText = queries[qi];
+        var fromLabel = queryLabels[qi];
+        var lex = engine.search(qText, { maxResults: cosList ? indexItems.length : 12 });
+        var res = (cosList && cosList[qi]) ? engine.fuseWithNeural(qText, lex, cosList[qi], { maxResults: 8 }) : lex;
+        var cands = res.results || [];
+        var subPicked = [];
+        var subSeen = Object.create(null);
+        var subChars = 0;
+
+        for (var c = 0; c < cands.length && subPicked.length < maxPerSub; c++) {
+          var r = cands[c];
+          if (!r || subSeen[r.idx]) continue;
+          var snip = formatEvidenceSnippet(r.item, 440);
+          if (subPicked.length > 0 && subChars + snip.length > perSubCharBudget) continue;
+          subSeen[r.idx] = 1;
+          subChars += snip.length;
+
+          var evObj = globalByIdx[r.idx];
+          if (!evObj) {
+            evObj = {
+              evidenceId: allEvidence.length + 1,
+              from: fromLabel,
+              score: r.score,
+              semSim: r.semSim || 0,
+              semPct: r.semPct || Math.round(Math.max(0, Math.min(1, r.semSim || 0)) * 100),
+              item: r.item,
+              snippet: snip
+            };
+            globalByIdx[r.idx] = evObj;
+            allEvidence.push(evObj);
+          } else if (evObj.from.indexOf(fromLabel) === -1) {
+            evObj.from += "/" + fromLabel;
+          }
+          subPicked.push(evObj);
+        }
+        subEvidenceLists.push(subPicked);
+      }
+
+      return {
+        isSubQuestionMultiPath: true,
+        background: parsedEssay.background || "",
+        subQuestions: subs,
+        subEvidenceLists: subEvidenceLists,
+        evidence: allEvidence,
+        queriesUsed: queryLabels,
+        isNegated: engine.detectNegation((parsedEssay.background || "") + "\n" + subs.map(function (s) { return s.text; }).join("\n"))
+      };
+    }
+
+    function mergeProfile(profile) {
+      var p = profile || {};
+      return {
+        rolePrompt: p.rolePrompt || DEFAULT_PROFILE.rolePrompt,
+        coreRules: Array.isArray(p.coreRules) && p.coreRules.length ? p.coreRules : DEFAULT_PROFILE.coreRules,
+        essayRules: Array.isArray(p.essayRules) && p.essayRules.length ? p.essayRules : DEFAULT_PROFILE.essayRules,
+        choiceHint: p.choiceHint || "",
+        enableExamPipeline: p.enableExamPipeline !== false
+      };
+    }
+
+    function buildMessages(rawQuestion, qType, ragResult, profile, historyTurns) {
+      // 无知识库纯对话模式
+      if (!ragResult) {
+        var msgsPure = [{ role: "system", content: "你是 LoreBox（知匣）离线本地 AI 助手。当前未挂载知识卡带，处于纯本地模型对话模式。请清晰、准确、简洁地用中文回答问题。" }];
+        if (Array.isArray(historyTurns)) {
+          for (var h0 = 0; h0 < historyTurns.length; h0++) {
+            msgsPure.push({ role: "user", content: historyTurns[h0].user });
+            msgsPure.push({ role: "assistant", content: historyTurns[h0].assistant.slice(0, 700) });
+          }
+        }
+        msgsPure.push({ role: "user", content: rawQuestion.trim() });
+        return msgsPure;
+      }
+
+      var prof = mergeProfile(profile);
+      var sysLines = [prof.rolePrompt, "核心准则："].concat(prof.coreRules);
+
+      if (qType === "choice") {
+        var extraChoice = prof.choiceHint ? ("，" + prof.choiceHint) : "";
+        sysLines.push("输出格式：先用 2~4 行简洁分析（计算题先写公式再代入数字；概念/空题干题逐项简判 A/B/C/D 对错并标注 `[证据k]`" + extraChoice + "）。最后一行单独输出 `**【结论】推荐选 X**`（若选错误项写 `**【结论】推荐选 X（错误项）**`；多选写全部字母）。");
+      } else if (qType === "tf") {
+        sysLines.push("输出格式：先用 1~2 行列出依据 `[证据k]` 核对关键数字与正反极性，最后一行单独输出 `**【结论】正确**` 或 `**【结论】错误**`。");
+      } else if (qType === "blank") {
+        sysLines.push("输出格式：先用 1 行说明依据 `[证据k]`，最后一行单独输出 `**【结论】填写：<答案>**`。");
+      } else if (qType === "error") {
+        sysLines.push("输出格式：第一行 `**【结论】<一句话根因>**`，随后列出「排查与修复步骤」与「防复发要点」，引用 `[证据k]`。");
+      } else if (qType === "essay") {
+        sysLines = sysLines.concat(prof.essayRules);
+        sysLines.push("输出格式：第一行 `**【结论】核心作答框架**`，随后分条清晰作答并标注 `[证据k]`。");
+      } else {
+        sysLines.push("输出格式：先给直接结论（可用 `**【结论】...**` 突出），随后分点说明要点、命令或依据并标注 `[证据k]`。");
+      }
+
+      var evText = "（未检索到高相关原文）";
+      if (ragResult.evidence && ragResult.evidence.length) {
+        evText = ragResult.evidence.map(function (ev) {
+          return "[证据" + ev.evidenceId + " · 来自" + ev.from + "] " + ev.snippet;
+        }).join("\n\n");
+      }
+
+      var negHint = ragResult.isNegated ? "\n【注意】本题含否定/反向问法，请务必核对并选出「错误/不正确/禁止」项！" : "";
+      var userPrompt = "【参考证据】\n" + evText + "\n\n【当前问题】\n" + rawQuestion.trim() + negHint;
+
+      var msgs = [{ role: "system", content: sysLines.join("\n") }];
+      if (Array.isArray(historyTurns) && historyTurns.length) {
+        for (var h = 0; h < historyTurns.length; h++) {
+          msgs.push({ role: "user", content: historyTurns[h].user.slice(0, 400) });
+          msgs.push({ role: "assistant", content: historyTurns[h].assistant.slice(0, 500) });
+        }
+      }
+      msgs.push({ role: "user", content: userPrompt });
+      return msgs;
+    }
+
+    function buildSubQuestionMessages(background, subQ, subEvidence, subIndex, totalSubs, profile) {
+      var prof = mergeProfile(profile);
+      var sysLines = [
+        prof.rolePrompt + " 当前正在逐小问分步作答第 " + subIndex + " / " + totalSubs + " 问。",
+        "核心准则：",
+        "1. 只作答【当前小问】，不要提前回答其他小问，不要复述题干，不要写套话，直接输出结构化要点。",
+        "2. 优先严格依据【本小问参考证据】作答，关键数字、命令、参数忠实于原文，标注 `[证据k]`。",
+        "3. 若【本小问参考证据】未覆盖该考点，先在第一行写「⚠️ 知识库无直接原文，以下基于通用知识推理：」，再严谨作答。"
+      ].concat(prof.essayRules);
+
+      var evText = "（未检索到直接相关原文）";
+      if (subEvidence && subEvidence.length) {
+        evText = subEvidence.map(function (ev) {
+          return "[证据" + ev.evidenceId + "] " + ev.snippet;
+        }).join("\n\n");
+      }
+
+      var bgClean = String(background || "").trim();
+      if (bgClean.length > 1100) bgClean = bgClean.slice(0, 1100) + "\n...（背景过长已截断）";
+
+      var userParts = ["【本小问参考证据】\n" + evText];
+      if (bgClean) userParts.push("【背景信息】\n" + bgClean);
+      userParts.push("【当前作答（第 " + subIndex + "/" + totalSubs + " 问）】\n" + subQ.label + " " + subQ.text);
+      userParts.push("请直接分条给出本小问的完整答案：");
+
+      return [
+        { role: "system", content: sysLines.join("\n") },
+        { role: "user", content: userParts.join("\n\n") }
+      ];
+    }
+
+    function resolveMaxTokens(qType, explicitMax, messages) {
+      var desired = explicitMax && explicitMax > 0 ? explicitMax : (
+        (qType === "choice" || qType === "tf" || qType === "blank") ? 512 :
+        qType === "essay_sub" ? 720 :
+        qType === "essay" ? 1600 :
+        (qType === "error" || qType === "qa") ? 900 : 768
+      );
+      // 动态上下文安全护栏：防止输入 + max_tokens 超过 contextWindow
+      if (Array.isArray(messages)) {
+        var inToks = 0;
+        for (var i = 0; i < messages.length; i++) inToks += estimateTokens(messages[i].content);
+        var avail = Math.max(256, contextWindow - inToks - 180);
+        if (desired > avail) desired = avail;
+      }
+      return desired;
+    }
+
+    async function checkHealth() {
+      var ok = false;
+      var loading = false;
+      try {
+        var r = await fetch(baseUrl + "/health", { method: "GET", cache: "no-store" });
+        if (r.ok) ok = true;
+        else if (r.status === 503) loading = true;
+      } catch (e) {}
+
+      if (ok || !loading) {
+        try {
+          var r2 = await fetch(baseUrl + "/v1/models", { method: "GET", cache: "no-store" });
+          if (r2.ok) {
+            ok = true;
+            var j = await r2.json().catch(function () { return null; });
+            if (j && j.data && j.data[0] && j.data[0].id) {
+              var rawId = String(j.data[0].id);
+              // 提取可读文件名（去掉路径与 .gguf 后缀）
+              loadedModelName = rawId.replace(/^.*[\\/]/, "").replace(/\.gguf$/i, "");
+            }
+          }
+        } catch (e2) {}
+      }
+      return { ok: ok, loading: loading, model: loadedModelName };
+    }
+
+    function abort() {
+      activeRunId++;
+      if (currentAbort) {
+        try { currentAbort.abort(); } catch (e) {}
+        currentAbort = null;
+      }
+    }
+
+    async function streamSolve(params) {
+      if (!params._preserveRunId) {
+        abort();
+      } else if (currentAbort) {
+        try { currentAbort.abort(); } catch (e) {}
+        currentAbort = null;
+      }
+      var ctrl = new AbortController();
+      currentAbort = ctrl;
+
+      var qType = params.qType || "qa";
+      var maxTokens = resolveMaxTokens(qType, params.maxTokens, params.messages);
+      var repeatPenalty = typeof params.repeatPenalty === "number" ? params.repeatPenalty : 1.12;
+      var frequencyPenalty = typeof params.frequencyPenalty === "number" ? params.frequencyPenalty : 0.2;
+      var tStart = performance.now();
+      var ttft = null;
+      var fullText = "";
+
+      var resp = await fetch(baseUrl + "/v1/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          model: loadedModelName || "local-llm",
+          messages: params.messages,
+          temperature: typeof params.temperature === "number" ? params.temperature : 0.15,
+          top_p: 0.85,
+          repeat_penalty: repeatPenalty,
+          frequency_penalty: frequencyPenalty,
+          max_tokens: maxTokens,
+          stream: true
+        })
+      });
+      if (!resp.ok) {
+        var errTxt = await resp.text().catch(function () { return ""; });
+        throw new Error("HTTP " + resp.status + " " + errTxt.slice(0, 160));
+      }
+
+      var reader = resp.body.getReader();
+      var decoder = new TextDecoder("utf-8");
+      var buffer = "";
+
+      while (true) {
+        var step = await reader.read();
+        if (step.done) break;
+        buffer += decoder.decode(step.value, { stream: true });
+        var lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || "";
+        for (var i = 0; i < lines.length; i++) {
+          var line = lines[i].trim();
+          if (!line || line.indexOf("data:") !== 0) continue;
+          var payload = line.slice(5).trim();
+          if (payload === "[DONE]") continue;
+          try {
+            var obj = JSON.parse(payload);
+            var delta = obj && obj.choices && obj.choices[0] && obj.choices[0].delta && obj.choices[0].delta.content;
+            if (delta) {
+              if (ttft === null) ttft = (performance.now() - tStart) / 1000;
+              fullText += delta;
+              if (params.onDelta) params.onDelta(fullText, ttft, (performance.now() - tStart) / 1000);
+            }
+          } catch (je) {}
+        }
+      }
+      if (currentAbort === ctrl) currentAbort = null;
+      return { text: fullText, ttft: ttft || 0, totalSec: (performance.now() - tStart) / 1000 };
+    }
+
+    async function solveEssayStepByStep(params) {
+      abort();
+      var myRunId = activeRunId;
+      var ragRes = params.ragResult;
+      var subs = ragRes.subQuestions || [];
+      var subEvs = ragRes.subEvidenceLists || [];
+      var totalSubs = subs.length;
+      var tOverallStart = performance.now();
+      var firstTtft = null;
+      var completedSections = [];
+
+      for (var i = 0; i < totalSubs; i++) {
+        if (myRunId !== activeRunId || (params.isStale && params.isStale())) {
+          var ae = new Error("Aborted"); ae.name = "AbortError"; throw ae;
+        }
+        var sq = subs[i];
+        var shortQ = sq.text.replace(/\s+/g, " ").trim();
+        if (shortQ.length > 46) shortQ = shortQ.slice(0, 46) + "...";
+        var secHeader = "### 第 " + (i + 1) + " 问 " + sq.label + " " + shortQ;
+
+        if (params.onSubStart) params.onSubStart(i + 1, totalSubs, sq, completedSections.join("\n\n"));
+
+        var msgs = buildSubQuestionMessages(ragRes.background, sq, subEvs[i] || [], i + 1, totalSubs, params.profile);
+        var subRes = await streamSolve({
+          qType: "essay_sub",
+          maxTokens: params.maxTokensPerSub || 720,
+          messages: msgs,
+          _preserveRunId: true,
+          onDelta: function (subText, subTtft) {
+            if (myRunId !== activeRunId || (params.isStale && params.isStale())) return;
+            if (firstTtft === null) firstTtft = subTtft;
+            var curBlock = secHeader + "\n" + subText;
+            var combined = completedSections.length ? (completedSections.join("\n\n") + "\n\n" + curBlock) : curBlock;
+            if (params.onDelta) params.onDelta(combined, firstTtft || 0, (performance.now() - tOverallStart) / 1000, i + 1, totalSubs);
+          }
+        });
+
+        if (myRunId !== activeRunId || (params.isStale && params.isStale())) {
+          var ae2 = new Error("Aborted"); ae2.name = "AbortError"; throw ae2;
+        }
+        if (firstTtft === null) firstTtft = subRes.ttft || 0;
+        completedSections.push(secHeader + "\n" + (subRes.text || "（本小问未返回内容）").trim());
+      }
+
+      return {
+        text: completedSections.join("\n\n"),
+        ttft: firstTtft || 0,
+        totalSec: (performance.now() - tOverallStart) / 1000,
+        subCount: totalSubs
+      };
+    }
+
+    // 增强版安全 Markdown 渲染：支持流式未闭合代码块、表格、有序/无序列表、可点击 [证据k]
+    function renderMarkdownSafe(md) {
+      function esc(s) {
+        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      }
+      var src = String(md || "").replace(/\r\n/g, "\n");
+      var codeBlocks = [];
+
+      // 已闭合代码块
+      src = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function (_, lang, code) {
+        var idx = codeBlocks.length;
+        var langTag = lang ? ('<span class="md-code-lang">' + esc(lang) + '</span>') : "";
+        codeBlocks.push('<div class="md-code-wrap">' + langTag + '<pre class="ai-code"><code>' + esc(code.replace(/\n$/, "")) + '</code></pre></div>');
+        return "\n\u0000CODE" + idx + "\u0000\n";
+      });
+      // 流式输出中的未闭合代码块（防止半截 ``` 闪烁）
+      src = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*)$/, function (_, lang, code) {
+        var idx = codeBlocks.length;
+        var langTag = lang ? ('<span class="md-code-lang">' + esc(lang) + '</span>') : "";
+        codeBlocks.push('<div class="md-code-wrap streaming">' + langTag + '<pre class="ai-code"><code>' + esc(code) + '</code></pre></div>');
+        return "\n\u0000CODE" + idx + "\u0000\n";
+      });
+
+      function renderInline(line) {
+        var s = esc(line);
+        s = s.replace(/\*\*([^*\n]+)\*\*/g, function (_, inner) {
+          if (inner.indexOf("【结论】") !== -1) return '<span class="ai-verdict">' + inner + '</span>';
+          return "<strong>" + inner + "</strong>";
+        });
+        s = s.replace(/`([^`\n]+)`/g, '<code class="ai-inline">$1</code>');
+        s = s.replace(/\[证据(\d+)\]/g, '<button type="button" class="ai-cite" data-ev-num="$1">证据$1</button>');
+        return s;
+      }
+
+      var lines = src.split("\n");
+      var out = [];
+      var inUl = false;
+      var inOl = false;
+
+      function closeLists() {
+        if (inUl) { out.push("</ul>"); inUl = false; }
+        if (inOl) { out.push("</ol>"); inOl = false; }
+      }
+
+      for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        var trimmed = line.trim();
+
+        if (!trimmed) {
+          closeLists();
+          continue;
+        }
+        var codeMatch = trimmed.match(/^\u0000CODE(\d+)\u0000$/);
+        if (codeMatch) {
+          closeLists();
+          out.push(codeBlocks[parseInt(codeMatch[1], 10)] || "");
+          continue;
+        }
+        // Markdown 表格检测
+        if (trimmed.indexOf("|") !== -1 && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+          closeLists();
+          var parseRow = function (r) {
+            return r.trim().replace(/^\||\|$/g, "").split("|").map(function (c) { return renderInline(c.trim()); });
+          };
+          var headers = parseRow(trimmed);
+          var ths = headers.map(function (h) { return "<th>" + h + "</th>"; }).join("");
+          var rowsHtml = [];
+          i += 2;
+          while (i < lines.length && lines[i].trim().indexOf("|") !== -1) {
+            var cells = parseRow(lines[i]);
+            rowsHtml.push("<tr>" + cells.map(function (c) { return "<td>" + c + "</td>"; }).join("") + "</tr>");
+            i++;
+          }
+          i--;
+          out.push('<div class="md-table-wrap"><table class="md-table"><thead><tr>' + ths + '</tr></thead><tbody>' + rowsHtml.join("") + '</tbody></table></div>');
+          continue;
+        }
+        // 标题 ## / ###
+        var hdMatch = trimmed.match(/^#{2,4}\s+(.+)$/);
+        if (hdMatch) {
+          closeLists();
+          out.push('<div class="ai-subq-hd">' + renderInline(hdMatch[1]) + '</div>');
+          continue;
+        }
+        // 无序列表
+        var ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+        if (ulMatch) {
+          if (inOl) { out.push("</ol>"); inOl = false; }
+          if (!inUl) { out.push('<ul class="md-list">'); inUl = true; }
+          out.push("<li>" + renderInline(ulMatch[1]) + "</li>");
+          continue;
+        }
+        // 有序列表
+        var olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+        if (olMatch) {
+          if (inUl) { out.push("</ul>"); inUl = false; }
+          if (!inOl) { out.push('<ol class="md-list">'); inOl = true; }
+          out.push("<li>" + renderInline(olMatch[1]) + "</li>");
+          continue;
+        }
+        closeLists();
+        out.push('<p class="md-p">' + renderInline(trimmed) + "</p>");
+      }
+      closeLists();
+      return out.join("");
+    }
+
+    return {
+      parseEssaySubQuestions: parseEssaySubQuestions,
+      detectQuestionType: detectQuestionType,
+      collectRagEvidence: collectRagEvidence,
+      collectSubQuestionRagEvidence: collectSubQuestionRagEvidence,
+      buildMessages: buildMessages,
+      buildSubQuestionMessages: buildSubQuestionMessages,
+      resolveMaxTokens: resolveMaxTokens,
+      checkHealth: checkHealth,
+      getLoadedModel: function () { return loadedModelName; },
+      setContextWindow: function (c) { if (c > 1024) contextWindow = c; },
+      streamSolve: streamSolve,
+      solveEssayStepByStep: solveEssayStepByStep,
+      abort: abort,
+      renderMarkdownSafe: renderMarkdownSafe
+    };
+  }
+
+  root.createRagSolver = createRagSolver;
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { createRagSolver: createRagSolver };
+  }
+})(typeof self !== "undefined" ? self : this);

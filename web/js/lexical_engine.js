@@ -1,0 +1,629 @@
+// LoreBox RAG v0.2 — 通用词法检索与 RRF 混合融合引擎
+// 支持加载卡带专属 anchors.json，也支持零词典自动通用分词（BM25/IDF + RRF）
+(function (root) {
+  "use strict";
+
+  var DEFAULT_STOPWORDS = [
+    "以下","哪条","哪个","哪些","哪项","哪一","一种","可以","通常","需要",
+    "准确","当前","对应","关于","说法","正确","错误","的是","属于","用于",
+    "如何","怎么","什么","是否","为什么","请问","应该","或者","以及","并且",
+    "进行","一个","一般","如果","时候","能够","其中","下面","下列","执行",
+    "使用","我们","他们","环境","下","中","的","了","和","与","或",
+    "及","在","对","把","被","是","有","不","没有","最","能","会",
+    "要","为","前","后","内","时","上","单选","多选","本题","每小","小题",
+    "做法","规范","最符","符合","过程中","过程","为了","避免",
+    "导致","因此","判断","题目","选项","答案","表示","说明","主要","可能",
+    "带来","假设","前提","通过","问题","场景","要求","希望","若希",
+    "想要","设为","将其","同时","立即","马上","现在","这一","一直","还是",
+    "最好","最靠","靠谱","哪种","哪类","那个","这个","那么","比如",
+    "例如","然后","之后","之前","但是","不过","却","到底"
+  ];
+
+  function arrayToMap(arr) {
+    var m = Object.create(null);
+    if (!Array.isArray(arr)) return m;
+    for (var i = 0; i < arr.length; i++) {
+      var k = String(arr[i] || "").toLowerCase().trim();
+      if (k) m[k] = 1;
+    }
+    return m;
+  }
+
+  function createLexicalEngine(items, anchorsConfig) {
+    items = Array.isArray(items) ? items : [];
+    var cfg = anchorsConfig || {};
+
+    var STOPWORDS = arrayToMap(DEFAULT_STOPWORDS.concat(cfg.stopwords || []));
+    var BACKGROUND_WORDS = arrayToMap(cfg.backgroundWords || []);
+    var DOMAIN_DICT = (cfg.domainDict || []).slice().sort(function (a, b) {
+      return b.length - a.length;
+    });
+    var ZH_DICT = DOMAIN_DICT.filter(function (w) { return !/[a-z]/i.test(w); });
+    var SYNONYMS = Array.isArray(cfg.synonyms) ? cfg.synonyms : [];
+    var ACTION_CONFLICTS = Array.isArray(cfg.actionConflicts) ? cfg.actionConflicts : [];
+    var PAREN_HINTS = (cfg.exampleParenHints || []).map(function (h) {
+      try {
+        return { re: new RegExp(h.pattern, "i"), clues: h.clues || [] };
+      } catch (e) {
+        return null;
+      }
+    }).filter(Boolean);
+
+    // 预处理与倒排索引
+    var N = items.length || 1;
+    var docFreq = Object.create(null);
+    var postingMap = Object.create(null);
+
+    for (var idx = 0; idx < items.length; idx++) {
+      var it = items[idx];
+      it._titleLower = (it.title || "").toLowerCase();
+      it._textLower = (it.text || "").toLowerCase();
+      it._secLower = (it.sec || "").toLowerCase();
+      it._allLower = it._titleLower + " " + it._textLower + " " + it._secLower;
+
+      var seenDoc = Object.create(null);
+      var asc = it._allLower.match(/[a-z0-9_.:=-]{2,}/g) || [];
+      for (var ai = 0; ai < asc.length; ai++) {
+        var ak = asc[ai];
+        if (!seenDoc[ak]) {
+          seenDoc[ak] = 1;
+          docFreq[ak] = (docFreq[ak] || 0) + 1;
+          if (!postingMap[ak]) postingMap[ak] = [];
+          postingMap[ak].push(idx);
+        }
+      }
+    }
+
+    function getIdfAndPostings(term) {
+      var df = docFreq[term];
+      if (df === undefined) {
+        var list = [];
+        for (var i = 0; i < items.length; i++) {
+          if (items[i]._allLower.indexOf(term) !== -1) list.push(i);
+        }
+        df = list.length;
+        docFreq[term] = df;
+        postingMap[term] = list;
+      }
+      var idf = df === 0 ? 0.35 : (Math.log(1 + N / (1 + df)) + 0.55);
+      return { df: df, dfRatio: df / N, idf: idf, list: postingMap[term] || [] };
+    }
+
+    function escapeRe(s) {
+      return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+
+    function isShortAscii(tok) {
+      return /^[a-z0-9]{1,4}$/i.test(tok);
+    }
+
+    function matchWord(text, tok) {
+      if (!tok || text.indexOf(tok) === -1) return 0;
+      if (/^[a-z0-9_-]+$/i.test(tok) && tok.length <= 6) {
+        var re = new RegExp("(^|[^a-z0-9_])" + escapeRe(tok) + "([^a-z0-9_]|$)", "i");
+        return re.test(text) ? 2 : 1;
+      }
+      return 2;
+    }
+
+    function detectNegation(raw) {
+      if (!raw) return false;
+      return /(错误的是|不正确|说法错误|哪项错|以下错|不能|严禁|不具备|除外|下列错误|说法有误|不当的是|最不)/.test(raw);
+    }
+
+    function preprocessExampleParens(raw) {
+      var extraClues = [];
+      var stripped = raw.replace(/[（(]\s*(?:如|例如|比如|类似|譬如)\s*([^（）()]{1,60})[）)]/g, function (_, inner) {
+        var low = inner.toLowerCase();
+        for (var i = 0; i < PAREN_HINTS.length; i++) {
+          if (PAREN_HINTS[i].re.test(low)) {
+            extraClues = extraClues.concat(PAREN_HINTS[i].clues);
+          }
+        }
+        return " ";
+      });
+      return { text: stripped, clues: extraClues };
+    }
+
+    function tokenize(raw) {
+      var prep = preprocessExampleParens(raw || "");
+      var cleaned = prep.text
+        .replace(/^\s*\d{1,3}\s*[\.．、\)]\s*/, "")
+        .replace(/[\r\n\t]+/g, " ")
+        .replace(/[（）()【】\[\]？?！!，,。；;、""''“”‘’·•√×]/g, " ")
+        .replace(/(?:^|\s)[A-D]\s*[\.．、\)]/g, " ");
+
+      var tokens = [];
+      var seen = Object.create(null);
+      var dictHitAny = false;
+
+      function addTok(val, weight, isSyn, group, isBg, isFallbackBg) {
+        var v = String(val || "").toLowerCase().trim();
+        if (!v || STOPWORDS[v]) return;
+        var bgFlag = !!isBg || !!BACKGROUND_WORDS[v];
+        if (seen[v]) {
+          if (weight > seen[v].weight) seen[v].weight = weight;
+          if (!isSyn && seen[v].isSyn) seen[v].isSyn = false;
+          if (!isFallbackBg && seen[v].isFallbackBg) seen[v].isFallbackBg = false;
+          return;
+        }
+        var obj = {
+          term: v, raw: val, weight: weight,
+          isSyn: !!isSyn, group: group || v,
+          isBg: bgFlag, isFallbackBg: !!isFallbackBg
+        };
+        seen[v] = obj;
+        tokens.push(obj);
+      }
+
+      // 1. 例示括号线索
+      for (var ci = 0; ci < prep.clues.length; ci++) {
+        addTok(prep.clues[ci], 3.8, true, prep.clues[ci], false, false);
+      }
+
+      // 2. 英文 / 命令 / 数字 / 参数
+      var asciiMatches = cleaned.match(/[a-zA-Z0-9_./:=-]*[a-zA-Z0-9][a-zA-Z0-9_./:=-]*/g) || [];
+      var flagMatches = cleaned.match(/(?:^|\s)-[a-zA-Z]{1,8}(?=\s|$)/g) || [];
+      for (var i = 0; i < asciiMatches.length; i++) {
+        var w = asciiMatches[i].replace(/^[:./=]+|[:.=]+$/g, "");
+        if (!w) continue;
+        if (/^-[a-zA-Z]{2,8}$/.test(w)) continue;
+        if (/^[a-d]$/i.test(w)) continue;
+        if (w.length === 1 && !/[0-9]/.test(w)) continue;
+        var wl = w.toLowerCase();
+        var wBg = !!BACKGROUND_WORDS[wl];
+        addTok(w, wBg ? 1.4 : (w.length >= 3 ? 5.2 : 4.2), false, wl, wBg, false);
+        if (w.indexOf("=") !== -1) {
+          var eqParts = w.split("=");
+          for (var ep = 0; ep < eqParts.length; ep++) {
+            var part = eqParts[ep].replace(/^-+/, "");
+            if (part.length >= 2) addTok(part, 3.6, false, wl, !!BACKGROUND_WORDS[part.toLowerCase()], false);
+          }
+        }
+        if (w.length >= 7 && /^[a-z]+$/i.test(w) && !docFreq[wl]) {
+          addTok(w.slice(0, 5), 1.8, true, wl, false, false);
+        }
+      }
+      for (var f = 0; f < flagMatches.length; f++) {
+        var fl = flagMatches[f].trim();
+        if (!fl) continue;
+        addTok(fl, 4.8, false, fl.toLowerCase(), false, false);
+        if (fl.length >= 3 && /^-[a-zA-Z]+$/.test(fl)) {
+          for (var ch = 1; ch < fl.length; ch++) {
+            addTok("-" + fl[ch].toLowerCase(), 1.5, false, fl.toLowerCase(), false, false);
+          }
+        }
+      }
+
+      // 3. 中文分词：有领域词典走 MMSEG 最长正向匹配；无领域词典自动启用通用 2/3-gram 切分
+      var zhChunks = cleaned.match(/[\u4e00-\u9fa5]{2,}/g) || [];
+      if (ZH_DICT.length > 0) {
+        for (var z = 0; z < zhChunks.length; z++) {
+          var s = zhChunks[z];
+          var pos = 0;
+          var unmatchedRun = "";
+          var flushUnmatched = function () {
+            if (unmatchedRun.length === 2 && !STOPWORDS[unmatchedRun]) {
+              addTok(unmatchedRun, 0.85, false, unmatchedRun, true, true);
+            }
+            unmatchedRun = "";
+          };
+          while (pos < s.length) {
+            var matchedWord = null;
+            for (var d = 0; d < ZH_DICT.length; d++) {
+              var dw = ZH_DICT[d];
+              if (dw.length <= s.length - pos && s.substr(pos, dw.length) === dw) {
+                matchedWord = dw;
+                break;
+              }
+            }
+            if (matchedWord) {
+              flushUnmatched();
+              dictHitAny = true;
+              var isBgW = !!BACKGROUND_WORDS[matchedWord];
+              if (!STOPWORDS[matchedWord]) {
+                addTok(matchedWord, isBgW ? 1.1 : (matchedWord.length >= 3 ? 4.8 : 3.5), false, matchedWord, isBgW, false);
+              }
+              pos += matchedWord.length;
+            } else {
+              unmatchedRun += s[pos];
+              pos += 1;
+            }
+          }
+          flushUnmatched();
+        }
+      } else {
+        // 零词典通用模式：优先提取整块短词与 2-gram，让 IDF 自动筛选有区分度的词
+        for (var gz = 0; gz < zhChunks.length; gz++) {
+          var chunk = zhChunks[gz];
+          if (chunk.length <= 4 && !STOPWORDS[chunk]) {
+            addTok(chunk, 3.4, false, chunk, false, false);
+          }
+          for (var g = 0; g <= chunk.length - 2; g++) {
+            var bg = chunk.slice(g, g + 2);
+            if (!STOPWORDS[bg]) addTok(bg, 1.8, false, bg, false, false);
+          }
+        }
+      }
+
+      // 4. 有词典但整句未命中任何领域/英文词时，做低权 bigram 回退
+      if (ZH_DICT.length > 0 && !dictHitAny && tokens.filter(function (t) { return !t.isFallbackBg && !t.isBg; }).length === 0) {
+        for (var z2 = 0; z2 < zhChunks.length; z2++) {
+          var st = zhChunks[z2];
+          for (var g2 = 0; g2 <= st.length - 2; g2++) {
+            var bg2 = st.slice(g2, g2 + 2);
+            if (!STOPWORDS[bg2]) addTok(bg2, 0.55, false, st, true, true);
+          }
+        }
+      }
+
+      // 5. 同义词扩展
+      var rawLower = prep.text.toLowerCase();
+      for (var sy = 0; sy < SYNONYMS.length; sy++) {
+        var key = SYNONYMS[sy][0];
+        var exps = SYNONYMS[sy][1];
+        if (rawLower.indexOf(key) !== -1 || seen[key]) {
+          var synIsBg = !!BACKGROUND_WORDS[key];
+          for (var ex = 0; ex < exps.length; ex++) {
+            addTok(exps[ex], synIsBg ? 1.2 : 2.6, true, key, synIsBg, false);
+          }
+        }
+      }
+
+      if (tokens.length === 0) {
+        var fallback = (raw || "").trim().split(/\s+/).filter(Boolean);
+        for (var fb = 0; fb < fallback.length; fb++) {
+          addTok(fallback[fb], 3.0, false, fallback[fb].toLowerCase(), false, false);
+        }
+      }
+      return tokens;
+    }
+
+    function detectQueryActionPolarities(rawLower) {
+      var active = [];
+      for (var i = 0; i < ACTION_CONFLICTS.length; i++) {
+        var posWords = ACTION_CONFLICTS[i][0];
+        var negWords = ACTION_CONFLICTS[i][1];
+        var hasPos = posWords.some(function (w) { return rawLower.indexOf(w) !== -1; });
+        var hasNeg = negWords.some(function (w) { return rawLower.indexOf(w) !== -1; });
+        if (hasPos && !hasNeg) active.push({ want: posWords, forbid: negWords });
+        else if (hasNeg && !hasPos) active.push({ want: negWords, forbid: posWords });
+      }
+      return active;
+    }
+
+    function computeActionPenalty(it, actionPols) {
+      if (!actionPols.length) return 1.0;
+      var titleText = it._titleLower;
+      var mult = 1.0;
+      for (var i = 0; i < actionPols.length; i++) {
+        var ap = actionPols[i];
+        var hasWant = ap.want.some(function (w) { return it._allLower.indexOf(w) !== -1; });
+        var hasForbidInTitle = ap.forbid.some(function (w) { return titleText.indexOf(w) !== -1; });
+        var hasWantInTitle = ap.want.some(function (w) { return titleText.indexOf(w) !== -1; });
+        if (hasForbidInTitle && !hasWantInTitle) mult *= 0.55;
+        else if (hasWantInTitle && !hasForbidInTitle) mult *= 1.15;
+        else if (!hasWant && hasForbidInTitle) mult *= 0.55;
+      }
+      return mult;
+    }
+
+    function search(raw, opts) {
+      opts = opts || {};
+      var maxResults = opts.maxResults || 20;
+      var catFilter = opts.cat || "all";
+      var stypeFilter = opts.stype || "all";
+      var keepAllCandidates = !!opts.keepAllCandidates;
+      var q = (raw || "").trim();
+      if (!q || items.length === 0) {
+        return { tokens: [], highlightTerms: [], results: [], totalMatched: 0, modCounts: {}, isNegated: false, anchorGroups: [], hasAnchors: false, actionPols: [] };
+      }
+
+      var tokens = tokenize(q);
+      var isNegated = detectNegation(q);
+      var qLower = q.toLowerCase();
+      var actionPols = detectQueryActionPolarities(qLower);
+
+      var anchorGroupSet = Object.create(null);
+      var candSet = new Uint8Array(N);
+      var hasCand = false;
+
+      for (var ti = 0; ti < tokens.length; ti++) {
+        var tk = tokens[ti];
+        var info = getIdfAndPostings(tk.term);
+        tk.idf = info.idf;
+        tk.dfRatio = info.dfRatio;
+        tk.df = info.df;
+        if (!tk.isBg && !tk.isFallbackBg && info.df > 0 && info.dfRatio < 0.12) {
+          tk.isAnchor = true;
+          anchorGroupSet[tk.group] = 1;
+        } else {
+          tk.isAnchor = false;
+        }
+        var pl = info.list;
+        if (pl.length > 0 && pl.length < N) {
+          for (var pi = 0; pi < pl.length; pi++) {
+            candSet[pl[pi]] = 1;
+            hasCand = true;
+          }
+        } else if (pl.length === N) {
+          hasCand = true;
+          for (var ai = 0; ai < N; ai++) candSet[ai] = 1;
+        }
+      }
+      var anchorGroups = Object.keys(anchorGroupSet);
+      var hasAnchors = anchorGroups.length > 0;
+      if (!hasCand) {
+        for (var fb = 0; fb < N; fb++) candSet[fb] = 1;
+      }
+
+      var results = [];
+      var modCounts = Object.create(null);
+
+      for (var i = 0; i < items.length; i++) {
+        if (!candSet[i] && !keepAllCandidates) continue;
+        var it = items[i];
+        if (catFilter !== "all" && it.cat !== catFilter) continue;
+        if (stypeFilter !== "all" && it.stype !== stypeFilter) continue;
+
+        var score = 0;
+        var matchedGroups = Object.create(null);
+        var matchedAnchorGroups = Object.create(null);
+        var matchedLabels = [];
+        var matchedRawSet = Object.create(null);
+        var exactPhraseHit = false;
+        var cmdFlagCombo = 0;
+
+        if (q.length >= 2 && (it._titleLower.indexOf(qLower) !== -1 || it._textLower.indexOf(qLower) !== -1)) {
+          score += (it._titleLower.indexOf(qLower) !== -1 ? 52 : 26);
+          exactPhraseHit = true;
+        }
+
+        for (var t = 0; t < tokens.length; t++) {
+          var tk2 = tokens[t];
+          var term = tk2.term;
+          var dfPenalty = tk2.dfRatio >= 0.15 ? 0.35 : (tk2.dfRatio >= 0.08 ? 0.65 : 1.0);
+          var w = tk2.weight * (0.42 + 0.38 * tk2.idf) * dfPenalty;
+
+          var titleM = matchWord(it._titleLower, term);
+          var textM = matchWord(it._textLower, term);
+          var secM = matchWord(it._secLower, term);
+          var bestM = Math.max(titleM, textM, secM);
+          if (bestM === 0) continue;
+
+          var termScore = 0;
+          if (titleM === 2) {
+            termScore = w * (/^[a-z0-9_.:=-]+$/i.test(term) ? 13 : 5.6);
+          } else if (titleM === 1) {
+            termScore = w * 0.35;
+          } else if (textM === 2) {
+            termScore = w * (/^[a-z0-9_.:=-]+$/i.test(term) ? 6.4 : 3.0);
+          } else if (textM === 1) {
+            termScore = w * 0.2;
+          } else if (secM === 2) {
+            termScore = w * 2.2;
+          } else {
+            termScore = w * 0.16;
+          }
+
+          if (bestM === 1 && isShortAscii(term)) {
+            score += termScore * 0.3;
+            continue;
+          }
+          if (/^-[a-z]$/i.test(term) || (titleM === 2 && /^[a-z]{2,12}$/i.test(term) && tk2.isAnchor)) {
+            cmdFlagCombo++;
+          }
+          score += termScore;
+          if (tk2.isAnchor) {
+            matchedAnchorGroups[tk2.group] = 1;
+            matchedGroups[tk2.group] = 1;
+          } else if (!tk2.isBg && !tk2.isFallbackBg) {
+            matchedGroups[tk2.group] = 1;
+          }
+          if (!tk2.isSyn && !matchedRawSet[tk2.raw]) {
+            matchedRawSet[tk2.raw] = 1;
+            matchedLabels.push(tk2.raw);
+          } else if (tk2.isSyn && matchedLabels.length < 9 && !matchedRawSet[tk2.raw]) {
+            matchedRawSet[tk2.raw] = 1;
+            matchedLabels.push("~" + tk2.raw);
+          }
+        }
+
+        var distinctHits = Object.keys(matchedGroups).length;
+        var anchorHits = Object.keys(matchedAnchorGroups).length;
+        if (distinctHits === 0 && !exactPhraseHit && !keepAllCandidates) continue;
+
+        if (it.stype === "table" && (it._secLower.indexOf("大字典") !== -1 || it._secLower.indexOf("对比表") !== -1 || it._secLower.indexOf("直查") !== -1 || it._secLower.indexOf("速查表") !== -1)) {
+          score *= 1.18;
+        } else if (it.stype === "template") {
+          score *= (distinctHits >= 5 && q.length >= 45 ? 2.1 : (distinctHits >= 5 ? 1.45 : 1.09));
+        }
+        if (cmdFlagCombo >= 2) score += cmdFlagCombo * 6;
+        if (distinctHits > 1) {
+          score *= (1 + 0.65 * Math.max(0, distinctHits - 1));
+        }
+
+        if (hasAnchors && !exactPhraseHit) {
+          if (anchorHits === 0) {
+            score *= 0.10;
+          } else if (anchorHits === anchorGroups.length) {
+            score *= 1.45;
+          } else if (anchorHits < anchorGroups.length) {
+            score *= (0.72 + 0.28 * (anchorHits / anchorGroups.length));
+          }
+        }
+
+        score *= computeActionPenalty(it, actionPols);
+
+        if (score >= 1.5 || keepAllCandidates) {
+          results.push({
+            id: it.id,
+            idx: i,
+            score: Math.round(score * 10) / 10,
+            lexScore: score,
+            semSim: 0,
+            distinctHits: distinctHits,
+            anchorHits: anchorHits,
+            labels: matchedLabels.slice(0, 9),
+            item: it
+          });
+          if (it.modId && score >= 2.2) modCounts[it.modId] = (modCounts[it.modId] || 0) + 1;
+        }
+      }
+
+      results.sort(function (a, b) {
+        if (b.score !== a.score) return b.score - a.score;
+        return a.idx - b.idx;
+      });
+
+      var displayTokens = tokens.filter(function (t) { return !t.isSyn && !t.isFallbackBg; });
+      displayTokens.sort(function (a, b) {
+        if (a.isAnchor !== b.isAnchor) return a.isAnchor ? -1 : 1;
+        return b.weight - a.weight;
+      });
+
+      return {
+        tokens: displayTokens.map(function (t) { return t.isAnchor ? ("★" + t.raw) : t.raw; }),
+        highlightTerms: displayTokens.map(function (t) { return t.raw; }),
+        results: keepAllCandidates ? results : results.slice(0, maxResults),
+        totalMatched: results.filter(function (r) { return r.score >= 2.2; }).length,
+        modCounts: modCounts,
+        isNegated: isNegated,
+        anchorGroups: anchorGroups,
+        hasAnchors: hasAnchors,
+        actionPols: actionPols
+      };
+    }
+
+    // 混合神经语义融合重排（RRF 倒数排名融合 + 语义余弦校准 + 强锚点门控 + 极性守卫）
+    function fuseWithNeural(raw, lexAllRes, cosScores, opts) {
+      opts = opts || {};
+      var maxResults = opts.maxResults || 20;
+      var catFilter = opts.cat || "all";
+      var stypeFilter = opts.stype || "all";
+      var hasAnchors = lexAllRes.hasAnchors;
+      var actionPols = lexAllRes.actionPols || [];
+      var rrfK = 28;
+
+      var lexMap = Object.create(null);
+      var lexRankMap = Object.create(null);
+      for (var i = 0; i < lexAllRes.results.length; i++) {
+        var r = lexAllRes.results[i];
+        lexMap[r.idx] = r;
+        lexRankMap[r.idx] = i + 1;
+      }
+
+      // 提取语义 Top-150 排名用于 RRF
+      var semTop = [];
+      if (cosScores) {
+        for (var sIdx = 0; sIdx < items.length; sIdx++) {
+          var c = cosScores[sIdx];
+          if (c >= 0.45) semTop.push({ idx: sIdx, cos: c });
+        }
+        semTop.sort(function (a, b) { return b.cos - a.cos; });
+      }
+      var semRankMap = Object.create(null);
+      var semLimit = Math.min(semTop.length, 200);
+      for (var sr = 0; sr < semLimit; sr++) {
+        semRankMap[semTop[sr].idx] = sr + 1;
+      }
+
+      var merged = [];
+      var modCounts = Object.create(null);
+
+      for (var docIdx = 0; docIdx < items.length; docIdx++) {
+        var it = items[docIdx];
+        if (catFilter !== "all" && it.cat !== catFilter) continue;
+        if (stypeFilter !== "all" && it.stype !== stypeFilter) continue;
+
+        var lr = lexMap[docIdx];
+        var cos = cosScores ? cosScores[docIdx] : 0;
+        var lexScore = lr ? lr.lexScore : 0;
+        var anchorHits = lr ? lr.anchorHits : 0;
+
+        if (lexScore < 1.0 && cos < 0.54) continue;
+
+        var lRank = lexRankMap[docIdx];
+        var sRank = semRankMap[docIdx];
+
+        // RRF 分数（归一化到 0~100 尺度，避免单一极值压扁次优词法候选）
+        var rrfLex = lRank ? (1.0 / (rrfK + lRank)) * (rrfK + 1) * 100 : 0;
+        var rrfSem = sRank ? (1.0 / (rrfK + sRank)) * (rrfK + 1) * 100 : 0;
+        var semCal = cos > 0.35 ? ((cos - 0.35) / 0.65) * 100 : 0;
+
+        var baseCombined = 0.50 * rrfLex + 0.30 * rrfSem + 0.20 * semCal;
+
+        var gateMult = 1.0;
+        if (hasAnchors && anchorHits === 0) {
+          gateMult = cos >= 0.68 ? 0.90 : (cos >= 0.60 ? 0.52 : 0.18);
+        }
+        var actionMult = computeActionPenalty(it, actionPols);
+        var combined = baseCombined * gateMult * actionMult;
+
+        if (combined < 10 && cos < 0.62) continue;
+
+        var labels = lr ? lr.labels.slice(0, 7) : [];
+        var semPct = Math.round(Math.max(0, Math.min(1, cos)) * 100);
+        merged.push({
+          id: it.id,
+          idx: docIdx,
+          score: Math.round(combined * 10) / 10,
+          lexScore: Math.round(lexScore * 10) / 10,
+          semSim: cos,
+          semPct: semPct,
+          distinctHits: lr ? lr.distinctHits : 0,
+          anchorHits: anchorHits,
+          labels: labels,
+          item: it
+        });
+        if (it.modId && combined >= 22) modCounts[it.modId] = (modCounts[it.modId] || 0) + 1;
+      }
+
+      merged.sort(function (a, b) {
+        if (b.score !== a.score) return b.score - a.score;
+        return b.semSim - a.semSim;
+      });
+
+      return {
+        tokens: lexAllRes.tokens,
+        highlightTerms: lexAllRes.highlightTerms,
+        results: merged.slice(0, maxResults),
+        totalMatched: merged.length,
+        modCounts: modCounts,
+        isNegated: lexAllRes.isNegated,
+        anchorGroups: lexAllRes.anchorGroups,
+        hasAnchors: lexAllRes.hasAnchors,
+        neuralUsed: true
+      };
+    }
+
+    function parseQuestionOptions(raw) {
+      if (!raw || raw.length < 10) return null;
+      var norm = raw.replace(/\r\n/g, "\n");
+      var re = /(?:^|[\s\n•·-])([A-D])[\.、．\)]\s*([^\n]+)/g;
+      var found = [];
+      var m;
+      var firstIdx = -1;
+      while ((m = re.exec(norm)) !== null) {
+        if (firstIdx === -1) firstIdx = m.index;
+        found.push({ key: m[1], text: m[2].trim() });
+      }
+      if (found.length < 2) return null;
+      var stem = norm.slice(0, firstIdx).replace(/[\s\n•·-]+$/g, "").trim();
+      return { stem: stem, options: found };
+    }
+
+    return {
+      search: search,
+      tokenize: tokenize,
+      parseQuestionOptions: parseQuestionOptions,
+      detectNegation: detectNegation,
+      fuseWithNeural: fuseWithNeural
+    };
+  }
+
+  root.createLexicalEngine = createLexicalEngine;
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { createLexicalEngine: createLexicalEngine };
+  }
+})(typeof self !== "undefined" ? self : this);

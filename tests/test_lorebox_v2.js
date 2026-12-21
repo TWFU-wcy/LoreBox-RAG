@@ -1,0 +1,118 @@
+// LoreBox RAG v0.2 全面单元测试与卡带完整性校验套件
+const fs = require("fs");
+const path = require("path");
+const { createLexicalEngine } = require("../web/js/lexical_engine.js");
+const { createRagSolver } = require("../web/js/rag_solver.js");
+
+const BASE = path.join(__dirname, "..");
+
+function assert(cond, msg) {
+  if (!cond) {
+    console.error("[FAIL]", msg);
+    process.exit(1);
+  }
+}
+
+// 1. 校验卡带注册表与 blockchain-ops 卡带完整性
+const indexJson = JSON.parse(fs.readFileSync(path.join(BASE, "web", "packs", "index.json"), "utf8"));
+assert(indexJson.defaultPack === "blockchain-ops", "defaultPack should be blockchain-ops");
+assert(Array.isArray(indexJson.packs) && indexJson.packs.length >= 1, "at least 1 pack registered");
+
+const packDir = path.join(BASE, "web", "packs", "blockchain-ops");
+const manifest = JSON.parse(fs.readFileSync(path.join(packDir, "manifest.json"), "utf8"));
+const profile = JSON.parse(fs.readFileSync(path.join(packDir, "profile.json"), "utf8"));
+const anchors = JSON.parse(fs.readFileSync(path.join(packDir, "anchors.json"), "utf8"));
+const kb = JSON.parse(fs.readFileSync(path.join(packDir, "kb.json"), "utf8"));
+const vecStat = fs.statSync(path.join(packDir, "embeddings.int8.bin"));
+assert(kb.items.length === 3579, `expected 3579 items, got ${kb.items.length}`);
+assert(vecStat.size === 3579 * 512, `expected ${3579 * 512} bytes, got ${vecStat.size}`);
+
+// 2. 校验通用词法引擎（带区块链 anchors.json）
+const lexOps = createLexicalEngine(kb.items, anchors);
+const r1 = lexOps.search("Geth 私有链 --txpool.pricelimit 0 允许免费交易入池", { maxResults: 5 });
+assert(r1.results.length > 0, "blockchain lexical search should hit");
+assert(r1.results[0].item.text.includes("txpool.pricelimit"), "top hit should mention txpool.pricelimit");
+
+// 3. 校验 RRF 混合融合（模拟余弦数组）
+const fakeCos = new Float32Array(kb.items.length);
+fakeCos[r1.results[0].idx] = 0.88;
+const fused = lexOps.fuseWithNeural("Geth 私有链 --txpool.pricelimit 0", r1, fakeCos, { maxResults: 5 });
+assert(fused.neuralUsed === true && fused.results.length > 0, "RRF fusion works");
+assert(fused.results[0].idx === r1.results[0].idx, "RRF keeps high-agreement top result");
+
+// 4. 校验零词典通用模式（无 anchors.json 也能精准检索任意新领域知识）
+const sampleItems = [
+  { id: "k0", modId: "m1", cat: "docs", mod: "烹饪手册", sec: "红烧肉", stype: "block", title: "红烧肉炒糖色", text: "冰糖小火慢炒至枣红色，下五花肉翻炒上色后加料酒生抽。" },
+  { id: "k1", modId: "m1", cat: "docs", mod: "烹饪手册", sec: "清蒸鲈鱼", stype: "block", title: "清蒸鲈鱼时间", text: "水开上锅大火蒸 8 分钟，关火虚蒸 2 分钟，淋蒸鱼豉油和热油。" }
+];
+const lexGeneric = createLexicalEngine(sampleItems, null);
+const rg = lexGeneric.search("清蒸鲈鱼蒸几分钟", { maxResults: 2 });
+assert(rg.results.length >= 1 && rg.results[0].id === "k1", "zero-anchor generic lexical mode should hit k1");
+
+// 5. 校验 RAG 编排器：大题拆问 + 代码块保护 + 选择题不误拆
+const solver = createRagSolver({ baseUrl: "", contextWindow: 8192 });
+const qEssay = [
+  "给出以下 Solidity 合约：",
+  "```solidity",
+  "// 1. 注释编号不应被拆分",
+  "// 2. 另一个注释编号",
+  "for (uint i = 0; i < arr.length; i++) { total += arr[i]; }",
+  "```",
+  "（1）该合约是否存在重入漏洞？为什么？",
+  "（2）指出其 Gas 消耗问题并给出优化方案。"
+].join("\n");
+const parsedEssay = solver.parseEssaySubQuestions(qEssay);
+assert(parsedEssay && parsedEssay.subQuestions.length === 2, "essay split ignores code fence numbers");
+
+const qChoice = "以下关于 etcdraft 共识说法错误的是？\nA. 属于 CFT 容错\nB. 最多容忍 f=(N-1)/2 宕机\nC. 可以防御拜占庭作恶节点\nD. 3节点最少需2节点在线";
+assert(solver.parseEssaySubQuestions(qChoice) === null, "choice must not split as essay");
+assert(solver.detectQuestionType(qChoice, "auto", profile) === "choice", "choice detected");
+
+// 6. 校验无卡带纯本地模型对话 Prompt + 多轮记忆
+const pureMsgs = solver.buildMessages("帮我写个 bash 脚本", "qa", null, null, [
+  { user: "你好", assistant: "你好，有什么可以帮你？" }
+]);
+assert(pureMsgs.length === 4 && pureMsgs[0].content.includes("纯本地模型对话模式"), "pure chat mode + history works");
+
+// 7. 校验 profile.json 驱动 Prompt 注入
+const subMsgs = solver.buildSubQuestionMessages(
+  parsedEssay.background,
+  parsedEssay.subQuestions[0],
+  [{ evidenceId: 1, snippet: "[测试] storage 写操作消耗 20000 gas" }],
+  1,
+  2,
+  profile
+);
+assert(subMsgs[0].content.includes("严禁误判为重入"), "profile essayRules injected");
+
+// 8. 校验动态上下文安全护栏 resolveMaxTokens
+const hugeMsg = [{ role: "user", content: "测".repeat(9000) }];
+const safeMax = solver.resolveMaxTokens("essay", 1600, hugeMsg);
+assert(safeMax <= 1600 && safeMax >= 256, `dynamic context guard clamps maxTokens safely (got ${safeMax})`);
+
+// 9. 校验增强版安全 Markdown 渲染（表格 + 列表 + 流式未闭合代码块 + 可点击证据标签）
+const mdSample = [
+  "### 第 1 问 测试",
+  "- 要点一 [证据1] **【结论】推荐选 C**",
+  "",
+  "| 共识 | 模型 |",
+  "| --- | --- |",
+  "| PBFT | BFT |",
+  "",
+  "```bash",
+  "echo streaming_unclosed"
+].join("\n");
+const rendered = solver.renderMarkdownSafe(mdSample);
+assert(rendered.includes("ai-subq-hd"), "heading rendered");
+assert(rendered.includes('data-ev-num="1"'), "clickable evidence button rendered");
+assert(rendered.includes("ai-verdict"), "verdict badge rendered");
+assert(rendered.includes("md-table"), "markdown table rendered");
+assert(rendered.includes("md-list"), "markdown list rendered");
+assert(rendered.includes("md-code-wrap streaming"), "unclosed streaming code block rendered cleanly");
+
+// 10. 校验新版轻量化前端壳 web/index.html
+const newIndexHtml = fs.readFileSync(path.join(BASE, "web", "index.html"), "utf8");
+assert(Buffer.byteLength(newIndexHtml, "utf8") < 15000, "new web/index.html should be lightweight (<15KB)");
+assert(newIndexHtml.includes("./js/lexical_engine.js") && newIndexHtml.includes("./js/app.js"), "modular scripts loaded");
+
+console.log("[ALL 10 LOREBOX V0.2 TESTS PASSED]");

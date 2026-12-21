@@ -8,6 +8,7 @@ bin/*.dll
 web/assets/*.onnx
 web/assets/*.wasm
 web/assets/*.bin
+web/packs/**/*.bin
 
 # Logs & temporary files
 *.log
