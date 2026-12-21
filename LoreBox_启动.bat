@@ -19,11 +19,19 @@ if not exist "%BIN%" (
     exit /b 1
 )
 
-rem 1. 自动发现 models\*.gguf
+rem 1. 自动发现 models\*.gguf（分卷模型仅纳入 00001 首卷，跳过 00002+ 分卷）
 set "MODEL_COUNT=0"
 for %%F in (models\*.gguf) do (
-    set /a MODEL_COUNT+=1
-    set "MODEL_!MODEL_COUNT!=%%F"
+    set "SKIP_SHARD=0"
+    echo(%%~nxF| findstr /R /I "\-[0-9][0-9][0-9][0-9][0-9]\-of\-[0-9][0-9][0-9][0-9][0-9]\.gguf$" >nul 2>nul
+    if not errorlevel 1 (
+        echo(%%~nxF| findstr /R /I "\-00001\-of\-[0-9][0-9][0-9][0-9][0-9]\.gguf$" >nul 2>nul
+        if errorlevel 1 set "SKIP_SHARD=1"
+    )
+    if "!SKIP_SHARD!"=="0" (
+        set /a MODEL_COUNT+=1
+        set "MODEL_!MODEL_COUNT!=%%F"
+    )
 )
 if %MODEL_COUNT%==0 (
     echo [错误] models\ 目录下未找到任何 .gguf 模型文件！

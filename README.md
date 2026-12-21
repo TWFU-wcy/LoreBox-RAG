@@ -1,4 +1,4 @@
-# LoreBox RAG（知匣）v0.3
+# LoreBox RAG（知匣）v0.3.1
 
 > **Offline Hybrid RAG Workbench** · 本地小模型底座 + 可热插拔 RAG 知识库工作台
 
@@ -30,7 +30,7 @@
 
 ### 1. 准备运行组件（不入库）
 
-为保持仓库精简，以下大体积运行组件未提交到 Git。请从本仓库 **GitHub Releases（`v0.3`）** 下载运行组件压缩包 **`LoreBox-RAG-v0.3-runtime-win-x64.zip`**，将其解压到**仓库根目录**（合并覆盖 `bin/` 与 `web/assets/`，即可落到对应位置；压缩包内不含 `.gguf` 模型与完整知识库）：
+为保持仓库精简，以下大体积运行组件未提交到 Git。请从本仓库 **GitHub Releases（`v0.3.1`）** 下载运行组件压缩包 **`LoreBox-RAG-v0.3.1-runtime-win-x64.zip`**，将其解压到**仓库根目录**（合并覆盖 `bin/` 与 `web/assets/`，即可落到对应位置；压缩包内不含 `.gguf` 模型与完整知识库）：
 
 | 解压后本地路径 | 内容 | 官方来源 |
 | :--- | :--- | :--- |
@@ -41,9 +41,13 @@
 ### 2. 下载本地模型（放入 `models/`）
 
 推荐下载采用 **Apache 2.0** 协议（可商用）的量化模型：
-- **Qwen2.5-7B-Instruct (GGUF Q4_K_M)**：约 4.4 GB，中文理解与指令遵循均衡，适合 8 GB 显存 / 16 GB 内存设备。
-  - 官方模型页：[Qwen/Qwen2.5-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct)
-  - 将下载好的 `*.gguf` 文件放入 `models/` 目录即可，启动时自动发现。
+- **Qwen2.5-7B-Instruct (GGUF Q4_K_M)**：合计约 4.4 GiB（约 4.7 GB），采用 **Apache 2.0** 协议，中文理解与指令遵循均衡，适合 8 GB 显存 / 16 GB 内存设备。
+  - 魔搭官方 GGUF 仓库（国内直连）：[Qwen/Qwen2.5-7B-Instruct-GGUF](https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF)
+  - 备用下载（Hugging Face，需海外网络）：[Qwen/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF)
+  - **注意**：官方仓库的 `Q4_K_M` 为**两个分卷文件**，**两个都要下载**并一起放入 `models/` 目录：
+    - `qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf`
+    - `qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf`
+  - 若使用单文件 `.gguf`，同样直接放入 `models/`；启动时会自动发现（遇到分卷自动只选 `00001` 启动）。
 
 ### 3. 启动工作台
 
@@ -51,7 +55,7 @@
 2. 在顶部下拉框随时切换知识库，或切换到「无知识库 · 纯本地模型对话」。
 3. 使用完毕后双击 **`LoreBox_停止.bat`** 安全退出。
 
-## 核心特性（v0.3 通用底座架构）
+## 核心特性（v0.3.1 通用底座架构）
 
 - **底座与知识库彻底解耦**：
   - 前端为极简模块化双栏工作台（`web/index.html`），支持顶部下拉**秒级热切换知识库**（无需重启 `llama-server.exe`）与纯本地对话模式。
@@ -113,7 +117,7 @@ LoreBox_RAG/
 ├── tests/
 │   └── test_lorebox_v2.js        # 核心引擎与 Markdown 渲染测试
 ├── docs/
-│   ├── ARCHITECTURE.md           # v0.3 架构与模块详解
+│   ├── ARCHITECTURE.md           # v0.3.1 架构与模块详解
 │   └── ROADMAP.md                # 完成度与后续规划
 ├── LICENSE                       # MIT License (Copyright (c) 2026 @TWFU-wcy)
 └── THIRD_PARTY_NOTICES.md        # 第三方组件与模型许可说明

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 r"""
-LoreBox RAG v0.3 — 通用一键生成知识库工具链 (lorebox-pack)
+LoreBox RAG v0.3.1 — 通用一键生成知识库工具链 (lorebox-pack)
 将任意本地目录或文档（.md / .txt / .html / .docx / .pdf）转换为标准知识库文件夹：
   knowledges/<知识库名称>/
     ├── manifest.json
@@ -372,7 +372,7 @@ def sync_knowledge_index():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="LoreBox RAG v0.3 通用知识库一键打包工具")
+    parser = argparse.ArgumentParser(description="LoreBox RAG v0.3.1 通用知识库一键打包工具")
     parser.add_argument("source", nargs="?", default="", help="源文档文件或文件夹路径（位置参数，可替代 --input）")
     parser.add_argument("--input", "-i", default="", help="源文档文件或文件夹路径")
     parser.add_argument("--id", default="", help="知识库英文 ID（可省略，默认按名称自动生成）")

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-LoreBox RAG v0.3 — 知识库健康检查与向量一致性校验脚本
+LoreBox RAG v0.3.1 — 知识库健康检查与向量一致性校验脚本
 校验 knowledge/index.json 中注册的所有知识库：
   1. manifest.json / kb.json / embeddings.int8.bin 完整性
   2. 条目数与 int8 向量行数 100% 严格对齐
