@@ -268,7 +268,7 @@
     if (searchOnly) {
       sendBtnText.textContent = "搜原文";
       if (sendIcoUse) sendIcoUse.setAttribute("href", "#ico-search");
-      promptInput.placeholder = "输入关键词直接检索原文（Enter 检索，/ 聚焦）…";
+      promptInput.placeholder = "输入关键词直接检索原文（Enter 检索，/ 聚焦到输入框）…";
       modeBanner.hidden = false;
       if (!llmOnline) {
         modeBannerText.textContent = llmLoading
@@ -282,7 +282,7 @@
     } else {
       sendBtnText.textContent = "发送";
       if (sendIcoUse) sendIcoUse.setAttribute("href", "#ico-send");
-      promptInput.placeholder = "输入问题、报错日志或整道考题（Enter 发送，Shift+Enter 换行，/ 聚焦）…";
+      promptInput.placeholder = "输入问题、报错日志或整道考题（Enter 发送，Shift+Enter 换行，/ 聚焦到输入框）…";
       modeBanner.hidden = true;
     }
   }
@@ -1353,7 +1353,7 @@
       return;
     }
 
-    // Ctrl+K / Cmd+K：聚焦输入框
+    // Ctrl+K / Cmd+K：聚焦到输入框
     if ((e.ctrlKey || e.metaKey) && low === "k") {
       e.preventDefault();
       promptInput.focus();
@@ -1402,12 +1402,6 @@
     if (key === "/") {
       e.preventDefault();
       promptInput.focus();
-      return;
-    }
-
-    if (key === "?") {
-      e.preventDefault();
-      toggleShortcutModal();
       return;
     }
 
