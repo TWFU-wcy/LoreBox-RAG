@@ -1,132 +1,214 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>知匣 LoreBox RAG · 本地小模型与可插拔知识库工作台</title>
-<link rel="stylesheet" href="./css/app.css">
+<title>知匣 LoreBox RAG · 本地离线知识库工作台</title>
+<link rel="stylesheet" href="./css/app.css?v=4">
 </head>
 <body>
 <div class="app-shell">
-  <!-- 顶部精简导航栏 -->
   <header class="topbar">
     <div class="topbar-left">
-      <div class="brand">
-        <span class="brand-mark">匣</span>
-        <div class="brand-text">
-          <span class="brand-name">LoreBox</span>
-          <span class="brand-sub">知匣</span>
-        </div>
+      <div class="brand" title="知匣 LoreBox RAG 离线本地工作台">
+        <svg class="ico ico-brand"><use href="#ico-box"></use></svg>
+        <span class="brand-name">知匣</span>
+        <span class="brand-sub">LoreBox</span>
       </div>
-
-      <div class="pack-switcher-wrap" title="热切换本地知识库卡带（无需重启模型服务）">
-        <span class="pack-label">知识卡带</span>
+      <span class="topbar-sep" aria-hidden="true"></span>
+      <div class="pack-switcher" title="切换本地知识卡带（热切换，无需重启模型）">
         <select id="packSelect" class="pack-select" aria-label="选择知识卡带">
-          <option value="">加载卡带列表中...</option>
+          <option value="">加载知识库列表...</option>
         </select>
-        <button type="button" id="refreshPacksBtn" class="pack-refresh-btn" title="刷新卡带列表（用「LoreBox_导入知识库.bat」导入新卡带后点此立即生效）">↻</button>
+        <button type="button" id="refreshPacksBtn" class="ghost-icon-btn" title="刷新知识库列表" aria-label="刷新知识库列表">
+          <svg class="ico"><use href="#ico-refresh"></use></svg>
+        </button>
         <span id="packStats" class="pack-stats"></span>
       </div>
     </div>
 
     <div class="topbar-right">
-      <span id="llmStatus" class="status-pill loading" title="本地 llama-server 推理服务状态">⏳ 检测本地模型...</span>
-      <span id="neuralStatus" class="status-pill loading" title="浏览器端 Web Worker BGE 语义引擎状态">⏳ 加载 BGE...</span>
-      <button type="button" id="drawerToggleBtn" class="icon-btn active" title="展开/收起右侧证据与知识库面板">证据面板</button>
-      <button type="button" id="themeBtn" class="icon-btn" title="切换浅色/深色主题">深色</button>
+      <div id="llmStatus" class="status-item" data-state="loading" title="本地 llama-server 推理服务状态">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="status-text">检测模型</span>
+      </div>
+      <div id="neuralStatus" class="status-item" data-state="loading" title="本地浏览器端 BGE 语义检索状态">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="status-text">加载语义引擎</span>
+      </div>
+      <span class="topbar-sep" aria-hidden="true"></span>
+      <button type="button" id="drawerToggleBtn" class="topbar-btn" title="展开或收起右侧证据栏 (Ctrl+B)" aria-label="切换右侧证据栏">
+        <svg class="ico"><use href="#ico-sidebar"></use></svg>
+        <span>证据栏</span>
+      </button>
+      <div class="theme-switch" role="group" aria-label="界面主题">
+        <button type="button" class="theme-opt" data-theme-set="light" title="切换为浅色主题 (Alt+T)">
+          <svg class="ico"><use href="#ico-sun"></use></svg>
+          <span>浅色</span>
+        </button>
+        <button type="button" class="theme-opt" data-theme-set="dark" title="切换为深色主题 (Alt+T)">
+          <svg class="ico"><use href="#ico-moon"></use></svg>
+          <span>深色</span>
+        </button>
+      </div>
+      <button type="button" id="shortcutBtn" class="ghost-icon-btn" title="键盘快捷键说明 (?)" aria-label="快捷键说明">
+        <svg class="ico"><use href="#ico-keyboard"></use></svg>
+      </button>
     </div>
   </header>
 
-  <!-- 主工作区：左侧对话流 + 右侧可折叠证据/知识浏览抽屉 -->
+  <div id="modeBanner" class="mode-banner" hidden>
+    <div class="mode-banner-left">
+      <b class="mode-banner-tag">只搜原文模式</b>
+      <span id="modeBannerText">输入关键词直接检索知识库原文。</span>
+    </div>
+    <button type="button" id="modeBannerAction" class="text-btn" hidden>切回模型问答</button>
+  </div>
+
   <div class="workspace" id="workspace">
-    <!-- 中央对话与 RAG 求解区 -->
     <main class="chat-stage">
       <div id="chatScroll" class="chat-scroll">
-        <!-- 空状态欢迎页 -->
-        <div id="welcomeView" class="welcome-view">
-          <div class="welcome-badge" id="welcomeBadge">离线本地底座 · 零云端依赖</div>
-          <h1 class="welcome-title" id="welcomeTitle">知匣 LoreBox RAG</h1>
-          <p class="welcome-desc" id="welcomeDesc">挂载任意知识卡带即可毫秒级词法+语义混合召回并由本地模型作答；卸载卡带即可纯本地自由对话。</p>
-          <div id="suggestedGrid" class="suggested-grid"></div>
+        <div class="chat-inner">
+          <section id="welcomeView" class="welcome-view">
+            <h1 class="welcome-title" id="welcomeTitle">知匣 LoreBox</h1>
+            <p class="welcome-desc" id="welcomeDesc">输入问题后先即时命中原文，再由本地模型结合原文作答；离线或模型繁忙时可直接只搜原文。</p>
+            <div id="suggestedGrid" class="suggested-grid"></div>
+          </section>
+          <div id="messageList" class="message-list" aria-live="polite"></div>
         </div>
-
-        <!-- 多轮消息流 -->
-        <div id="messageList" class="message-list"></div>
       </div>
 
-      <!-- 底部固定输入台 -->
       <footer class="composer-wrap">
-        <div class="composer-card" id="composerCard">
-          <div id="optionBar" class="option-bar"></div>
-          <textarea
-            id="promptInput"
-            class="composer-input"
-            rows="2"
-            placeholder="输入问题、粘贴报错日志或整道考题（Enter 发送，Shift+Enter 换行，Ctrl+K 聚焦）…"
-            autocomplete="off"
-          ></textarea>
-          <div class="composer-toolbar">
-            <div class="toolbar-left">
-              <select id="modeSelect" class="mini-select" title="指定回答模式">
-                <option value="auto">模式：自动识别</option>
-                <option value="qa">通用问答</option>
-                <option value="choice">选择题多路</option>
-                <option value="tf">判断题</option>
-                <option value="blank">填空题</option>
-                <option value="error">报错排错</option>
-                <option value="essay">综合大题拆问</option>
-              </select>
-              <button type="button" id="memoryBtn" class="pill-toggle active" title="开启后自动携带最近 2 轮对话用于追问">多轮记忆: 开</button>
-              <button type="button" id="retrievalModeBtn" class="pill-toggle active" title="切换混合语义检索或纯词法检索">混合语义</button>
-              <button type="button" id="clearChatBtn" class="pill-toggle" title="清空当前会话记录">新对话</button>
+        <div class="composer-inner">
+
+          <div class="composer-card" id="composerCard">
+            <div id="optionBar" class="option-bar"></div>
+            <textarea
+              id="promptInput"
+              class="composer-input"
+              rows="2"
+              placeholder="输入问题、报错日志或关键词…"
+              autocomplete="off"
+              aria-label="输入问题或检索关键词"
+            ></textarea>
+            <div class="composer-toolbar">
+              <div class="toolbar-left">
+                <div class="mode-toggle" role="group" aria-label="工作模式">
+                  <button type="button" id="workModeQaBtn" class="mode-toggle-btn active" title="先命中原文，再由本地模型结合原文作答 (Alt+S 切换)">问模型</button>
+                  <button type="button" id="workModeSearchBtn" class="mode-toggle-btn" title="不调用模型，毫秒级直接检索知识库原文 (Alt+S 切换)">只搜原文</button>
+                </div>
+                <select id="modeSelect" class="mini-select" title="回答策略：自动识别会根据题干自动判断通用问答、选择题、报错排错或综合大题">
+                  <option value="auto">题型：自动识别</option>
+                  <option value="qa">通用问答</option>
+                  <option value="choice">选择题多路</option>
+                  <option value="tf">判断题</option>
+                  <option value="blank">填空题</option>
+                  <option value="error">报错排错</option>
+                  <option value="essay">综合大题拆问</option>
+                </select>
+                <button type="button" id="retrievalModeBtn" class="tool-btn active" title="开启时融合词法精确匹配与本地 BGE 语义向量重排；关闭时仅用词法匹配，速度更快">混合语义</button>
+                <button type="button" id="memoryBtn" class="tool-btn active" title="开启后追问时自动携带最近 2 轮对话上下文">多轮记忆</button>
+                <button type="button" id="clearChatBtn" class="tool-btn" title="清空当前会话并开启新对话 (Alt+N)">
+                  <svg class="ico"><use href="#ico-plus"></use></svg>
+                  <span>新对话</span>
+                </button>
+              </div>
+              <div class="toolbar-right">
+                <button type="button" id="stopBtn" class="btn-stop" hidden title="停止当前生成 (Esc)">
+                  <svg class="ico"><use href="#ico-stop"></use></svg>
+                  <span>停止</span>
+                </button>
+                <button type="button" id="sendBtn" class="btn-send" title="发送 (Enter)">
+                  <svg class="ico"><use href="#ico-send"></use></svg>
+                  <span id="sendBtnText">发送</span>
+                </button>
+              </div>
             </div>
-            <div class="toolbar-right">
-              <button type="button" id="stopBtn" class="btn-stop" hidden>停止生成</button>
-              <button type="button" id="sendBtn" class="btn-send">发送</button>
-            </div>
+          </div>
+
+          <div class="composer-hints" id="composerHints">
+            <span><kbd>Enter</kbd> 发送</span>
+            <span><kbd>Shift</kbd>+<kbd>Enter</kbd> 换行</span>
+            <span><kbd>/</kbd> 聚焦</span>
+            <span><kbd>Alt</kbd>+<kbd>S</kbd> 只搜原文</span>
+            <span><kbd>?</kbd> 全部快捷键</span>
           </div>
         </div>
       </footer>
     </main>
 
-    <!-- 右侧证据溯源与知识库浏览面板 -->
-    <aside class="side-drawer" id="sideDrawer">
-      <div class="drawer-tabs">
-        <button type="button" class="drawer-tab active" data-tab="evidence">🎯 命中证据 <span id="evCountBadge" class="tab-count">0</span></button>
-        <button type="button" class="drawer-tab" data-tab="browse">📚 知识库浏览 <span id="kbCountBadge" class="tab-count">0</span></button>
+    <aside class="side-drawer" id="sideDrawer" aria-label="原文证据与知识库浏览">
+      <div class="drawer-header">
+        <div class="drawer-tabs" role="tablist">
+          <button type="button" class="drawer-tab active" role="tab" aria-selected="true" data-tab="evidence">
+            <svg class="ico"><use href="#ico-file"></use></svg>
+            <span>命中原文</span>
+            <span id="evCountBadge" class="tab-count">0</span>
+          </button>
+          <button type="button" class="drawer-tab" role="tab" aria-selected="false" data-tab="browse">
+            <svg class="ico"><use href="#ico-book"></use></svg>
+            <span>目录浏览</span>
+            <span id="kbCountBadge" class="tab-count">0</span>
+          </button>
+        </div>
+        <button type="button" id="drawerCloseBtn" class="ghost-icon-btn" title="收起证据栏 (Ctrl+B)" aria-label="收起证据栏">
+          <svg class="ico"><use href="#ico-close"></use></svg>
+        </button>
       </div>
 
-      <!-- Tab 1: 命中证据面板 -->
       <div id="tabEvidence" class="drawer-pane active">
         <div class="drawer-search-row">
-          <input type="text" id="quickSearchInput" class="drawer-search" placeholder="直接检索当前卡带原文（不触发 LLM）…">
+          <svg class="ico search-ico"><use href="#ico-search"></use></svg>
+          <input type="text" id="quickSearchInput" class="drawer-search" placeholder="搜原文，不经过模型" aria-label="直搜当前知识库原文">
         </div>
-        <div id="evMetaBar" class="drawer-meta">等待提问或输入关键词检索原文证据</div>
+        <div id="evMetaBar" class="drawer-meta" hidden></div>
         <div id="evList" class="drawer-list">
-          <div class="empty-hint">发送问题后，本地混合检索引擎召回的 Top 证据会显示在这里；点击回答中的 <code>证据k</code> 标签可直接高亮定位。</div>
+          <div class="empty-hint">提问或输入关键词后，命中的原文会优先显示在这里。按 <kbd>J</kbd>/<kbd>K</kbd> 切换条目，<kbd>C</kbd> 复制。</div>
         </div>
       </div>
 
-      <!-- Tab 2: 知识库浏览器 -->
       <div id="tabBrowse" class="drawer-pane">
         <div class="browse-controls">
           <div id="catPills" class="cat-pills"></div>
           <div class="browse-filter-row">
             <select id="moduleSelect" class="browse-select" aria-label="选择知识模块"></select>
-            <input type="text" id="browseFilterInput" class="drawer-search" placeholder="过滤当前模块条目…">
+            <input type="text" id="browseFilterInput" class="drawer-search plain" placeholder="过滤当前模块条目…" aria-label="过滤当前模块条目">
           </div>
         </div>
-        <div id="browseMetaBar" class="drawer-meta">选择模块浏览原始条目</div>
+        <div id="browseMetaBar" class="drawer-meta"></div>
         <div id="browseList" class="drawer-list"></div>
       </div>
     </aside>
   </div>
 </div>
 
-<!-- 源码模块化按需加载（零构建、纯离线静态托管） -->
+<div id="shortcutModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="shortcutModalTitle">
+  <div class="modal-panel">
+    <div class="modal-head">
+      <h2 id="shortcutModalTitle" class="modal-title">键盘快捷键</h2>
+      <button type="button" id="shortcutCloseBtn" class="ghost-icon-btn" aria-label="关闭">
+        <svg class="ico"><use href="#ico-close"></use></svg>
+      </button>
+    </div>
+    <div class="shortcut-list">
+      <div class="shortcut-row"><span>聚焦输入框</span><span><kbd>/</kbd> 或 <kbd>Ctrl</kbd>+<kbd>K</kbd></span></div>
+      <div class="shortcut-row"><span>发送提问 / 检索原文</span><span><kbd>Enter</kbd></span></div>
+      <div class="shortcut-row"><span>输入框换行</span><span><kbd>Shift</kbd>+<kbd>Enter</kbd></span></div>
+      <div class="shortcut-row"><span>切换「问模型 / 只搜原文」</span><span><kbd>Alt</kbd>+<kbd>S</kbd></span></div>
+      <div class="shortcut-row"><span>展开 / 收起右侧证据栏</span><span><kbd>Ctrl</kbd>+<kbd>B</kbd></span></div>
+      <div class="shortcut-row"><span>定位第 1–9 条命中原文</span><span><kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd></span></div>
+      <div class="shortcut-row"><span>证据栏上下切换条目</span><span><kbd>J</kbd> / <kbd>K</kbd></span></div>
+      <div class="shortcut-row"><span>复制当前选中原文</span><span><kbd>C</kbd></span></div>
+      <div class="shortcut-row"><span>开启新对话</span><span><kbd>Alt</kbd>+<kbd>N</kbd></span></div>
+      <div class="shortcut-row"><span>切换深色 / 浅色主题</span><span><kbd>Alt</kbd>+<kbd>T</kbd></span></div>
+      <div class="shortcut-row"><span>停止生成 / 关闭弹窗</span><span><kbd>Esc</kbd></span></div>
+    </div>
+  </div>
+</div>
+
 <script src="./js/lexical_engine.js"></script>
 <script src="./js/neural_client.js"></script>
 <script src="./js/rag_solver.js"></script>
-<script src="./js/app.js"></script>
+<script src="./js/app.js?v=4"></script>
 </body>
 </html>

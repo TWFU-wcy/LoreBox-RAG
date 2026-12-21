@@ -1,7 +1,34 @@
-// LoreBox RAG v0.2 — 全新前端主控制器
-// 职责：卡带注册表发现与秒级热切换、多轮对话流、rAF 节流流式渲染、右侧证据溯源与轻量知识浏览
+// LoreBox RAG v0.2 — 离线本地知识库工作台前端主控制器
+// 特性：原文先于模型回答呈现、离线/慢速自动切换「只搜原文」模式、关键词高亮、代码块一键复制、全程键盘操作
 (function () {
   "use strict";
+
+  // 本地打包线性图标 Sprite（统一 1.6px 描边，零外部依赖，零 emoji）
+  var ICON_SPRITE =
+    '<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden"><defs>' +
+      '<symbol id="ico-box" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></symbol>' +
+      '<symbol id="ico-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15.5-6.3L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.3L3 16"/><path d="M3 21v-5h5"/></symbol>' +
+      '<symbol id="ico-sidebar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>' +
+      '<symbol id="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></symbol>' +
+      '<symbol id="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></symbol>' +
+      '<symbol id="ico-keyboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8"/></symbol>' +
+      '<symbol id="ico-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>' +
+      '<symbol id="ico-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></symbol>' +
+      '<symbol id="ico-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>' +
+      '<symbol id="ico-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>' +
+      '<symbol id="ico-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></symbol>' +
+      '<symbol id="ico-book" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></symbol>' +
+      '<symbol id="ico-file" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></symbol>' +
+      '<symbol id="ico-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></symbol>' +
+      '<symbol id="ico-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></symbol>' +
+      '<symbol id="ico-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></symbol>' +
+      '<symbol id="ico-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></symbol>' +
+    '</defs></svg>';
+  document.body.insertAdjacentHTML("afterbegin", ICON_SPRITE);
+
+  function ico(name) {
+    return '<svg class="ico" aria-hidden="true"><use href="#ico-' + name + '"></use></svg>';
+  }
 
   // DOM 引用
   var packSelect = document.getElementById("packSelect");
@@ -10,24 +37,33 @@
   var llmStatus = document.getElementById("llmStatus");
   var neuralStatus = document.getElementById("neuralStatus");
   var drawerToggleBtn = document.getElementById("drawerToggleBtn");
-  var themeBtn = document.getElementById("themeBtn");
+  var drawerCloseBtn = document.getElementById("drawerCloseBtn");
+  var themeOptBtns = document.querySelectorAll(".theme-opt[data-theme-set]");
+  var shortcutBtn = document.getElementById("shortcutBtn");
+  var shortcutModal = document.getElementById("shortcutModal");
+  var shortcutCloseBtn = document.getElementById("shortcutCloseBtn");
 
   var chatScroll = document.getElementById("chatScroll");
   var welcomeView = document.getElementById("welcomeView");
-  var welcomeBadge = document.getElementById("welcomeBadge");
   var welcomeTitle = document.getElementById("welcomeTitle");
   var welcomeDesc = document.getElementById("welcomeDesc");
   var suggestedGrid = document.getElementById("suggestedGrid");
   var messageList = document.getElementById("messageList");
 
+  var modeBanner = document.getElementById("modeBanner");
+  var modeBannerText = document.getElementById("modeBannerText");
+  var modeBannerAction = document.getElementById("modeBannerAction");
   var optionBar = document.getElementById("optionBar");
   var promptInput = document.getElementById("promptInput");
+  var workModeQaBtn = document.getElementById("workModeQaBtn");
+  var workModeSearchBtn = document.getElementById("workModeSearchBtn");
   var modeSelect = document.getElementById("modeSelect");
-  var memoryBtn = document.getElementById("memoryBtn");
   var retrievalModeBtn = document.getElementById("retrievalModeBtn");
+  var memoryBtn = document.getElementById("memoryBtn");
   var clearChatBtn = document.getElementById("clearChatBtn");
   var stopBtn = document.getElementById("stopBtn");
   var sendBtn = document.getElementById("sendBtn");
+  var sendBtnText = document.getElementById("sendBtnText");
 
   var sideDrawer = document.getElementById("sideDrawer");
   var evCountBadge = document.getElementById("evCountBadge");
@@ -43,7 +79,7 @@
 
   // 运行时状态
   var registry = null;
-  var currentPackId = ""; // "" 表示纯本地模型无卡带模式
+  var currentPackId = "";
   var currentManifest = null;
   var currentProfile = null;
   var currentAnchors = null;
@@ -53,20 +89,25 @@
   var lexicalEngine = null;
 
   var llmOnline = false;
+  var llmLoading = true;
+  var manualSearchOnly = false;
   var neuralMode = true;
   var memoryEnabled = true;
   var activeCat = "all";
   var activeRunSeq = 0;
-  var historyTurns = []; // [{ user, assistant }]
+  var isGenerating = false;
+  var historyTurns = [];
   var latestEvidence = [];
+  var latestHighlightTerms = [];
+  var selectedEvidenceIdx = -1;
   var quickSearchTimer = null;
 
   var solver = createRagSolver({ baseUrl: "", contextWindow: 8192 });
   var neural = createNeuralClient({
     workerUrl: "./js/neural_worker.js",
     onStatusChange: function (cls, text) {
-      neuralStatus.className = "status-pill " + cls;
-      neuralStatus.textContent = (cls === "ready" ? "🧠 " : cls === "loading" ? "⏳ " : "⚡ ") + text;
+      var state = cls === "ready" ? "ready" : (cls === "loading" ? "loading" : "error");
+      setStatusItem(neuralStatus, state, text);
     }
   });
 
@@ -74,17 +115,34 @@
     return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
 
+  function setStatusItem(el, state, text) {
+    if (!el) return;
+    el.setAttribute("data-state", state);
+    var t = el.querySelector(".status-text");
+    if (t) t.textContent = text;
+  }
+
+  function isSearchOnlyMode() {
+    return !llmOnline || manualSearchOnly;
+  }
+
   function autoResize() {
     promptInput.style.height = "auto";
     promptInput.style.height = Math.max(44, Math.min(promptInput.scrollHeight, 200)) + "px";
   }
 
+  // 复制并给出 1.2s 轻量视觉反馈
   function doCopy(text, btn) {
     function done() {
       if (!btn) return;
-      var orig = btn.textContent;
-      btn.textContent = "已复制";
-      setTimeout(function () { btn.textContent = orig; }, 1100);
+      if (btn._copyTimer) clearTimeout(btn._copyTimer);
+      if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+      btn.classList.add("copied");
+      btn.innerHTML = ico("check") + "<span>已复制</span>";
+      btn._copyTimer = setTimeout(function () {
+        btn.classList.remove("copied");
+        if (btn.dataset.origHtml) btn.innerHTML = btn.dataset.origHtml;
+      }, 1200);
     }
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done).catch(function () { fallbackCopy(text, done); });
@@ -92,6 +150,7 @@
       fallbackCopy(text, done);
     }
   }
+
   function fallbackCopy(text, cb) {
     var ta = document.createElement("textarea");
     ta.value = text;
@@ -104,55 +163,205 @@
     cb();
   }
 
-  // 主题初始化
-  try {
-    if (localStorage.getItem("lorebox_theme") === "dark") {
-      document.documentElement.setAttribute("data-theme", "dark");
-      themeBtn.textContent = "浅色";
-    }
-  } catch (e) {}
+  // 提取用于原文高亮的关键词（纯文本安全匹配，不破坏 HTML）
+  var STOP_WORDS = {
+    "如何": 1, "怎么": 1, "什么": 1, "为什么": 1, "哪些": 1, "是否": 1, "可以": 1,
+    "需要": 1, "进行": 1, "使用": 1, "以及": 1, "或者": 1, "如果": 1, "以下": 1,
+    "关于": 1, "其中": 1, "分别": 1, "要求": 1, "根据": 1, "给出": 1, "说明": 1,
+    "对比": 1, "区别": 1, "排查": 1, "问题": 1, "题目": 1, "背景": 1, "材料": 1
+  };
 
-  themeBtn.addEventListener("click", function () {
-    var isDark = document.documentElement.getAttribute("data-theme") === "dark";
-    if (isDark) {
-      document.documentElement.removeAttribute("data-theme");
-      themeBtn.textContent = "深色";
-      try { localStorage.setItem("lorebox_theme", "light"); } catch (e) {}
-    } else {
-      document.documentElement.setAttribute("data-theme", "dark");
-      themeBtn.textContent = "浅色";
-      try { localStorage.setItem("lorebox_theme", "dark"); } catch (e) {}
+  function extractHighlightTerms(query) {
+    var raw = String(query || "").trim();
+    if (!raw) return [];
+    var seen = Object.create(null);
+    var terms = [];
+
+    // 1) 英文/数字/命令/参数标识
+    var enMatches = raw.match(/[A-Za-z0-9_./:-]{2,}/g) || [];
+    for (var i = 0; i < enMatches.length; i++) {
+      var tok = enMatches[i].replace(/^[:./-]+|[:./-]+$/g, "");
+      if (tok.length < 2 || /^\d+$/.test(tok)) continue;
+      var low = tok.toLowerCase();
+      if (!seen[low]) {
+        seen[low] = 1;
+        terms.push(tok);
+      }
     }
+
+    // 2) 中文词段（优先 2-4 字技术词）
+    var cnRuns = raw.match(/[\u4e00-\u9fa5]{2,}/g) || [];
+    for (var j = 0; j < cnRuns.length; j++) {
+      var run = cnRuns[j];
+      if (run.length <= 6 && !STOP_WORDS[run]) {
+        if (!seen[run]) { seen[run] = 1; terms.push(run); }
+      } else {
+        for (var k = 0; k <= run.length - 2; k += 2) {
+          var seg = run.slice(k, Math.min(k + 3, run.length));
+          if (seg.length >= 2 && !STOP_WORDS[seg] && !seen[seg]) {
+            seen[seg] = 1;
+            terms.push(seg);
+          }
+        }
+      }
+    }
+
+    terms.sort(function (a, b) { return b.length - a.length; });
+    return terms.slice(0, 12);
+  }
+
+  function escapeRegex(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function highlightText(rawText, terms) {
+    var safe = esc(rawText);
+    if (!terms || !terms.length || !safe) return safe;
+    var pattern = terms.map(function (t) { return escapeRegex(esc(t)); }).join("|");
+    if (!pattern) return safe;
+    try {
+      var re = new RegExp("(" + pattern + ")", "gi");
+      return safe.replace(re, '<mark class="kw-hit">$1</mark>');
+    } catch (e) {
+      return safe;
+    }
+  }
+
+  // 主题管理（明确双态按钮）
+  function applyTheme(theme) {
+    var next = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", next);
+    for (var i = 0; i < themeOptBtns.length; i++) {
+      var isAct = themeOptBtns[i].getAttribute("data-theme-set") === next;
+      themeOptBtns[i].classList.toggle("active", isAct);
+      themeOptBtns[i].setAttribute("aria-pressed", isAct ? "true" : "false");
+    }
+    try { localStorage.setItem("lorebox_theme", next); } catch (e) {}
+  }
+
+  (function initTheme() {
+    var saved = "dark";
+    try { saved = localStorage.getItem("lorebox_theme") || "dark"; } catch (e) {}
+    applyTheme(saved);
+  })();
+
+  for (var ti = 0; ti < themeOptBtns.length; ti++) {
+    themeOptBtns[ti].addEventListener("click", function () {
+      applyTheme(this.getAttribute("data-theme-set"));
+    });
+  }
+
+  function toggleTheme() {
+    var cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+    applyTheme(cur === "dark" ? "light" : "dark");
+  }
+
+  // 同步「问模型 / 只搜原文」界面状态
+  function syncWorkModeUi() {
+    var searchOnly = isSearchOnlyMode();
+    workModeQaBtn.disabled = !llmOnline;
+    workModeQaBtn.classList.toggle("active", !searchOnly);
+    workModeSearchBtn.classList.toggle("active", searchOnly);
+
+    modeSelect.disabled = searchOnly;
+    memoryBtn.disabled = searchOnly;
+
+    var sendIcoUse = sendBtn.querySelector("use");
+    if (searchOnly) {
+      sendBtnText.textContent = "搜原文";
+      if (sendIcoUse) sendIcoUse.setAttribute("href", "#ico-search");
+      promptInput.placeholder = "输入关键词直接检索原文（Enter 检索，/ 聚焦）…";
+      modeBanner.hidden = false;
+      if (!llmOnline) {
+        modeBannerText.textContent = llmLoading
+          ? "本地模型加载中，暂时只能搜原文。输入关键词直接看原文。"
+          : "本地模型没连上，提问不可用。检索照常工作，输入关键词直接看原文。";
+        modeBannerAction.hidden = true;
+      } else {
+        modeBannerText.textContent = "不调用模型，输入关键词直接看原文。";
+        modeBannerAction.hidden = false;
+      }
+    } else {
+      sendBtnText.textContent = "发送";
+      if (sendIcoUse) sendIcoUse.setAttribute("href", "#ico-send");
+      promptInput.placeholder = "输入问题、报错日志或整道考题（Enter 发送，Shift+Enter 换行，/ 聚焦）…";
+      modeBanner.hidden = true;
+    }
+  }
+
+  workModeQaBtn.addEventListener("click", function () {
+    if (!llmOnline) return;
+    manualSearchOnly = false;
+    syncWorkModeUi();
+    promptInput.focus();
   });
+
+  workModeSearchBtn.addEventListener("click", function () {
+    manualSearchOnly = true;
+    syncWorkModeUi();
+    promptInput.focus();
+  });
+
+  modeBannerAction.addEventListener("click", function () {
+    if (!llmOnline) return;
+    manualSearchOnly = false;
+    syncWorkModeUi();
+    promptInput.focus();
+  });
+
+  // 右侧证据栏展开/收起
+  function setDrawerOpen(open) {
+    sideDrawer.classList.toggle("collapsed", !open);
+    drawerToggleBtn.classList.toggle("active", open);
+    drawerToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  }
 
   drawerToggleBtn.addEventListener("click", function () {
-    var hidden = sideDrawer.classList.toggle("collapsed");
-    drawerToggleBtn.classList.toggle("active", !hidden);
+    setDrawerOpen(sideDrawer.classList.contains("collapsed"));
   });
 
-  // 右侧抽屉 Tab 切换
+  if (drawerCloseBtn) {
+    drawerCloseBtn.addEventListener("click", function () {
+      setDrawerOpen(false);
+    });
+  }
+
   var tabBtns = document.querySelectorAll(".drawer-tab");
   function switchDrawerTab(tabName) {
     for (var i = 0; i < tabBtns.length; i++) {
-      tabBtns[i].classList.toggle("active", tabBtns[i].getAttribute("data-tab") === tabName);
+      var act = tabBtns[i].getAttribute("data-tab") === tabName;
+      tabBtns[i].classList.toggle("active", act);
+      tabBtns[i].setAttribute("aria-selected", act ? "true" : "false");
     }
     document.getElementById("tabEvidence").classList.toggle("active", tabName === "evidence");
     document.getElementById("tabBrowse").classList.toggle("active", tabName === "browse");
-    if (sideDrawer.classList.contains("collapsed")) {
-      sideDrawer.classList.remove("collapsed");
-      drawerToggleBtn.classList.add("active");
-    }
+    setDrawerOpen(true);
   }
+
   for (var t = 0; t < tabBtns.length; t++) {
     tabBtns[t].addEventListener("click", function () {
       switchDrawerTab(this.getAttribute("data-tab"));
     });
   }
 
+  // 快捷键浮层
+  function toggleShortcutModal(force) {
+    var shouldOpen = typeof force === "boolean" ? force : shortcutModal.hidden;
+    shortcutModal.hidden = !shouldOpen;
+    if (shouldOpen) shortcutCloseBtn.focus();
+  }
+
+  shortcutBtn.addEventListener("click", function () { toggleShortcutModal(); });
+  shortcutCloseBtn.addEventListener("click", function () { toggleShortcutModal(false); });
+  shortcutModal.addEventListener("click", function (e) {
+    if (e.target === shortcutModal) toggleShortcutModal(false);
+  });
+
+  // 工具栏开关
   memoryBtn.addEventListener("click", function () {
     memoryEnabled = !memoryEnabled;
     memoryBtn.classList.toggle("active", memoryEnabled);
-    memoryBtn.textContent = memoryEnabled ? "多轮记忆: 开" : "多轮记忆: 关";
+    memoryBtn.textContent = memoryEnabled ? "多轮记忆" : "单轮问答";
   });
 
   retrievalModeBtn.addEventListener("click", function () {
@@ -161,23 +370,29 @@
     retrievalModeBtn.textContent = neuralMode ? "混合语义" : "纯词法";
   });
 
-  clearChatBtn.addEventListener("click", function () {
+  function clearConversation() {
     solver.abort();
     activeRunSeq++;
+    isGenerating = false;
     historyTurns = [];
     latestEvidence = [];
+    latestHighlightTerms = [];
+    selectedEvidenceIdx = -1;
     messageList.innerHTML = "";
     welcomeView.hidden = false;
     stopBtn.hidden = true;
     sendBtn.disabled = false;
     optionBar.classList.remove("show");
     optionBar.innerHTML = "";
-    renderEvidencePanel([], "已开启新对话，等待检索原文证据");
+    renderEvidencePanel([], "", []);
     promptInput.focus();
-  });
+  }
+
+  clearChatBtn.addEventListener("click", clearConversation);
 
   stopBtn.addEventListener("click", function () {
     solver.abort();
+    isGenerating = false;
     stopBtn.hidden = true;
     sendBtn.disabled = false;
   });
@@ -186,20 +401,19 @@
   async function refreshLlmHealth() {
     var st = await solver.checkHealth();
     llmOnline = !!st.ok;
+    llmLoading = !!st.loading;
     if (st.ok) {
-      llmStatus.className = "status-pill ready";
-      llmStatus.textContent = "🟢 " + (st.model || "本地模型已连接");
+      setStatusItem(llmStatus, "ready", st.model || "本地模型就绪");
     } else if (st.loading) {
-      llmStatus.className = "status-pill loading";
-      llmStatus.textContent = "⏳ 本地模型加载中...";
+      setStatusItem(llmStatus, "loading", "模型加载中");
       setTimeout(refreshLlmHealth, 2000);
     } else {
-      llmStatus.className = "status-pill fallback";
-      llmStatus.textContent = "🔴 未连接本地模型";
+      setStatusItem(llmStatus, "error", "未连接模型");
     }
+    syncWorkModeUi();
   }
 
-  // 加载卡带注册表
+  // 加载知识卡带注册表（去除 emoji 与重复数量文案）
   async function loadPackRegistry() {
     try {
       var resp = await fetch("./knowledges_index.json", { cache: "no-store" });
@@ -215,12 +429,12 @@
       var p = packs[i];
       var opt = document.createElement("option");
       opt.value = p.id;
-      opt.textContent = (p.icon ? p.icon + " " : "📦 ") + p.name + " (" + p.items + "条)";
+      opt.textContent = p.name;
       packSelect.appendChild(opt);
     }
     var pureOpt = document.createElement("option");
     pureOpt.value = "";
-    pureOpt.textContent = "💬 无卡带 · 纯本地模型对话";
+    pureOpt.textContent = "无知识库 · 纯模型对话";
     packSelect.appendChild(pureOpt);
 
     var savedPack = null;
@@ -233,7 +447,7 @@
     await mountPack(initialId);
   }
 
-  // 热切换知识卡带（无需重启 llama-server）
+  // 热切换知识卡带
   async function mountPack(packId) {
     solver.abort();
     activeRunSeq++;
@@ -253,11 +467,11 @@
       await neural.loadPackVectors("", null);
       renderWelcome();
       renderBrowseControls();
-      renderEvidencePanel([], "当前为无卡带纯本地模型对话模式");
+      renderEvidencePanel([], "", []);
       return;
     }
 
-    packStats.textContent = "加载中...";
+    packStats.textContent = "加载中…";
     var packMeta = (registry && registry.packs || []).find(function (x) { return x.id === currentPackId; });
     var packFolder = (packMeta && packMeta.path) ? packMeta.path : currentPackId;
     var base = "./knowledges/" + encodeURIComponent(packFolder);
@@ -290,7 +504,6 @@
 
       lexicalEngine = createLexicalEngine(currentItems, currentAnchors);
 
-      // 异步加载向量到 Worker
       if (files.embeddings && neural.isModelReady()) {
         var embCfg = manifest.embedding || {};
         var vecUrl = "../knowledges/" + encodeURIComponent(packFolder) + "/" + files.embeddings;
@@ -304,10 +517,11 @@
       kbCountBadge.textContent = String(currentItems.length);
       renderWelcome();
       renderBrowseControls();
-      renderEvidencePanel([], "已挂载「" + manifest.name + "」，等待检索或提问");
+      renderEvidencePanel([], "", []);
     } catch (err) {
       packStats.textContent = "加载失败";
-      renderEvidencePanel([], "卡带加载失败：" + (err && err.message ? err.message : String(err)));
+      renderEvidencePanel([], "知识库加载失败：" + (err && err.message ? err.message : String(err)), []);
+      setDrawerOpen(true);
     }
   }
 
@@ -315,30 +529,26 @@
     mountPack(this.value);
   });
 
-  if (refreshPacksBtn) {
-    refreshPacksBtn.addEventListener("click", async function () {
-      refreshPacksBtn.disabled = true;
-      await loadPackRegistry();
-      refreshPacksBtn.disabled = false;
-    });
-  }
+  refreshPacksBtn.addEventListener("click", async function () {
+    refreshPacksBtn.disabled = true;
+    await loadPackRegistry();
+    refreshPacksBtn.disabled = false;
+  });
 
   function renderWelcome() {
     if (!currentManifest) {
-      welcomeBadge.textContent = "纯本地模型对话模式 · 离线零依赖";
-      welcomeTitle.textContent = "知匣 LoreBox 本地小模型底座";
-      welcomeDesc.textContent = "当前未挂载知识卡带，你可以直接与本地模型进行多轮对话、代码编写或逻辑推理，也可随时在顶部切换挂载任意知识卡带。";
+      welcomeTitle.textContent = "知匣 LoreBox";
+      welcomeDesc.textContent = "当前未挂载知识库，可直接与本地模型对话；也可以在顶部随时切换挂载本地知识库。";
       renderSuggestions([
         "帮我写一个 Linux 巡检脚本，检查磁盘、内存和指定端口占用",
-        "用通俗的语言对比一下 Docker Volume 和 Bind Mount 的区别",
-        "帮我设计一个 SQLite 离线笔记应用的表结构",
-        "解释一下 HTTPS 双向认证（mTLS）的握手流程"
+        "对比 Docker Volume 和 Bind Mount 的差异与适用场景",
+        "设计一个 SQLite 离线笔记应用的表结构",
+        "解释 HTTPS 双向认证（mTLS）的握手流程"
       ]);
       return;
     }
-    welcomeBadge.textContent = (currentManifest.icon || "📦") + " 已挂载卡带 · " + currentModules.length + " 模块 / " + currentItems.length + " 条证据";
     welcomeTitle.textContent = currentManifest.name;
-    welcomeDesc.textContent = currentManifest.subtitle || "已就绪：支持毫秒级词法 + BGE 语义混合召回、可点击证据溯源与多轮追问。";
+    welcomeDesc.textContent = currentManifest.subtitle || "提问后先即时命中原文，再由本地模型结合原文作答；离线或嫌慢时可随时切换为「只搜原文」。";
     var sug = (currentProfile && currentProfile.suggestedPrompts) || [];
     renderSuggestions(sug);
   }
@@ -362,58 +572,126 @@
     }
   }
 
-  // 右侧证据渲染
-  function renderItemBodyHtml(it) {
+  // 渲染原文内容（支持关键词高亮、代码块一键复制）
+  function renderItemBodyHtml(it, terms, maxLen) {
+    var limit = maxLen || 680;
     if (it.stype === "table" && it.headers && it.headers.length && it.cells && it.cells.length) {
       var rows = [];
       for (var j = 0; j < it.cells.length; j++) {
-        rows.push('<div class="ev-kv"><b>' + esc(it.headers[j] || ("列" + (j + 1))) + '：</b>' + esc(it.cells[j]) + '</div>');
+        rows.push(
+          '<div class="ev-kv"><b>' + esc(it.headers[j] || ("列" + (j + 1))) + '：</b>' +
+          highlightText(it.cells[j], terms) + '</div>'
+        );
       }
       return rows.join("");
     }
     if (it.stype === "code") {
-      return '<div class="ev-kv"><b>' + esc(it.title || it.sec) + '</b></div><pre><code>' + esc(it.text) + '</code></pre>';
+      var label = it.title || it.sec || "命令 / 配置";
+      return (
+        '<div class="ev-code-wrap">' +
+          '<div class="md-code-bar">' +
+            '<span class="md-code-lang-label">' + esc(label) + '</span>' +
+            '<button type="button" class="code-copy-btn" data-copy-id="' + esc(it.id) + '">' + ico("copy") + '<span>复制</span></button>' +
+          '</div>' +
+          '<pre><code>' + highlightText(it.text || "", terms) + '</code></pre>' +
+        '</div>'
+      );
     }
     var txt = it.text || it.title || "";
-    return esc(txt.length > 680 ? txt.slice(0, 680) + "..." : txt);
+    var clipped = txt.length > limit ? (txt.slice(0, limit) + "…") : txt;
+    return highlightText(clipped, terms);
   }
 
-  function renderEvidencePanel(evidenceList, metaText) {
-    evMetaBar.textContent = metaText || "";
-    evCountBadge.textContent = String(evidenceList ? evidenceList.length : 0);
-    if (!evidenceList || !evidenceList.length) {
-      evList.innerHTML = '<div class="empty-hint">' + esc(metaText || "暂无命中证据") + '</div>';
+  // 渲染右侧证据栏
+  function renderEvidencePanel(evidenceList, metaText, terms) {
+    latestEvidence = evidenceList || [];
+    latestHighlightTerms = terms || [];
+    selectedEvidenceIdx = latestEvidence.length ? 0 : -1;
+    evCountBadge.textContent = String(latestEvidence.length);
+
+    if (!latestEvidence.length) {
+      evMetaBar.hidden = true;
+      evMetaBar.textContent = "";
+      evList.innerHTML = '<div class="empty-hint">' +
+        (metaText ? esc(metaText) : '提问或输入关键词后，命中的原文会显示在这里。按 <kbd>J</kbd>/<kbd>K</kbd> 切换条目，<kbd>C</kbd> 复制。') +
+        '</div>';
       return;
     }
+
+    if (metaText) {
+      evMetaBar.hidden = false;
+      evMetaBar.textContent = metaText;
+    } else {
+      evMetaBar.hidden = true;
+    }
+
     var html = [];
-    for (var i = 0; i < evidenceList.length; i++) {
-      var ev = evidenceList[i];
+    for (var i = 0; i < latestEvidence.length; i++) {
+      var ev = latestEvidence[i];
       var it = ev.item || ev;
       var num = ev.evidenceId || (i + 1);
-      var fromTxt = ev.from ? (" · " + ev.from) : "";
       var semTxt = ev.semPct ? ('<span class="ev-score">语义 ' + ev.semPct + '%</span>') : "";
-      var scoreTxt = ev.score !== undefined ? ('<span class="ev-score">分 ' + ev.score + '</span>') : "";
+      var modShort = (it.mod || "").split("：")[0];
+      var locText = modShort + (it.sec ? (" · " + it.sec.slice(0, 24)) : "");
       html.push(
-        '<div class="ev-card" id="ev-card-' + num + '" data-item-id="' + esc(it.id) + '">' +
+        '<article class="ev-card' + (i === 0 ? " selected" : "") + '" id="ev-card-' + num + '" data-ev-idx="' + i + '" data-item-id="' + esc(it.id) + '">' +
           '<div class="ev-card-head">' +
             '<div class="ev-badges">' +
-              '<span class="ev-num">证据' + num + esc(fromTxt) + '</span>' +
-              scoreTxt + semTxt +
+              '<span class="ev-num">' + num + '</span>' +
+              '<span class="ev-loc" title="' + esc(locText) + '">' + esc(locText) + '</span>' +
             '</div>' +
-            '<span class="ev-loc">' + esc((it.mod || "").split("：")[0]) + (it.sec ? (" · " + esc(it.sec.slice(0, 22))) : "") + '</span>' +
+            semTxt +
           '</div>' +
-          '<div class="ev-body">' + renderItemBodyHtml(it) + '</div>' +
+          '<div class="ev-body">' + renderItemBodyHtml(it, latestHighlightTerms, 680) + '</div>' +
           '<div class="ev-card-foot">' +
-            '<button type="button" class="msg-act-btn" data-copy-id="' + esc(it.id) + '">复制原文</button>' +
-            '<button type="button" class="msg-act-btn" data-jump-mod="' + esc(it.modId) + '" data-jump-id="' + esc(it.id) + '">所属模块</button>' +
+            '<button type="button" class="inline-btn" data-copy-id="' + esc(it.id) + '">' + ico("copy") + '<span>复制原文</span></button>' +
+            '<button type="button" class="inline-btn" data-jump-mod="' + esc(it.modId) + '" data-jump-id="' + esc(it.id) + '">' + ico("book") + '<span>所在模块</span></button>' +
           '</div>' +
-        '</div>'
+        '</article>'
       );
     }
     evList.innerHTML = html.join("");
   }
 
-  // 事件委托：证据卡片复制 & 跳转所属模块
+  function selectEvidenceByIndex(idx, shouldFlash) {
+    if (!latestEvidence.length) return;
+    var clamped = Math.max(0, Math.min(idx, latestEvidence.length - 1));
+    selectedEvidenceIdx = clamped;
+    var cards = evList.querySelectorAll(".ev-card");
+    for (var i = 0; i < cards.length; i++) {
+      cards[i].classList.toggle("selected", i === clamped);
+    }
+    var card = cards[clamped];
+    if (!card) return;
+    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (shouldFlash) {
+      card.classList.remove("flash");
+      void card.offsetWidth;
+      card.classList.add("flash");
+      setTimeout(function () { card.classList.remove("flash"); }, 1400);
+    }
+  }
+
+  function locateEvidenceCard(evNum) {
+    switchDrawerTab("evidence");
+    var idx = -1;
+    for (var i = 0; i < latestEvidence.length; i++) {
+      var n = latestEvidence[i].evidenceId || (i + 1);
+      if (n === evNum) { idx = i; break; }
+    }
+    if (idx !== -1) {
+      selectEvidenceByIndex(idx, true);
+    } else {
+      var card = document.getElementById("ev-card-" + evNum);
+      if (card) {
+        card.scrollIntoView({ behavior: "smooth", block: "center" });
+        card.classList.add("flash");
+        setTimeout(function () { card.classList.remove("flash"); }, 1400);
+      }
+    }
+  }
+
+  // 右侧证据栏事件委托
   evList.addEventListener("click", function (e) {
     var cp = e.target.closest("[data-copy-id]");
     if (cp) {
@@ -424,21 +702,16 @@
     var jp = e.target.closest("[data-jump-mod]");
     if (jp) {
       jumpToModuleItem(jp.getAttribute("data-jump-mod"), jp.getAttribute("data-jump-id"));
+      return;
+    }
+    var card = e.target.closest(".ev-card");
+    if (card) {
+      var idx = parseInt(card.getAttribute("data-ev-idx"), 10);
+      if (!isNaN(idx)) selectEvidenceByIndex(idx, false);
     }
   });
 
-  function locateEvidenceCard(evNum) {
-    switchDrawerTab("evidence");
-    var card = document.getElementById("ev-card-" + evNum);
-    if (!card) return;
-    card.scrollIntoView({ behavior: "smooth", block: "center" });
-    card.classList.remove("flash");
-    void card.offsetWidth;
-    card.classList.add("flash");
-    setTimeout(function () { card.classList.remove("flash"); }, 1800);
-  }
-
-  // 知识库浏览器（按模块轻量按需渲染，彻底告别 2MB 全量 DOM）
+  // 目录浏览面板
   function renderBrowseControls() {
     catPills.innerHTML = "";
     moduleSelect.innerHTML = "";
@@ -446,8 +719,8 @@
     activeCat = "all";
 
     if (!currentManifest || !currentModules.length) {
-      browseMetaBar.textContent = "未挂载知识卡带";
-      browseList.innerHTML = '<div class="empty-hint">请先在顶部选择一个知识卡带。</div>';
+      browseMetaBar.textContent = "未挂载知识库";
+      browseList.innerHTML = '<div class="empty-hint">请先在顶部选择一个知识库。</div>';
       return;
     }
 
@@ -487,6 +760,7 @@
   function renderBrowseItems(highlightItemId) {
     var modId = moduleSelect.value;
     var kw = (browseFilterInput.value || "").trim().toLowerCase();
+    var terms = kw ? extractHighlightTerms(kw) : [];
     var matched = currentItems.filter(function (it) {
       if (modId && it.modId !== modId) return false;
       if (kw && it._allLower.indexOf(kw) === -1) return false;
@@ -494,7 +768,7 @@
     });
     var limit = 80;
     var shown = matched.slice(0, limit);
-    browseMetaBar.textContent = "当前模块共 " + matched.length + " 条" + (matched.length > limit ? ("（仅展示前 " + limit + " 条，可输入关键词过滤）") : "");
+    browseMetaBar.textContent = "共 " + matched.length + " 条" + (matched.length > limit ? ("（展示前 " + limit + " 条，可输入关键词过滤）") : "");
 
     if (!shown.length) {
       browseList.innerHTML = '<div class="empty-hint">无匹配条目</div>';
@@ -504,16 +778,16 @@
     for (var i = 0; i < shown.length; i++) {
       var it = shown[i];
       html.push(
-        '<div class="ev-card" id="br-' + esc(it.id) + '">' +
+        '<article class="ev-card" id="br-' + esc(it.id) + '">' +
           '<div class="ev-card-head">' +
             '<span class="ev-loc">' + esc(it.sec || it.title || it.stype) + '</span>' +
             '<span class="ev-score">' + esc(it.stype) + '</span>' +
           '</div>' +
-          '<div class="ev-body">' + renderItemBodyHtml(it) + '</div>' +
+          '<div class="ev-body">' + renderItemBodyHtml(it, terms, 680) + '</div>' +
           '<div class="ev-card-foot">' +
-            '<button type="button" class="msg-act-btn" data-copy-id="' + esc(it.id) + '">复制</button>' +
+            '<button type="button" class="inline-btn" data-copy-id="' + esc(it.id) + '">' + ico("copy") + '<span>复制</span></button>' +
           '</div>' +
-        '</div>'
+        '</article>'
       );
     }
     browseList.innerHTML = html.join("");
@@ -523,7 +797,7 @@
       if (el) {
         el.scrollIntoView({ behavior: "smooth", block: "center" });
         el.classList.add("flash");
-        setTimeout(function () { el.classList.remove("flash"); }, 1800);
+        setTimeout(function () { el.classList.remove("flash"); }, 1400);
       }
     }
   }
@@ -549,31 +823,34 @@
     }
   });
 
-  // 右侧独立纯检索框（不触发 LLM，即时查原文）
+  // 右侧直搜原文（不触发 LLM）
   async function runQuickSearch(q) {
-    if (!lexicalEngine || !q.trim()) return;
-    var lex = lexicalEngine.search(q, { maxResults: 15 });
+    var trimmed = (q || "").trim();
+    if (!lexicalEngine || !trimmed) return;
+    var terms = extractHighlightTerms(trimmed);
+    var lex = lexicalEngine.search(trimmed, { maxResults: 15 });
     var list = lex.results.map(function (r, idx) {
       return { evidenceId: idx + 1, from: "词法", score: r.score, item: r.item };
     });
-    renderEvidencePanel(list, "纯检索 · 词法 Top " + list.length);
+    renderEvidencePanel(list, "原文直搜 · 命中 " + list.length + " 条", terms);
+    setDrawerOpen(true);
 
     if (neuralMode && neural.isReady()) {
-      var cos = await neural.encodeQueryAndScore(q);
-      if (!cos || quickSearchInput.value.trim() !== q.trim()) return;
-      var lexAll = lexicalEngine.search(q, { maxResults: currentItems.length });
-      var fused = lexicalEngine.fuseWithNeural(q, lexAll, cos, { maxResults: 15 });
+      var cos = await neural.encodeQueryAndScore(trimmed);
+      if (!cos || quickSearchInput.value.trim() !== trimmed) return;
+      var lexAll = lexicalEngine.search(trimmed, { maxResults: currentItems.length });
+      var fused = lexicalEngine.fuseWithNeural(trimmed, lexAll, cos, { maxResults: 15 });
       var fList = fused.results.map(function (r, idx) {
         return { evidenceId: idx + 1, from: "混合", score: r.score, semPct: r.semPct, item: r.item };
       });
-      renderEvidencePanel(fList, "纯检索 · RRF 混合重排 Top " + fList.length);
+      renderEvidencePanel(fList, "原文直搜（混合语义重排）· 命中 " + fList.length + " 条", terms);
     }
   }
 
   quickSearchInput.addEventListener("input", function () {
     clearTimeout(quickSearchTimer);
     var val = this.value;
-    quickSearchTimer = setTimeout(function () { runQuickSearch(val); }, 200);
+    quickSearchTimer = setTimeout(function () { runQuickSearch(val); }, 180);
   });
 
   // 检测选择题选项条，提供单查选项快捷按钮
@@ -589,10 +866,10 @@
       optionBar.innerHTML = "";
       return;
     }
-    var parts = ['<span style="font-size:11.5px;color:var(--text-3)">已识别选项（发送将自动多路检索，也可点单查）：</span>'];
+    var parts = ['<span class="opt-bar-label">已识别选项（可点单查原文）：</span>'];
     for (var i = 0; i < parsed.options.length; i++) {
       var op = parsed.options[i];
-      parts.push('<button type="button" class="opt-chip" data-opt-q="' + esc(op.text) + '">' + esc(op.key + ". " + op.text.slice(0, 22)) + '</button>');
+      parts.push('<button type="button" class="opt-chip" data-opt-q="' + esc(op.text) + '">' + esc(op.key + ". " + op.text.slice(0, 24)) + '</button>');
     }
     optionBar.innerHTML = parts.join("");
     optionBar.classList.add("show");
@@ -607,7 +884,182 @@
     runQuickSearch(oq);
   });
 
-  // 核心发送与流式作答（含 rAF 渲染节流，避免高频 DOM 重排）
+  // 渲染主区「命中原文」前置卡片（在模型回答之前出现）
+  function renderInlineHits(hitsEl, evidenceList, terms, limit, metaDesc, compact) {
+    if (!evidenceList || !evidenceList.length) {
+      hitsEl.hidden = true;
+      hitsEl.innerHTML = "";
+      return;
+    }
+    hitsEl.hidden = false;
+    var showCount = Math.min(limit || 3, evidenceList.length);
+    var cards = [];
+    for (var i = 0; i < showCount; i++) {
+      var ev = evidenceList[i];
+      var it = ev.item || ev;
+      var num = ev.evidenceId || (i + 1);
+      var modShort = (it.mod || "").split("：")[0];
+      var secShort = it.sec || it.title || "";
+      var loc = modShort + (secShort ? (" · " + secShort.slice(0, 32)) : "");
+      var semTxt = ev.semPct ? ('<span class="hit-score">语义 ' + ev.semPct + '%</span>') : "";
+      if (compact) {
+        // 问模型时：主区只列紧凑来源行，原文全文在右侧证据栏，点击定位
+        var rowTitle = (it.title || it.sec || it.text || "").replace(/\s+/g, " ").slice(0, 46);
+        cards.push(
+          '<button type="button" class="src-row" data-ev-num="' + num + '" title="定位到第 ' + num + ' 条命中原文 (Alt+' + num + ')">' +
+            '<span class="src-num">' + num + '</span>' +
+            '<span class="src-title">' + esc(rowTitle) + '</span>' +
+            '<span class="src-loc">' + esc(modShort) + '</span>' +
+          '</button>'
+        );
+        continue;
+      }
+      cards.push(
+        '<div class="hit-card">' +
+          '<div class="hit-card-head">' +
+            '<div class="hit-meta">' +
+              '<span class="hit-badge">' + num + '</span>' +
+              '<span class="hit-loc" title="' + esc(loc) + '">' + esc(loc) + '</span>' +
+              semTxt +
+            '</div>' +
+            '<div class="hit-actions">' +
+              '<button type="button" class="inline-btn" data-copy-id="' + esc(it.id) + '">' + ico("copy") + '<span>复制</span></button>' +
+              '<button type="button" class="inline-btn" data-ev-num="' + num + '">定位</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="hit-body">' + renderItemBodyHtml(it, terms, 320) + '</div>' +
+        '</div>'
+      );
+    }
+
+    var moreBtn = evidenceList.length > showCount
+      ? ('<button type="button" class="text-btn act-open-drawer">在证据栏查看全部 ' + evidenceList.length + ' 条</button>')
+      : ('<button type="button" class="text-btn act-open-drawer">在证据栏展开</button>');
+
+    hitsEl.innerHTML =
+      '<div class="section-bar">' +
+        '<div class="section-label">' +
+          ico("file") +
+          '<span>命中原文</span>' +
+          '<span class="section-sub">' + esc(metaDesc || ("共 " + evidenceList.length + " 条")) + '</span>' +
+        '</div>' +
+        moreBtn +
+      '</div>' +
+      '<div class="hit-preview-list' + (compact ? " compact" : "") + '">' + cards.join("") + '</div>';
+  }
+
+  // 对 renderMarkdownSafe 输出的 DOM 进行前端增强：代码块一键复制栏 + 上标角标 + 流式光标
+  function enhanceRenderedBody(bodyEl, isStreaming) {
+    var wraps = bodyEl.querySelectorAll(".md-code-wrap");
+    for (var i = 0; i < wraps.length; i++) {
+      var w = wraps[i];
+      var langEl = w.querySelector(".md-code-lang");
+      var lang = langEl ? langEl.textContent.trim() : "code";
+      var bar = document.createElement("div");
+      bar.className = "md-code-bar";
+      bar.innerHTML =
+        '<span class="md-code-lang-label">' + esc(lang || "code") + '</span>' +
+        '<button type="button" class="code-copy-btn act-copy-code">' + ico("copy") + '<span>复制</span></button>';
+      w.insertBefore(bar, w.firstChild);
+    }
+
+    // 把 [证据k] 按钮文字精简为紧凑角标数字
+    var cites = bodyEl.querySelectorAll(".ai-cite");
+    for (var c = 0; c < cites.length; c++) {
+      var num = cites[c].getAttribute("data-ev-num");
+      if (num) {
+        cites[c].textContent = num;
+        cites[c].title = "定位到第 " + num + " 条命中原文";
+      }
+    }
+
+    if (isStreaming) {
+      var cur = document.createElement("span");
+      cur.className = "stream-cursor";
+      cur.setAttribute("aria-hidden", "true");
+      var lastEl = bodyEl.lastElementChild;
+      if (lastEl && (lastEl.tagName === "P" || lastEl.tagName === "LI")) {
+        lastEl.appendChild(cur);
+      } else {
+        bodyEl.appendChild(cur);
+      }
+    }
+  }
+
+  // 在主区直接执行「只搜原文」模式
+  async function runDirectSearchTurn(raw, mySeq) {
+    var turnEl = document.createElement("article");
+    turnEl.className = "turn-block";
+    turnEl.innerHTML =
+      '<h2 class="turn-question">' + esc(raw) + '</h2>' +
+      '<section class="turn-hits"></section>';
+    messageList.appendChild(turnEl);
+    chatScroll.scrollTop = chatScroll.scrollHeight;
+
+    var hitsEl = turnEl.querySelector(".turn-hits");
+    turnEl.addEventListener("click", handleTurnClick);
+
+    if (!lexicalEngine) {
+      hitsEl.innerHTML = '<div class="error-tip">当前未挂载知识库，请先在顶部选择一个知识库后再检索原文。</div>';
+      return;
+    }
+
+    var terms = extractHighlightTerms(raw);
+    var lex = lexicalEngine.search(raw, { maxResults: 15 });
+    var list = lex.results.map(function (r, idx) {
+      return { evidenceId: idx + 1, from: "词法", score: r.score, item: r.item };
+    });
+
+    if (!list.length) {
+      hitsEl.innerHTML = '<div class="thinking-tip">未在当前知识库中命中相关原文，可尝试换个关键词。</div>';
+      renderEvidencePanel([], "未命中相关原文", terms);
+      return;
+    }
+
+    renderInlineHits(hitsEl, list, terms, 6, "只搜原文 · 命中 " + list.length + " 条");
+    renderEvidencePanel(list, "只搜原文 · 命中 " + list.length + " 条", terms);
+    setDrawerOpen(true);
+
+    if (neuralMode && neural.isReady()) {
+      var cos = await neural.encodeQueryAndScore(raw);
+      if (mySeq !== activeRunSeq || !cos) return;
+      var lexAll = lexicalEngine.search(raw, { maxResults: currentItems.length });
+      var fused = lexicalEngine.fuseWithNeural(raw, lexAll, cos, { maxResults: 15 });
+      var fList = fused.results.map(function (r, idx) {
+        return { evidenceId: idx + 1, from: "混合", score: r.score, semPct: r.semPct, item: r.item };
+      });
+      renderInlineHits(hitsEl, fList, terms, 6, "只搜原文（混合语义重排）· 命中 " + fList.length + " 条");
+      renderEvidencePanel(fList, "只搜原文（混合语义重排）· 命中 " + fList.length + " 条", terms);
+    }
+  }
+
+  // 主区卡片点击事件委托（复制代码、复制原文、点击角标定位证据栏、展开证据栏）
+  function handleTurnClick(e) {
+    var codeCp = e.target.closest(".act-copy-code");
+    if (codeCp) {
+      var wrap = codeCp.closest(".md-code-wrap");
+      var codeEl = wrap && wrap.querySelector("pre code");
+      if (codeEl) doCopy(codeEl.textContent || "", codeCp);
+      return;
+    }
+    var itemCp = e.target.closest("[data-copy-id]");
+    if (itemCp) {
+      var it = itemById[itemCp.getAttribute("data-copy-id")];
+      if (it) doCopy(it.text || it.title || "", itemCp);
+      return;
+    }
+    var cite = e.target.closest("[data-ev-num]");
+    if (cite) {
+      locateEvidenceCard(parseInt(cite.getAttribute("data-ev-num"), 10));
+      return;
+    }
+    var openBtn = e.target.closest(".act-open-drawer");
+    if (openBtn) {
+      switchDrawerTab("evidence");
+    }
+  }
+
+  // 核心发送与流式作答
   async function sendMessage(overrideText) {
     var raw = (typeof overrideText === "string" ? overrideText : promptInput.value).trim();
     if (!raw) return;
@@ -622,68 +1074,83 @@
     solver.abort();
     var mySeq = ++activeRunSeq;
 
-    // 渲染用户气泡
-    var userEl = document.createElement("div");
-    userEl.className = "msg-user";
-    userEl.textContent = raw;
-    messageList.appendChild(userEl);
-
-    // 创建 AI 卡片
-    var aiEl = document.createElement("div");
-    aiEl.className = "msg-ai";
-    aiEl.innerHTML =
-      '<div class="msg-ai-head">' +
-        '<span class="msg-ai-meta">准备中...</span>' +
-        '<div class="msg-ai-actions">' +
-          '<button type="button" class="msg-act-btn act-retry">重试</button>' +
-          '<button type="button" class="msg-act-btn act-copy">复制</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="neg-alert" hidden>⚠️ 检测到否定/反向问法，请重点核对「错误/禁止/不正确」项</div>' +
-      '<div class="msg-ai-body"><div class="thinking-tip">⏳ 正在检索与思考...</div></div>' +
-      '<div class="msg-ev-bar" hidden></div>';
-    messageList.appendChild(aiEl);
-    chatScroll.scrollTop = chatScroll.scrollHeight;
-
-    var metaEl = aiEl.querySelector(".msg-ai-meta");
-    var negEl = aiEl.querySelector(".neg-alert");
-    var bodyEl = aiEl.querySelector(".msg-ai-body");
-    var evBarEl = aiEl.querySelector(".msg-ev-bar");
-    var copyBtn = aiEl.querySelector(".act-copy");
-    var retryBtn = aiEl.querySelector(".act-retry");
-    var finalText = "";
-
-    copyBtn.addEventListener("click", function () { if (finalText) doCopy(finalText, copyBtn); });
-    retryBtn.addEventListener("click", function () { sendMessage(raw); });
-
-    // 点击回答中的 [证据k] 或底部证据条定位右侧卡片
-    aiEl.addEventListener("click", function (e) {
-      var cite = e.target.closest("[data-ev-num]");
-      if (cite) {
-        locateEvidenceCard(parseInt(cite.getAttribute("data-ev-num"), 10));
-      }
-    });
-
-    if (!llmOnline) {
-      metaEl.textContent = "未连接本地模型服务";
-      bodyEl.innerHTML = '<div class="error-tip">未检测到本地推理服务，请先双击运行 <code>LoreBox_启动.bat</code> 等待顶部状态灯变绿。当前仍可使用右侧面板离线检索原文证据。</div>';
-      if (lexicalEngine) runQuickSearch(raw);
+    // 分支 0：「只搜原文」模式（模型未连接或用户主动切换）
+    if (isSearchOnlyMode()) {
+      await runDirectSearchTurn(raw, mySeq);
       return;
     }
 
+    // 创建完整问答回合容器：问题标题 -> 命中原文前置区 -> 模型回答区
+    var turnEl = document.createElement("article");
+    turnEl.className = "turn-block";
+    turnEl.innerHTML =
+      '<h2 class="turn-question">' + esc(raw) + '</h2>' +
+      '<section class="turn-hits" hidden></section>' +
+      '<section class="turn-answer">' +
+        '<div class="answer-head">' +
+          '<span class="answer-meta">正在检索知识库…</span>' +
+          '<div class="answer-actions">' +
+            '<button type="button" class="inline-btn act-retry">重试</button>' +
+            '<button type="button" class="inline-btn act-copy">' + ico("copy") + '<span>复制回答</span></button>' +
+          '</div>' +
+        '</div>' +
+        '<div class="neg-alert" hidden>检测到否定或反向问法，请重点核对「错误 / 禁止 / 不正确」项。</div>' +
+        '<div class="slow-tip" hidden>' +
+          '<span>模型首字响应较慢，上方命中的原文已可直接查看。</span>' +
+          '<button type="button" class="text-btn act-switch-search">切到只搜原文</button>' +
+        '</div>' +
+        '<div class="answer-body"><div class="thinking-tip">正在检索原文并组织回答…</div></div>' +
+      '</section>';
+    messageList.appendChild(turnEl);
+    chatScroll.scrollTop = chatScroll.scrollHeight;
+
+    var hitsEl = turnEl.querySelector(".turn-hits");
+    var metaEl = turnEl.querySelector(".answer-meta");
+    var negEl = turnEl.querySelector(".neg-alert");
+    var slowTipEl = turnEl.querySelector(".slow-tip");
+    var bodyEl = turnEl.querySelector(".answer-body");
+    var copyBtn = turnEl.querySelector(".act-copy");
+    var retryBtn = turnEl.querySelector(".act-retry");
+    var switchSearchBtn = turnEl.querySelector(".act-switch-search");
+    var finalText = "";
+    var terms = extractHighlightTerms(raw);
+    var slowTimer = null;
+
+    turnEl.addEventListener("click", handleTurnClick);
+    copyBtn.addEventListener("click", function () { if (finalText) doCopy(finalText, copyBtn); });
+    retryBtn.addEventListener("click", function () { sendMessage(raw); });
+    switchSearchBtn.addEventListener("click", function () {
+      solver.abort();
+      manualSearchOnly = true;
+      syncWorkModeUi();
+      slowTipEl.hidden = true;
+    });
+
+    isGenerating = true;
     stopBtn.hidden = false;
     sendBtn.disabled = true;
 
-    // rAF 节流渲染器（约 60ms 合并一次 Markdown 渲染）
+    // rAF 节流渲染器（不阻塞用户阅读上方已到达的原文）
     var pendingMd = null;
     var rafScheduled = false;
     var lastRenderTs = 0;
+
+    function renderNow(mdText, streaming) {
+      bodyEl.innerHTML = solver.renderMarkdownSafe(mdText);
+      enhanceRenderedBody(bodyEl, streaming);
+    }
+
     function scheduleRender(mdText, force) {
       finalText = mdText;
       pendingMd = mdText;
+      if (slowTimer) {
+        clearTimeout(slowTimer);
+        slowTimer = null;
+        slowTipEl.hidden = true;
+      }
       if (force) {
         rafScheduled = false;
-        bodyEl.innerHTML = solver.renderMarkdownSafe(pendingMd);
+        renderNow(pendingMd, false);
         return;
       }
       if (rafScheduled) return;
@@ -693,39 +1160,35 @@
         if (now - lastRenderTs < 55 && pendingMd !== null) {
           setTimeout(function () {
             if (mySeq === activeRunSeq && pendingMd !== null) {
-              bodyEl.innerHTML = solver.renderMarkdownSafe(pendingMd);
+              renderNow(pendingMd, isGenerating);
               lastRenderTs = performance.now();
             }
           }, 55);
           return;
         }
         if (pendingMd !== null) {
-          bodyEl.innerHTML = solver.renderMarkdownSafe(pendingMd);
+          renderNow(pendingMd, isGenerating);
           lastRenderTs = now;
         }
       });
     }
 
-    function fillEvidenceBar(evs) {
-      latestEvidence = evs || [];
-      if (!latestEvidence.length) {
-        evBarEl.hidden = true;
-        return;
-      }
-      evBarEl.hidden = false;
-      evBarEl.innerHTML = latestEvidence.map(function (ev) {
-        var modShort = (ev.item.mod || "").split("：")[0];
-        var secShort = (ev.item.sec || ev.item.title || "").slice(0, 16);
-        return '<button type="button" class="ev-pill" data-ev-num="' + ev.evidenceId + '">证据' + ev.evidenceId + ' · ' + esc(modShort) + (secShort ? (" " + esc(secShort)) : "") + '</button>';
-      }).join("");
+    function armSlowWatcher() {
+      if (slowTimer) clearTimeout(slowTimer);
+      slowTimer = setTimeout(function () {
+        if (mySeq === activeRunSeq && isGenerating && !finalText) {
+          slowTipEl.hidden = false;
+        }
+      }, 5000);
     }
 
     try {
       var recentHist = memoryEnabled ? historyTurns.slice(-2) : [];
 
-      // 分支 A：无卡带纯本地模型对话
+      // 分支 A：无知识库纯本地模型对话
       if (!lexicalEngine) {
-        metaEl.textContent = "纯本地模型对话 · 生成中...";
+        metaEl.textContent = "纯本地模型对话 · 生成中…";
+        armSlowWatcher();
         var msgsPure = solver.buildMessages(raw, "qa", null, null, recentHist);
         var donePure = await solver.streamSolve({
           qType: "qa",
@@ -737,19 +1200,20 @@
           }
         });
         if (mySeq !== activeRunSeq) return;
+        isGenerating = false;
         scheduleRender(donePure.text || "（未返回内容）", true);
-        metaEl.textContent = "✅ 完成（纯本地对话） · 首字 " + donePure.ttft.toFixed(1) + "s · 总计 " + donePure.totalSec.toFixed(1) + "s";
+        metaEl.textContent = "完成（纯本地对话）· 首字 " + donePure.ttft.toFixed(1) + "s · 总计 " + donePure.totalSec.toFixed(1) + "s";
         historyTurns.push({ user: raw, assistant: donePure.text || "" });
         return;
       }
 
-      // 分支 B：已挂载卡带 — 判断是否走大题按小问拆路
+      // 分支 B：已挂载知识库 — 判断是否走大题按小问拆路
       var qType = solver.detectQuestionType(raw, modeSelect.value, currentProfile);
       var parsedEssay = (qType === "essay") ? solver.parseEssaySubQuestions(raw) : null;
 
       if (parsedEssay && parsedEssay.subQuestions && parsedEssay.subQuestions.length >= 2) {
         var subN = parsedEssay.subQuestions.length;
-        metaEl.textContent = "已识别 " + subN + " 个小问 · 正在按小问拆路检索...";
+        metaEl.textContent = "已识别 " + subN + " 个小问 · 检索原文中…";
         var subRag = await solver.collectSubQuestionRagEvidence(
           parsedEssay,
           lexicalEngine,
@@ -759,9 +1223,14 @@
         );
         if (mySeq !== activeRunSeq) return;
         negEl.hidden = !subRag.isNegated;
-        fillEvidenceBar(subRag.evidence);
-        renderEvidencePanel(subRag.evidence, "按小问拆路 RAG（" + subN + " 问 / " + subRag.evidence.length + " 条去重证据）");
 
+        // 检索完成立刻呈现原文，不等模型首字
+        var subMeta = "按小问拆路 · " + subN + " 问 / " + subRag.evidence.length + " 条原文";
+        renderInlineHits(hitsEl, subRag.evidence, terms, 5, subMeta, true);
+        renderEvidencePanel(subRag.evidence, subMeta, terms);
+        if (subRag.evidence.length) setDrawerOpen(true);
+
+        armSlowWatcher();
         var doneSub = await solver.solveEssayStepByStep({
           ragResult: subRag,
           profile: currentProfile,
@@ -769,7 +1238,7 @@
           isStale: function () { return mySeq !== activeRunSeq; },
           onSubStart: function (cur, total) {
             if (mySeq !== activeRunSeq) return;
-            metaEl.textContent = "按小问分步作答 · 第 " + cur + "/" + total + " 问...";
+            metaEl.textContent = "分步作答 · 第 " + cur + "/" + total + " 问…";
           },
           onDelta: function (txt, ttft, sec, cur, total) {
             if (mySeq !== activeRunSeq) return;
@@ -778,14 +1247,15 @@
           }
         });
         if (mySeq !== activeRunSeq) return;
+        isGenerating = false;
         scheduleRender(doneSub.text || "（未返回内容）", true);
-        metaEl.textContent = "✅ 完成（" + doneSub.subCount + " 小问分步） · 首字 " + doneSub.ttft.toFixed(1) + "s · 总计 " + doneSub.totalSec.toFixed(1) + "s";
+        metaEl.textContent = "完成（" + doneSub.subCount + " 小问分步）· 首字 " + doneSub.ttft.toFixed(1) + "s · 总计 " + doneSub.totalSec.toFixed(1) + "s";
         historyTurns.push({ user: raw, assistant: doneSub.text || "" });
         return;
       }
 
-      // 分支 C：常规单步 RAG（支持选择题多路、报错排查、通用问答与多轮追问）
-      metaEl.textContent = "正在检索知识卡带...";
+      // 分支 C：常规单步 RAG（先渲染命中原文，再流式输出模型回答）
+      metaEl.textContent = "正在检索知识库原文…";
       var ragRes = await solver.collectRagEvidence(
         raw,
         lexicalEngine,
@@ -795,9 +1265,14 @@
       );
       if (mySeq !== activeRunSeq) return;
       negEl.hidden = !ragRes.isNegated;
-      fillEvidenceBar(ragRes.evidence);
-      var pathDesc = ragRes.isOptionMultiPath ? ("选项多路[" + ragRes.queriesUsed.join("+") + "]") : "RRF 混合检索";
-      renderEvidencePanel(ragRes.evidence, pathDesc + " · 召回 " + ragRes.evidence.length + " 条证据");
+
+      var pathDesc = ragRes.isOptionMultiPath ? ("选项多路[" + ragRes.queriesUsed.join("+") + "]") : (neuralMode ? "混合语义检索" : "词法检索");
+      renderInlineHits(hitsEl, ragRes.evidence, terms, 5, pathDesc + " · 命中 " + ragRes.evidence.length + " 条", true);
+      renderEvidencePanel(ragRes.evidence, pathDesc + " · 命中 " + ragRes.evidence.length + " 条", terms);
+      if (ragRes.evidence.length) setDrawerOpen(true);
+
+      metaEl.textContent = pathDesc + " · 模型生成中…";
+      armSlowWatcher();
 
       var msgs = solver.buildMessages(raw, qType, ragRes, currentProfile, recentHist);
       var done = await solver.streamSolve({
@@ -810,25 +1285,32 @@
         }
       });
       if (mySeq !== activeRunSeq) return;
+      isGenerating = false;
       scheduleRender(done.text || "（未返回内容）", true);
-      metaEl.textContent = "✅ 完成 · " + pathDesc + " · 首字 " + done.ttft.toFixed(1) + "s · 总计 " + done.totalSec.toFixed(1) + "s";
+      metaEl.textContent = "完成 · " + pathDesc + " · 首字 " + done.ttft.toFixed(1) + "s · 总计 " + done.totalSec.toFixed(1) + "s";
       historyTurns.push({ user: raw, assistant: done.text || "" });
     } catch (err) {
       if (mySeq !== activeRunSeq) return;
+      isGenerating = false;
       if (err && err.name === "AbortError") {
-        metaEl.textContent = "⏹ 已停止生成";
+        metaEl.textContent = "已停止生成";
+        if (finalText) renderNow(finalText, false);
       } else {
-        metaEl.textContent = "⚠️ 推理请求异常";
+        metaEl.textContent = "模型请求异常";
         bodyEl.innerHTML = '<div class="error-tip">' + esc(err && err.message ? err.message : String(err)) + '</div>';
       }
     } finally {
+      if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; }
       if (mySeq === activeRunSeq) {
+        isGenerating = false;
+        slowTipEl.hidden = true;
         stopBtn.hidden = true;
         sendBtn.disabled = false;
       }
     }
   }
 
+  // 输入与发送事件
   sendBtn.addEventListener("click", function () { sendMessage(); });
   promptInput.addEventListener("input", function () {
     autoResize();
@@ -840,16 +1322,405 @@
       sendMessage();
     }
   });
+
+  // 全程键盘快捷键系统
+  function isTypingTarget(el) {
+    if (!el) return false;
+    var tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+  }
+
   document.addEventListener("keydown", function (e) {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    var key = e.key;
+    var low = key.toLowerCase();
+    var typing = isTypingTarget(document.activeElement);
+
+    // Esc：关闭展开的下拉菜单 -> 关闭快捷键浮层 -> 停止生成 -> 输入框失焦
+    if (key === "Escape") {
+      if (closeAllCustomSelects(true)) {
+        e.preventDefault();
+        return;
+      }
+      if (!shortcutModal.hidden) {
+        e.preventDefault();
+        toggleShortcutModal(false);
+        return;
+      }
+      if (isGenerating) {
+        e.preventDefault();
+        solver.abort();
+        return;
+      }
+      if (typing) {
+        document.activeElement.blur();
+      }
+      return;
+    }
+
+    // Ctrl+K / Cmd+K：聚焦输入框
+    if ((e.ctrlKey || e.metaKey) && low === "k") {
       e.preventDefault();
       promptInput.focus();
       promptInput.select();
+      return;
+    }
+
+    // Ctrl+B / Cmd+B：展开或收起右侧证据栏
+    if ((e.ctrlKey || e.metaKey) && low === "b") {
+      e.preventDefault();
+      setDrawerOpen(sideDrawer.classList.contains("collapsed"));
+      return;
+    }
+
+    // Alt 组合键（任何焦点下均可用）
+    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (low === "s") {
+        e.preventDefault();
+        if (llmOnline) {
+          manualSearchOnly = !manualSearchOnly;
+          syncWorkModeUi();
+        }
+        promptInput.focus();
+        return;
+      }
+      if (low === "n") {
+        e.preventDefault();
+        clearConversation();
+        return;
+      }
+      if (low === "t") {
+        e.preventDefault();
+        toggleTheme();
+        return;
+      }
+      if (key >= "1" && key <= "9") {
+        e.preventDefault();
+        locateEvidenceCard(parseInt(key, 10));
+        return;
+      }
+    }
+
+    // 以下为非输入态单键快捷操作
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+
+    if (key === "/") {
+      e.preventDefault();
+      promptInput.focus();
+      return;
+    }
+
+    if (key === "?") {
+      e.preventDefault();
+      toggleShortcutModal();
+      return;
+    }
+
+    if (low === "j" && latestEvidence.length) {
+      e.preventDefault();
+      setDrawerOpen(true);
+      selectEvidenceByIndex(selectedEvidenceIdx + 1, false);
+      return;
+    }
+
+    if (low === "k" && latestEvidence.length) {
+      e.preventDefault();
+      setDrawerOpen(true);
+      selectEvidenceByIndex(selectedEvidenceIdx - 1, false);
+      return;
+    }
+
+    if (low === "c" && latestEvidence.length && selectedEvidenceIdx >= 0) {
+      var ev = latestEvidence[selectedEvidenceIdx];
+      var it = ev && (ev.item || ev);
+      if (it) {
+        e.preventDefault();
+        var activeCard = evList.querySelector('.ev-card[data-ev-idx="' + selectedEvidenceIdx + '"]');
+        var cpBtn = activeCard && activeCard.querySelector('[data-copy-id]');
+        doCopy(it.text || it.title || "", cpBtn);
+      }
     }
   });
 
-  // 启动引导：先初始化 Worker 与健康检查，再挂载默认卡带
+  // =========================================================================
+  // 自定义下拉选择框增强器（保留原生 <select> 作为状态源，彻底替代生硬系统菜单）
+  // =========================================================================
+  var customSelectRegistry = [];
+
+  function closeAllCustomSelects(returnFocus) {
+    var closedAny = false;
+    for (var i = 0; i < customSelectRegistry.length; i++) {
+      if (customSelectRegistry[i].isOpen()) {
+        customSelectRegistry[i].close(!!returnFocus);
+        closedAny = true;
+      }
+    }
+    return closedAny;
+  }
+
+  function enhanceSelect(selectEl, opts) {
+    if (!selectEl || selectEl._cselectApi) return null;
+    opts = opts || {};
+    var variant = opts.variant || "mini";
+    var preferredPlacement = opts.placement || "auto";
+
+    selectEl.classList.add("cselect-native");
+    selectEl.tabIndex = -1;
+    selectEl.setAttribute("aria-hidden", "true");
+
+    var wrap = document.createElement("div");
+    wrap.className = "cselect cselect--" + variant;
+    selectEl.parentNode.insertBefore(wrap, selectEl.nextSibling);
+
+    var trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.className = "cselect-trigger";
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    if (selectEl.getAttribute("aria-label")) {
+      trigger.setAttribute("aria-label", selectEl.getAttribute("aria-label"));
+    }
+    if (selectEl.title) trigger.title = selectEl.title;
+    trigger.innerHTML =
+      '<span class="cselect-label"></span>' +
+      '<svg class="cselect-arrow" aria-hidden="true"><use href="#ico-chevron"></use></svg>';
+    wrap.appendChild(trigger);
+
+    var labelEl = trigger.querySelector(".cselect-label");
+
+    var menu = document.createElement("div");
+    menu.className = "cselect-menu";
+    menu.setAttribute("role", "listbox");
+    menu.setAttribute("data-variant", variant);
+    menu.hidden = true;
+    document.body.appendChild(menu);
+
+    var openState = false;
+    var focusedIdx = -1;
+
+    function syncLabelAndDisabled() {
+      var selOpt = selectEl.options[selectEl.selectedIndex];
+      labelEl.textContent = selOpt ? selOpt.textContent : "";
+      trigger.disabled = !!selectEl.disabled;
+      if (trigger.disabled && openState) close(false);
+    }
+
+    function buildOptions() {
+      var optsList = selectEl.options;
+      var curVal = selectEl.value;
+      var html = [];
+      for (var i = 0; i < optsList.length; i++) {
+        var o = optsList[i];
+        var isSel = o.value === curVal;
+        html.push(
+          '<button type="button" class="cselect-opt' + (isSel ? " selected" : "") + '" role="option" aria-selected="' + (isSel ? "true" : "false") + '" data-idx="' + i + '" data-val="' + esc(o.value) + '">' +
+            '<span class="cselect-opt-text">' + esc(o.textContent) + '</span>' +
+            '<svg class="cselect-check" aria-hidden="true"><use href="#ico-check"></use></svg>' +
+          '</button>'
+        );
+      }
+      menu.innerHTML = html.join("");
+    }
+
+    function setFocused(idx) {
+      var items = menu.querySelectorAll(".cselect-opt");
+      if (!items.length) { focusedIdx = -1; return; }
+      focusedIdx = ((idx % items.length) + items.length) % items.length;
+      for (var i = 0; i < items.length; i++) {
+        items[i].classList.toggle("focused", i === focusedIdx);
+      }
+      items[focusedIdx].scrollIntoView({ block: "nearest" });
+    }
+
+    function positionMenu() {
+      var rect = trigger.getBoundingClientRect();
+      var vw = window.innerWidth;
+      var vh = window.innerHeight;
+      var gap = 6;
+      var minW = variant === "browse" ? rect.width : Math.max(rect.width, 160);
+      var maxW = Math.min(variant === "browse" ? rect.width : 320, vw - 16);
+
+      menu.style.minWidth = Math.round(minW) + "px";
+      menu.style.maxWidth = Math.round(maxW) + "px";
+
+      var spaceBelow = vh - rect.bottom - gap - 8;
+      var spaceAbove = rect.top - gap - 8;
+      var menuH = Math.min(menu.scrollHeight || 220, 280);
+
+      var dir = "down";
+      if (preferredPlacement === "up") {
+        dir = spaceAbove >= Math.min(menuH, 120) || spaceAbove >= spaceBelow ? "up" : "down";
+      } else if (preferredPlacement === "down") {
+        dir = spaceBelow >= Math.min(menuH, 120) || spaceBelow >= spaceAbove ? "down" : "up";
+      } else {
+        dir = (spaceBelow < menuH && spaceAbove > spaceBelow) ? "up" : "down";
+      }
+
+      menu.setAttribute("data-dir", dir);
+      if (dir === "up") {
+        menu.style.top = "auto";
+        menu.style.bottom = Math.round(vh - rect.top + gap) + "px";
+        menu.style.maxHeight = Math.max(120, Math.min(280, Math.floor(spaceAbove))) + "px";
+      } else {
+        menu.style.bottom = "auto";
+        menu.style.top = Math.round(rect.bottom + gap) + "px";
+        menu.style.maxHeight = Math.max(120, Math.min(280, Math.floor(spaceBelow))) + "px";
+      }
+
+      var actualW = menu.offsetWidth || minW;
+      var left = rect.left;
+      if (left + actualW > vw - 8) left = Math.max(8, rect.right - actualW);
+      menu.style.left = Math.round(left) + "px";
+    }
+
+    function open() {
+      if (openState || selectEl.disabled || !selectEl.options.length) return;
+      closeAllCustomSelects(false);
+      buildOptions();
+      menu.hidden = false;
+      positionMenu();
+      requestAnimationFrame(function () {
+        if (!openState) return;
+        menu.classList.add("open");
+      });
+      openState = true;
+      wrap.classList.add("open");
+      trigger.setAttribute("aria-expanded", "true");
+      setFocused(selectEl.selectedIndex >= 0 ? selectEl.selectedIndex : 0);
+    }
+
+    function close(returnFocus) {
+      if (!openState) return;
+      openState = false;
+      wrap.classList.remove("open");
+      trigger.setAttribute("aria-expanded", "false");
+      menu.classList.remove("open");
+      setTimeout(function () {
+        if (!openState) menu.hidden = true;
+      }, 160);
+      if (returnFocus) trigger.focus();
+    }
+
+    function commitIndex(idx) {
+      if (idx < 0 || idx >= selectEl.options.length) return;
+      var nextVal = selectEl.options[idx].value;
+      var changed = selectEl.value !== nextVal;
+      selectEl.selectedIndex = idx;
+      syncLabelAndDisabled();
+      close(true);
+      if (changed) {
+        selectEl.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+
+    trigger.addEventListener("click", function (e) {
+      e.stopPropagation();
+      if (openState) close(false);
+      else open();
+    });
+
+    trigger.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (!openState) {
+          open();
+        } else {
+          setFocused(focusedIdx + (e.key === "ArrowDown" ? 1 : -1));
+        }
+      } else if (e.key === "Home" && openState) {
+        e.preventDefault();
+        setFocused(0);
+      } else if (e.key === "End" && openState) {
+        e.preventDefault();
+        setFocused(selectEl.options.length - 1);
+      } else if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        if (!openState) open();
+        else commitIndex(focusedIdx);
+      } else if (e.key === "Tab" && openState) {
+        close(false);
+      }
+    });
+
+    menu.addEventListener("click", function (e) {
+      var optBtn = e.target.closest(".cselect-opt");
+      if (!optBtn) return;
+      e.stopPropagation();
+      var idx = parseInt(optBtn.getAttribute("data-idx"), 10);
+      if (!isNaN(idx)) commitIndex(idx);
+    });
+
+    menu.addEventListener("mousemove", function (e) {
+      var optBtn = e.target.closest(".cselect-opt");
+      if (!optBtn) return;
+      var idx = parseInt(optBtn.getAttribute("data-idx"), 10);
+      if (!isNaN(idx) && idx !== focusedIdx) {
+        focusedIdx = idx;
+        var items = menu.querySelectorAll(".cselect-opt");
+        for (var i = 0; i < items.length; i++) items[i].classList.toggle("focused", i === idx);
+      }
+    });
+
+    // 监听原生 <select> 的选项增删、禁用状态及外部直接赋值 .value
+    var mo = new MutationObserver(function () {
+      syncLabelAndDisabled();
+      if (openState) {
+        buildOptions();
+        positionMenu();
+      }
+    });
+    mo.observe(selectEl, { childList: true, attributes: true, attributeFilter: ["disabled"] });
+
+    var valDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+    if (valDesc && valDesc.set && valDesc.get) {
+      Object.defineProperty(selectEl, "value", {
+        configurable: true,
+        get: function () { return valDesc.get.call(this); },
+        set: function (v) {
+          valDesc.set.call(this, v);
+          syncLabelAndDisabled();
+        }
+      });
+    }
+    var disDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "disabled");
+    if (disDesc && disDesc.set && disDesc.get) {
+      Object.defineProperty(selectEl, "disabled", {
+        configurable: true,
+        get: function () { return disDesc.get.call(this); },
+        set: function (v) {
+          disDesc.set.call(this, v);
+          syncLabelAndDisabled();
+        }
+      });
+    }
+
+    selectEl.addEventListener("change", syncLabelAndDisabled);
+    syncLabelAndDisabled();
+
+    var api = {
+      isOpen: function () { return openState; },
+      close: close,
+      sync: syncLabelAndDisabled
+    };
+    selectEl._cselectApi = api;
+    customSelectRegistry.push(api);
+    return api;
+  }
+
+  document.addEventListener("click", function (e) {
+    if (!e.target.closest(".cselect") && !e.target.closest(".cselect-menu")) {
+      closeAllCustomSelects(false);
+    }
+  });
+  window.addEventListener("resize", function () { closeAllCustomSelects(false); });
+
+  enhanceSelect(packSelect, { variant: "pack", placement: "down" });
+  enhanceSelect(modeSelect, { variant: "mini", placement: "up" });
+  enhanceSelect(moduleSelect, { variant: "browse", placement: "down" });
+
+  // 启动引导
   (async function boot() {
+    setDrawerOpen(window.innerWidth > 960);
+    syncWorkModeUi();
     refreshLlmHealth();
     setInterval(refreshLlmHealth, 15000);
     await neural.init();
