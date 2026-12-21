@@ -30,7 +30,7 @@
 
 ### 1. 准备运行组件（不入库）
 
-为保持仓库精简，以下大体积运行组件未提交到 Git。请从本仓库 **GitHub Releases（`v0.3.1`）** 下载运行组件压缩包 **`LoreBox-RAG-v0.3.1-runtime-win-x64.zip`**，将其解压到**仓库根目录**（合并覆盖 `bin/` 与 `web/assets/`，即可落到对应位置；压缩包内不含 `.gguf` 模型与完整知识库）：
+为保持仓库精简，以下大体积运行组件未提交到 Git。请从本仓库 **[GitHub Releases（`v0.3.1`）](https://github.com/TWFU-wcy/LoreBox-RAG/releases/tag/v0.3.1)** 直接下载运行组件压缩包 **[`LoreBox-RAG-v0.3.1-runtime-win-x64.zip`](https://github.com/TWFU-wcy/LoreBox-RAG/releases/download/v0.3.1/LoreBox-RAG-v0.3.1-runtime-win-x64.zip)**，将其解压到**仓库根目录**（合并覆盖 `bin/` 与 `web/assets/`，即可落到对应位置；压缩包内不含 `.gguf` 模型与完整知识库）：
 
 | 解压后本地路径 | 内容 | 官方来源 |
 | :--- | :--- | :--- |
@@ -44,7 +44,7 @@
 - **Qwen2.5-7B-Instruct (GGUF Q4_K_M)**：合计约 4.4 GiB（约 4.7 GB），采用 **Apache 2.0** 协议，中文理解与指令遵循均衡，适合 8 GB 显存 / 16 GB 内存设备。
   - 魔搭官方 GGUF 仓库（国内直连）：[Qwen/Qwen2.5-7B-Instruct-GGUF](https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF)
   - 备用下载（Hugging Face，需海外网络）：[Qwen/Qwen2.5-7B-Instruct-GGUF](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-GGUF)
-  - **注意**：官方仓库的 `Q4_K_M` 为**两个分卷文件**，**两个都要下载**并一起放入 `models/` 目录：
+  - **注意**：官方仓库的 `Q4_K_M` 为**两个分卷文件**，**两个都要下载**并一起放入仓库根目录的 `models/` 目录（若目录不存在请自行新建）：
     - `qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf`
     - `qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf`
   - 若使用单文件 `.gguf`，同样直接放入 `models/`；启动时会自动发现（遇到分卷自动只选 `00001` 启动）。

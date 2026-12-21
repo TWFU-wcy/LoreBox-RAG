@@ -257,6 +257,10 @@ kbd {
   cursor: not-allowed;
 }
 
+.ghost-icon-btn[hidden] {
+  display: none;
+}
+
 .topbar-btn {
   height: 30px;
   padding: 0 10px;

@@ -9,6 +9,6 @@
   "enableStudyPipeline": false,
   "suggestedPrompts": [
     "区块链有哪些核心特性？",
-    "Ubuntu 下如何查看端口占用与进程？"
+    "Ubuntu 22.04 如何用 Netplan 配置静态 IP？"
   ]
 }

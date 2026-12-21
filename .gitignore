@@ -1,5 +1,6 @@
 # Large LLM models & inference binaries
-models/
+models/*
+!models/.gitkeep
 bin/
 *.gguf
 *.exe

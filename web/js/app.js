@@ -251,8 +251,8 @@
   }
 
   (function initTheme() {
-    var saved = "dark";
-    try { saved = localStorage.getItem("lorebox_theme") || "dark"; } catch (e) {}
+    var saved = "light";
+    try { saved = localStorage.getItem("lorebox_theme") || "light"; } catch (e) {}
     applyTheme(saved);
   })();
 

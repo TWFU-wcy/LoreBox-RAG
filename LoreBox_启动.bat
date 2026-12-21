@@ -101,11 +101,17 @@ if exist "%TEMP%\lorebox_devs.txt" del "%TEMP%\lorebox_devs.txt" >nul 2>nul
 set "NVSMI="
 where nvidia-smi >nul 2>nul && set "NVSMI=nvidia-smi"
 if not defined NVSMI if exist "%ProgramFiles%\NVIDIA Corporation\NVSMI\nvidia-smi.exe" set "NVSMI=%ProgramFiles%\NVIDIA Corporation\NVSMI\nvidia-smi.exe"
+set "VRAM_FREE="
 if defined NVSMI (
     "%NVSMI%" --query-gpu=memory.total --format=csv,noheader,nounits > "%TEMP%\lorebox_vram.txt" 2>nul
     if exist "%TEMP%\lorebox_vram.txt" (
         set /p VRAM=<"%TEMP%\lorebox_vram.txt"
         del "%TEMP%\lorebox_vram.txt" >nul 2>nul
+    )
+    "%NVSMI%" --query-gpu=memory.free --format=csv,noheader,nounits > "%TEMP%\lorebox_vram_free.txt" 2>nul
+    if exist "%TEMP%\lorebox_vram_free.txt" (
+        set /p VRAM_FREE=<"%TEMP%\lorebox_vram_free.txt"
+        del "%TEMP%\lorebox_vram_free.txt" >nul 2>nul
     )
 )
 if not defined VRAM if defined VK_VRAM set "VRAM=!VK_VRAM!"
@@ -119,6 +125,16 @@ if defined VRAM (
     ) else if !VRAM_NUM! GEQ 3500 (
         set "NGL=18"
         set "GPU_DESC=GPU+CPU 混合加速 - 显存 !VRAM_NUM! MB"
+    )
+)
+if defined VRAM_FREE (
+    set "VRAM_FREE=!VRAM_FREE: =!"
+    set /a VRAM_FREE_NUM=!VRAM_FREE! 2>nul
+    if !NGL!==99 if !VRAM_FREE_NUM! LSS 6500 (
+        set "CTX=4096"
+        set "GPU_DESC=GPU 全层加速 - 显存 !VRAM_NUM! MB / 空闲 !VRAM_FREE_NUM! MB"
+    ) else if !NGL!==99 (
+        set "GPU_DESC=GPU 全层加速 - 显存 !VRAM_NUM! MB / 空闲 !VRAM_FREE_NUM! MB"
     )
 )
 
