@@ -1,4 +1,4 @@
-// LoreBox RAG v0.3 全面单元测试与卡带完整性校验套件
+// LoreBox RAG v0.3 全面单元测试与知识库完整性校验套件
 const fs = require("fs");
 const path = require("path");
 const { createLexicalEngine } = require("../web/js/lexical_engine.js");
@@ -13,7 +13,7 @@ function assert(cond, msg) {
   }
 }
 
-// 1. 校验卡带注册表与 blockchain-ops 卡带完整性
+// 1. 校验知识库注册表与 blockchain-ops 知识库完整性
 const indexJson = JSON.parse(fs.readFileSync(path.join(BASE, "web", "knowledges_index.json"), "utf8"));
 assert(indexJson.defaultPack === "blockchain-ops", "defaultPack should be blockchain-ops");
 assert(Array.isArray(indexJson.packs) && indexJson.packs.length >= 1, "at least 1 pack registered");
@@ -68,7 +68,7 @@ const qChoice = "以下关于 etcdraft 共识说法错误的是？\nA. 属于 CF
 assert(solver.parseEssaySubQuestions(qChoice) === null, "choice must not split as essay");
 assert(solver.detectQuestionType(qChoice, "auto", profile) === "choice", "choice detected");
 
-// 6. 校验无卡带纯本地模型对话 Prompt（单轮）与 RAG 单轮 Prompt
+// 6. 校验无知识库纯本地模型对话 Prompt（单轮）与 RAG 单轮 Prompt
 const pureMsgs = solver.buildMessages("帮我写个 bash 脚本", "qa", null, null);
 assert(pureMsgs.length === 2 && pureMsgs[0].content.includes("纯本地模型对话模式") && pureMsgs[1].role === "user", "pure chat single-turn mode works");
 const ragMsgs = solver.buildMessages("etcdraft 容错公式", "qa", { evidence: [{ evidenceId: 1, from: "测试", snippet: "f=(N-1)/2" }], isNegated: false }, profile);

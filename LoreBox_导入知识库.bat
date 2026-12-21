@@ -4,7 +4,7 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 echo ========================================================
-echo   知匣 LoreBox v0.3 -- 知识库卡带一键导入工具
+echo   知匣 LoreBox v0.3 -- 知识库一键导入工具
 echo ========================================================
 echo.
 
@@ -12,7 +12,7 @@ set "TARGET=%~1"
 if defined TARGET goto :check_target
 
 echo 正在打开文件夹选择窗口 [也可直接把文件或文件夹拖到本脚本图标上]...
-for /f "usebackq delims=" %%I in (`powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.TopMost = $true; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择要导入为知匣知识卡带的文档文件夹 (.md/.txt/.docx/.pdf/.html)'; if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath }"`) do set "TARGET=%%I"
+for /f "usebackq delims=" %%I in (`powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.TopMost = $true; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择要导入为知匣知识库的文档文件夹 (.md/.txt/.docx/.pdf/.html)'; if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath }"`) do set "TARGET=%%I"
 
 if not defined TARGET (
     echo [已取消] 未选择任何文件或文件夹。
@@ -46,7 +46,7 @@ if errorlevel 1 (
 
 echo.
 robocopy "knowledges" "web\knowledges" /MIR /NFL /NDL /NJH /NJS /NP >nul 2>nul
-echo [完成] 知识卡带「%PACK_NAME%」已就绪！
-echo        回到浏览器点击顶部知识卡带旁的刷新按钮即可立即切换使用。
+echo [完成] 知识库「%PACK_NAME%」已就绪！
+echo        回到浏览器点击顶部知识库旁的刷新按钮即可立即切换使用。
 echo.
 pause

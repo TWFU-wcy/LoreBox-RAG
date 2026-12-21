@@ -1,5 +1,5 @@
 // LoreBox RAG v0.3 — 主线程 Neural Worker 客户端 + 查询级 LRU 缓存
-// 彻底消除列表检索与 AI RAG 之间的重复 BGE 编码，支持卡带向量秒级热切换
+// 彻底消除列表检索与 AI RAG 之间的重复 BGE 编码，支持知识库向量秒级热切换
 (function (root) {
   "use strict";
 
@@ -15,7 +15,7 @@
     var msgSeq = 0;
     var pending = Object.create(null);
 
-    // LRU 缓存：同一卡带下的重复查询（如列表重排 + AI 求解）直接命中 0ms 返回
+    // LRU 缓存：同一知识库下的重复查询（如列表重排 + AI 求解）直接命中 0ms 返回
     var scoreCache = new Map();
     var MAX_CACHE = 64;
 

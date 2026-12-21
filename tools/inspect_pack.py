@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
-LoreBox RAG v0.3 — 卡带健康检查与向量一致性校验脚本
-校验 knowledge/index.json 中注册的所有卡带：
+LoreBox RAG v0.3 — 知识库健康检查与向量一致性校验脚本
+校验 knowledge/index.json 中注册的所有知识库：
   1. manifest.json / kb.json / embeddings.int8.bin 完整性
   2. 条目数与 int8 向量行数 100% 严格对齐
   3. 使用本地 BGE ONNX 模型抽检第 0 条文本的编码余弦一致性 (>= 0.90)
@@ -19,14 +19,14 @@ from lorebox_pack import ASSETS_DIR, PACKS_DIR, INDEX_PATH, VOCAB_PATH, ONNX_PAT
 def main():
     idx_path = INDEX_PATH
     if not os.path.exists(idx_path):
-        print(f"[FAIL] 未找到卡带注册表: {idx_path}")
+        print(f"[FAIL] 未找到知识库注册表: {idx_path}")
         sys.exit(1)
 
     with open(idx_path, "r", encoding="utf-8") as f:
         reg = json.load(f)
 
     packs = reg.get("packs", [])
-    print(f"[INFO] 已注册卡带数: {len(packs)} (默认: {reg.get('defaultPack')})")
+    print(f"[INFO] 已注册知识库数: {len(packs)} (默认: {reg.get('defaultPack')})")
 
     vocab = load_vocab(VOCAB_PATH)
     session = ort.InferenceSession(ONNX_PATH, providers=["CPUExecutionProvider"])
@@ -40,7 +40,7 @@ def main():
         vec_path = os.path.join(pdir, "embeddings.int8.bin")
 
         if not (os.path.exists(m_path) and os.path.exists(kb_path) and os.path.exists(vec_path)):
-            print(f"[FAIL] 卡带 {pid} 缺少核心文件")
+            print(f"[FAIL] 知识库 {pid} 缺少核心文件")
             ok_all = False
             continue
 
@@ -53,12 +53,12 @@ def main():
         items = kb.get("items", [])
         raw_vecs = np.fromfile(vec_path, dtype=np.int8)
         if len(raw_vecs) % dim != 0:
-            print(f"[FAIL] 卡带 {pid} 向量字节数非 {dim} 整数倍")
+            print(f"[FAIL] 知识库 {pid} 向量字节数非 {dim} 整数倍")
             ok_all = False
             continue
         vecs = raw_vecs.reshape(-1, dim)
         if vecs.shape[0] != len(items):
-            print(f"[FAIL] 卡带 {pid} 条目数 ({len(items)}) != 向量行数 ({vecs.shape[0]})")
+            print(f"[FAIL] 知识库 {pid} 条目数 ({len(items)}) != 向量行数 ({vecs.shape[0]})")
             ok_all = False
             continue
 
@@ -71,7 +71,7 @@ def main():
         status = "OK" if sim0 >= 0.90 else "FAIL"
         if sim0 < 0.90:
             ok_all = False
-        print(f"[{status}] 卡带 '{pid}' ({manifest.get('name')}): {len(kb.get('modules', []))} 模块 / {len(items)} 条 / 向量 {vecs.shape} / #0 一致性={sim0:.4f}")
+        print(f"[{status}] 知识库 '{pid}' ({manifest.get('name')}): {len(kb.get('modules', []))} 模块 / {len(items)} 条 / 向量 {vecs.shape} / #0 一致性={sim0:.4f}")
 
     if not ok_all:
         sys.exit(1)

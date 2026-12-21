@@ -1,6 +1,6 @@
 # LoreBox RAG（知匣）v0.3 系统架构与模块详解
 
-本文档对应 `D:\Project\知匣LoreBox RAG` 的 **v0.3 通用本地底座 + 可插拔知识卡带**架构。
+本文档对应 `D:\Project\知匣LoreBox RAG` 的 **v0.3 通用本地底座 + 可插拔知识库**架构。
 
 ## 1. 纯离线单机双层架构
 
@@ -10,7 +10,7 @@ LoreBox RAG 采用**单二进制本地模型服务 + 浏览器端 Web Worker 向
 +------------------------------------------------------------------------+
 |  Browser (http://127.0.0.1:8787~8795)                                  |
 |  +-- web/index.html (~6 KB) + web/css/app.css (模块化双栏工作台)       |
-|  +-- web/js/app.js          (卡带热切换、rAF 流式对话、证据/知识浏览)  |
+|  +-- web/js/app.js          (知识库热切换、rAF 流式对话、证据/知识浏览)  |
 |  +-- web/js/rag_solver.js   (Profile 驱动 RAG、单轮问答、安全 Markdown)|
 |  +-- web/js/lexical_engine.js (通用词法检索、零词典退化、RRF 混合融合) |
 |  +-- web/js/neural_client.js  (Worker 客户端 + 64 条查询级 LRU 缓存)   |
@@ -33,7 +33,7 @@ LoreBox RAG 采用**单二进制本地模型服务 + 浏览器端 Web Worker 向
 
 | 文件 | 作用 |
 | :--- | :--- |
-| `manifest.json` | 卡带元数据（`id`、`name`、`version`、`itemCount`、`embeddingDim`、`embeddingModel`） |
+| `manifest.json` | 知识库元数据（`id`、`name`、`version`、`itemCount`、`embeddingDim`、`embeddingModel`） |
 | `profile.json` | 领域策略配置（系统提示词、检索权重、RRF 参数、是否启用选择题/大题多路拆问、示例提问） |
 | `anchors.json` | 领域术语词典、强锚点与中英别名（可为空，引擎自动退化为通用分词） |
 | `kb.json` | 结构化知识模块与切片文本（支持正文与独立代码块） |
@@ -46,7 +46,7 @@ LoreBox RAG 采用**单二进制本地模型服务 + 浏览器端 Web Worker 向
    - 结合 BM25/IDF 打分、强锚点门控与正反极性守卫（防止“不包含/错误/不属于”类反向题误匹配）。
 2. **语义召回（`neural_worker.js` + `neural_client.js`）**：
    - 在独立 Web Worker 中加载 `web/assets/bge_model_quantized.onnx`、`vocab.txt` 与 `ort-wasm-simd.wasm`，避免阻塞 UI 主线程。
-   - 切换卡带时仅向 Worker 发送新卡带的 `embeddings.int8.bin`，`ArrayBuffer` 以 Transferable 零拷贝传递；内置 64 条查询级 LRU 缓存避免重复推理。
+   - 切换知识库时仅向 Worker 发送新知识库的 `embeddings.int8.bin`，`ArrayBuffer` 以 Transferable 零拷贝传递；内置 64 条查询级 LRU 缓存避免重复推理。
 3. **RRF 融合与证据注入（`rag_solver.js`）**：
    - 使用 Reciprocal Rank Fusion（倒数排名融合）合并词法排名与向量排名，跨学科无需反复微调权重。
    - 结合 `-c 8192` 上下文预算动态裁剪历史对话（默认保留最近 2 轮）与证据片段，并在正文中生成可点击的 `[证据k]` 溯源标签。
@@ -56,4 +56,4 @@ LoreBox RAG 采用**单二进制本地模型服务 + 浏览器端 Web Worker 向
 - **`LoreBox_启动.bat`**：自动扫描 `models\*.gguf`（多模型时提供编号选择）；通过 `llama-server.exe --list-devices` 探测 NVIDIA / AMD / Radeon / Intel Vulkan 显卡显存并分级卸载（`>= 6500 MB` 用 `-ngl 99`，`3500~6499 MB` 用 `-ngl 18`，否则纯 CPU `-ngl 0`）；自动探测 `8787~8795` 空闲端口并将进程 PID 写入 `%TEMP%\lorebox_server.pid`。
 - **`LoreBox_停止.bat`**：优先按 `%TEMP%\lorebox_server.pid` 精准关闭当前实例，避免误杀其他进程。
 - **`LoreBox_导入知识库.bat` + `tools/lorebox_pack.py`**：支持鼠标拖放文件/文件夹或双击弹窗选目录，自动解析 `.md` / `.txt` / `.html` / `.docx` / `.pdf`，按文本哈希增量计算 BGE `int8` 向量、自动抽取高频术语并生成到 `knowledges/<知识库名称>/`。
-- **`tools/inspect_pack.py` & `tests/test_lorebox_v2.js`**：分别负责校验所有已安装卡带的向量维度/一致性，以及词法检索、RRF、Markdown 渲染与前端结构回归测试。
+- **`tools/inspect_pack.py` & `tests/test_lorebox_v2.js`**：分别负责校验所有已安装知识库的向量维度/一致性，以及词法检索、RRF、Markdown 渲染与前端结构回归测试。

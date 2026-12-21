@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 r"""
-LoreBox RAG v0.3 — 通用一键造卡带工具链 (lorebox-pack)
+LoreBox RAG v0.3 — 通用一键生成知识库工具链 (lorebox-pack)
 将任意本地目录或文档（.md / .txt / .html / .docx / .pdf）转换为标准知识库文件夹：
   knowledges/<知识库名称>/
     ├── manifest.json
@@ -372,13 +372,13 @@ def sync_knowledge_index():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="LoreBox RAG v0.3 通用知识卡带一键打包工具")
+    parser = argparse.ArgumentParser(description="LoreBox RAG v0.3 通用知识库一键打包工具")
     parser.add_argument("source", nargs="?", default="", help="源文档文件或文件夹路径（位置参数，可替代 --input）")
     parser.add_argument("--input", "-i", default="", help="源文档文件或文件夹路径")
-    parser.add_argument("--id", default="", help="卡带英文 ID（可省略，默认按名称自动生成）")
-    parser.add_argument("--name", "-n", default="", help="卡带中文显示名称（可省略，默认取文件/文件夹名）")
-    parser.add_argument("--subtitle", default="", help="卡带副标题说明")
-    parser.add_argument("--icon", default="📚", help="卡带图标 Emoji")
+    parser.add_argument("--id", default="", help="知识库英文 ID（可省略，默认按名称自动生成）")
+    parser.add_argument("--name", "-n", default="", help="知识库中文显示名称（可省略，默认取文件/文件夹名）")
+    parser.add_argument("--subtitle", default="", help="知识库副标题说明")
+    parser.add_argument("--icon", default="📚", help="知识库图标 Emoji")
     parser.add_argument("--mode", default="qa", choices=["qa", "study"], help="默认工作模式: qa 或 study")
     parser.add_argument("--chunk-size", type=int, default=480, help="单条切片最大字符数（默认 480）")
     parser.add_argument("--sync-only", action="store_true", help="仅扫描 knowledges/ 目录并刷新 web/knowledges_index.json")

@@ -533,7 +533,7 @@
     syncWorkModeUi();
   }
 
-  // 加载知识卡带注册表（去除 emoji 与重复数量文案）
+  // 加载知识库注册表（去除 emoji 与重复数量文案）
   async function loadPackRegistry() {
     try {
       var resp = await fetch("./knowledges_index.json", { cache: "no-store" });
@@ -567,7 +567,7 @@
     await mountPack(initialId);
   }
 
-  // 热切换知识卡带
+  // 热切换知识库
   async function mountPack(packId) {
     solver.abort();
     activeRunSeq++;
