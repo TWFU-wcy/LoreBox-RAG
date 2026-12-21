@@ -1,5 +1,5 @@
 // LoreBox RAG v0.3 — 通用 RAG 编排器 & 本地小模型流式客户端
-// 支持：profile.json 驱动 Prompt、无卡带纯对话、多轮追问、动态上下文预算、选择题多路、大题拆问、完整安全 Markdown 渲染
+// 支持：profile.json 驱动 Prompt、无卡带纯对话、动态上下文预算、选择题多路、大题拆问、完整安全 Markdown 渲染
 (function (root) {
   "use strict";
 
@@ -509,18 +509,13 @@
       };
     }
 
-    function buildMessages(rawQuestion, qType, ragResult, profile, historyTurns) {
-      // 无知识库纯对话模式
+    function buildMessages(rawQuestion, qType, ragResult, profile) {
+      // 无知识库纯对话模式（单轮）
       if (!ragResult) {
-        var msgsPure = [{ role: "system", content: "你是 LoreBox（知匣）离线本地 AI 助手。当前未挂载知识卡带，处于纯本地模型对话模式。请清晰、准确、简洁地用中文回答问题。" }];
-        if (Array.isArray(historyTurns)) {
-          for (var h0 = 0; h0 < historyTurns.length; h0++) {
-            msgsPure.push({ role: "user", content: historyTurns[h0].user });
-            msgsPure.push({ role: "assistant", content: historyTurns[h0].assistant.slice(0, 700) });
-          }
-        }
-        msgsPure.push({ role: "user", content: rawQuestion.trim() });
-        return msgsPure;
+        return [
+          { role: "system", content: "你是 LoreBox（知匣）离线本地 AI 助手。当前未挂载知识卡带，处于纯本地模型对话模式。请清晰、准确、简洁地用中文回答问题。" },
+          { role: "user", content: rawQuestion.trim() }
+        ];
       }
 
       var prof = mergeProfile(profile);
@@ -552,15 +547,10 @@
       var negHint = ragResult.isNegated ? "\n【注意】本题含否定/反向问法，请务必核对并选出「错误/不正确/禁止」项！" : "";
       var userPrompt = "【参考证据】\n" + evText + "\n\n【当前问题】\n" + rawQuestion.trim() + negHint;
 
-      var msgs = [{ role: "system", content: sysLines.join("\n") }];
-      if (Array.isArray(historyTurns) && historyTurns.length) {
-        for (var h = 0; h < historyTurns.length; h++) {
-          msgs.push({ role: "user", content: historyTurns[h].user.slice(0, 400) });
-          msgs.push({ role: "assistant", content: historyTurns[h].assistant.slice(0, 500) });
-        }
-      }
-      msgs.push({ role: "user", content: userPrompt });
-      return msgs;
+      return [
+        { role: "system", content: sysLines.join("\n") },
+        { role: "user", content: userPrompt }
+      ];
     }
 
     function buildSubQuestionMessages(background, subQ, subEvidence, subIndex, totalSubs, profile) {

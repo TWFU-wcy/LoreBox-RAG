@@ -68,11 +68,11 @@ const qChoice = "以下关于 etcdraft 共识说法错误的是？\nA. 属于 CF
 assert(solver.parseEssaySubQuestions(qChoice) === null, "choice must not split as essay");
 assert(solver.detectQuestionType(qChoice, "auto", profile) === "choice", "choice detected");
 
-// 6. 校验无卡带纯本地模型对话 Prompt + 多轮记忆
-const pureMsgs = solver.buildMessages("帮我写个 bash 脚本", "qa", null, null, [
-  { user: "你好", assistant: "你好，有什么可以帮你？" }
-]);
-assert(pureMsgs.length === 4 && pureMsgs[0].content.includes("纯本地模型对话模式"), "pure chat mode + history works");
+// 6. 校验无卡带纯本地模型对话 Prompt（单轮）与 RAG 单轮 Prompt
+const pureMsgs = solver.buildMessages("帮我写个 bash 脚本", "qa", null, null);
+assert(pureMsgs.length === 2 && pureMsgs[0].content.includes("纯本地模型对话模式") && pureMsgs[1].role === "user", "pure chat single-turn mode works");
+const ragMsgs = solver.buildMessages("etcdraft 容错公式", "qa", { evidence: [{ evidenceId: 1, from: "测试", snippet: "f=(N-1)/2" }], isNegated: false }, profile);
+assert(ragMsgs.length === 2 && ragMsgs[0].role === "system" && ragMsgs[1].role === "user", "RAG single-turn mode works");
 
 // 7. 校验 profile.json 驱动 Prompt 注入
 const subMsgs = solver.buildSubQuestionMessages(

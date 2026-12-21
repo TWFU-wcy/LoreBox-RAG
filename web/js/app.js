@@ -61,7 +61,6 @@
   var workModeSearchBtn = document.getElementById("workModeSearchBtn");
   var modeSelect = document.getElementById("modeSelect");
   var retrievalModeBtn = document.getElementById("retrievalModeBtn");
-  var memoryBtn = document.getElementById("memoryBtn");
   var clearChatBtn = document.getElementById("clearChatBtn");
   var stopBtn = document.getElementById("stopBtn");
   var sendBtn = document.getElementById("sendBtn");
@@ -94,11 +93,9 @@
   var llmLoading = true;
   var manualSearchOnly = false;
   var neuralMode = true;
-  var memoryEnabled = true;
   var activeCat = "all";
   var activeRunSeq = 0;
   var isGenerating = false;
-  var historyTurns = [];
   var latestEvidence = [];
   var latestHighlightTerms = [];
   var selectedEvidenceIdx = -1;
@@ -266,7 +263,6 @@
     workModeSearchBtn.classList.toggle("active", searchOnly);
 
     modeSelect.disabled = searchOnly;
-    memoryBtn.disabled = searchOnly;
 
     var sendIcoUse = sendBtn.querySelector("use");
     if (searchOnly) {
@@ -360,12 +356,6 @@
   });
 
   // 工具栏开关
-  memoryBtn.addEventListener("click", function () {
-    memoryEnabled = !memoryEnabled;
-    memoryBtn.classList.toggle("active", memoryEnabled);
-    memoryBtn.textContent = memoryEnabled ? "多轮记忆" : "单轮问答";
-  });
-
   retrievalModeBtn.addEventListener("click", function () {
     neuralMode = !neuralMode;
     retrievalModeBtn.classList.toggle("active", neuralMode);
@@ -376,7 +366,6 @@
     solver.abort();
     activeRunSeq++;
     isGenerating = false;
-    historyTurns = [];
     latestEvidence = [];
     latestHighlightTerms = [];
     selectedEvidenceIdx = -1;
@@ -1191,16 +1180,15 @@
     }
 
     try {
-      var recentHist = memoryEnabled ? historyTurns.slice(-2) : [];
       function fmtTps(tps) {
         return (typeof tps === "number" && isFinite(tps) && tps > 0) ? (" · " + tps.toFixed(1) + " t/s") : "";
       }
 
-      // 分支 A：无知识库纯本地模型对话
+      // 分支 A：无知识库纯本地模型对话（单轮）
       if (!lexicalEngine) {
         metaEl.textContent = "纯本地模型对话 · 生成中…";
         armSlowWatcher();
-        var msgsPure = solver.buildMessages(raw, "qa", null, null, recentHist);
+        var msgsPure = solver.buildMessages(raw, "qa", null, null);
         var donePure = await solver.streamSolve({
           qType: "qa",
           messages: msgsPure,
@@ -1214,7 +1202,6 @@
         isGenerating = false;
         scheduleRender(donePure.text || "（未返回内容）", true);
         metaEl.textContent = "完成（纯本地对话）" + fmtTps(donePure.tps) + " · 首字 " + donePure.ttft.toFixed(1) + "s · 总计 " + donePure.totalSec.toFixed(1) + "s";
-        historyTurns.push({ user: raw, assistant: donePure.text || "" });
         return;
       }
 
@@ -1261,7 +1248,6 @@
         isGenerating = false;
         scheduleRender(doneSub.text || "（未返回内容）", true);
         metaEl.textContent = "完成（" + doneSub.subCount + " 小问分步）" + fmtTps(doneSub.tps) + " · 首字 " + doneSub.ttft.toFixed(1) + "s · 总计 " + doneSub.totalSec.toFixed(1) + "s";
-        historyTurns.push({ user: raw, assistant: doneSub.text || "" });
         return;
       }
 
@@ -1285,7 +1271,7 @@
       metaEl.textContent = pathDesc + " · 模型生成中…";
       armSlowWatcher();
 
-      var msgs = solver.buildMessages(raw, qType, ragRes, currentProfile, recentHist);
+      var msgs = solver.buildMessages(raw, qType, ragRes, currentProfile);
       var done = await solver.streamSolve({
         qType: qType,
         messages: msgs,
@@ -1299,7 +1285,6 @@
       isGenerating = false;
       scheduleRender(done.text || "（未返回内容）", true);
       metaEl.textContent = "完成 · " + pathDesc + fmtTps(done.tps) + " · 首字 " + done.ttft.toFixed(1) + "s · 总计 " + done.totalSec.toFixed(1) + "s";
-      historyTurns.push({ user: raw, assistant: done.text || "" });
     } catch (err) {
       if (mySeq !== activeRunSeq) return;
       isGenerating = false;

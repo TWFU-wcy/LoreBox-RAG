@@ -11,7 +11,7 @@ LoreBox RAG 采用**单二进制本地模型服务 + 浏览器端 Web Worker 向
 |  Browser (http://127.0.0.1:8787~8795)                                  |
 |  +-- web/index.html (~6 KB) + web/css/app.css (模块化双栏工作台)       |
 |  +-- web/js/app.js          (卡带热切换、rAF 流式对话、证据/知识浏览)  |
-|  +-- web/js/rag_solver.js   (Profile 驱动 RAG、多轮记忆、安全 Markdown)|
+|  +-- web/js/rag_solver.js   (Profile 驱动 RAG、单轮问答、安全 Markdown)|
 |  +-- web/js/lexical_engine.js (通用词法检索、零词典退化、RRF 混合融合) |
 |  +-- web/js/neural_client.js  (Worker 客户端 + 64 条查询级 LRU 缓存)   |
 |  +-- web/js/neural_worker.js  (独立线程 ORT WASM SIMD + BGE int8 检索) |

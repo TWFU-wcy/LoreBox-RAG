@@ -14,7 +14,7 @@
   - 将 `BGE-small-zh` 512 维 int8 量化向量推理移入独立 Web Worker（`web/js/neural_worker.js`），不阻塞 UI 主线程，并内置查询级 LRU 缓存消除重复编码。
   - 词法引擎（`web/js/lexical_engine.js`）同时支持专属词典 MMSEG 分词与**零词典自动通用分词**，采用 **RRF（倒数排名融合）+ 强锚点门控 + 正反极性守卫**，跨领域免调参。
 - **通用对话 + 考试/运维多路 RAG 兼备**：
-  - 支持**多轮追问记忆**、动态上下文安全护栏（适配 `-c 8192`）、流式未闭合代码块/表格/列表 Markdown 渲染与点击 `[证据k]` 直达右侧原文卡片。
+  - 支持动态上下文安全护栏（适配 `-c 8192`）、流式未闭合代码块/表格/列表 Markdown 渲染与点击 `[证据k]` 直达右侧原文卡片。
   - 保留并参数化了选择题「选项级多路 RAG」与综合大题「按小问拆路 + 逐小问分步流式作答」。
 - **多模型自动发现 + 全品牌 Vulkan GPU 启动器**：
   - `LoreBox_启动.bat` 自动扫描 `models\*.gguf`（单模型直启，多模型交互选择），支持 **NVIDIA / AMD / Radeon / Intel** Vulkan 显卡自动加速与纯 CPU 兜底，自动探测空闲端口并记录 PID，`LoreBox_停止.bat` 精准关闭当前实例。
@@ -40,7 +40,7 @@
 │   │   ├── lexical_engine.js     # 通用词法检索 + 零词典退化 + RRF 混合融合
 │   │   ├── neural_worker.js      # Web Worker 版 ONNX WASM SIMD 推理与热换向量
 │   │   ├── neural_client.js      # Worker 客户端 + 查询级 LRU 缓存
-│   │   ├── rag_solver.js         # Profile 驱动 RAG 编排 + 多轮记忆 + 增强 Markdown 渲染
+│   │   ├── rag_solver.js         # Profile 驱动 RAG 编排 + 增强 Markdown 渲染
 │   │   └── app.js                # 卡带热切换、rAF 节流流式对话、右侧证据/知识浏览器
 │   └── assets/                   # ORT WASM 运行时、BGE ONNX 模型与词表
 ├── tools/
