@@ -7,6 +7,7 @@ bin/
 
 # Vector files, ONNX models & WASM runtimes
 *.bin
+!knowledges/sample/embeddings.int8.bin
 *.onnx
 *.wasm
 web/assets/*.onnx

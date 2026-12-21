@@ -30,9 +30,9 @@
 
 ### 1. 准备运行组件（不入库）
 
-为保持仓库精简，以下大体积运行组件未提交到 Git，请从本仓库 **GitHub Releases** 附件或对应官方上游获取后放到对应位置：
+为保持仓库精简，以下大体积运行组件未提交到 Git。请从本仓库 **GitHub Releases（`v0.3`）** 下载运行组件压缩包 **`LoreBox-RAG-v0.3-runtime-win-x64.zip`**，将其解压到**仓库根目录**（合并覆盖 `bin/` 与 `web/assets/`，即可落到对应位置；压缩包内不含 `.gguf` 模型与完整知识库）：
 
-| 本地路径 | 内容 | 官方来源 |
+| 解压后本地路径 | 内容 | 官方来源 |
 | :--- | :--- | :--- |
 | `bin/` | `llama-server.exe` 及 Vulkan/CPU DLL（llama.cpp Windows x64 Vulkan 版） | [ggml-org/llama.cpp Releases](https://github.com/ggml-org/llama.cpp/releases) |
 | `web/assets/ort-wasm-simd.wasm` | ONNX Runtime Web WASM SIMD 运行时 | [microsoft/onnxruntime](https://github.com/microsoft/onnxruntime) |

@@ -11,7 +11,7 @@
 - [x] **多模型与全品牌 GPU 启动器**：`LoreBox_启动.bat` 自动发现 `models/*.gguf`、支持 NVIDIA/AMD/Intel Vulkan GPU、提升上下文至 `-c 8192`、自动探测空闲端口并按 PID 精准启停。
 
 - [x] **v0.3 视觉交互与推理提速**：自定义统一下拉菜单、实时与最终生成速度（`t/s`）展示、滚动到最新内容悬浮按钮、`-np 1 -ctk q8_0 -ctv q8_0` 防止 8 GB 显存溢出共享内存、综合大题高频运维知识补齐与采样参数调优。
-- [x] **v0.3 U 盘离线便携打包**：新增 `LoreBox_打包带走.bat` 与 `tools/lorebox_export.py`，支持自由勾选模型与知识库高速打包 ZIP，机房免 Python 解压即用。
+- [x] **v0.3 U 盘离线便携打包**：新增 `LoreBox_打包带走.bat` 与 `tools/lorebox_export.py`，支持自由勾选模型与知识库高速打包 ZIP，目标电脑免 Python 解压即用。
 
 ## 二、下一阶段演进方向（v0.4+）
 

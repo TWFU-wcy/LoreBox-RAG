@@ -3,7 +3,7 @@ r"""
 LoreBox RAG — U盘便携包一键打包工具
 交互式选择要带走的本地模型 (.gguf) 和知识库 (knowledges/*)，
 自动生成开箱即用的离线便携 ZIP 压缩包（默认输出到 dist\），
-解压到机房电脑后无需 Python 环境即可直接双击 LoreBox_启动.bat 运行。
+解压到目标电脑后无需 Python 环境即可直接双击 LoreBox_启动.bat 运行。
 """
 import argparse
 import datetime
@@ -42,9 +42,9 @@ README_BEFORE_USE_TEXT = "\r\n".join([
     "   - 显存 >= 6.5 GB（如 8 GB 及以上独显）：自动开启 GPU 全层加速，运行 7B (Q4_K_M) 模型流畅。",
     "   - 显存 3.5 GB ~ 6.5 GB（如 4 GB / 6 GB 独显）：自动进入 GPU + CPU 混合加速模式。",
     "   - 无独显或显存 < 3.5 GB（或 GPU 启动超时）：自动切换为纯 CPU 模式（上下文自动降为 4096），",
-    "     仍可正常使用，但回答生成速度会明显变慢；低配电脑建议换用 1.5B ~ 3B 的轻量 .gguf 模型。",
+    "     仍可正常使用，但回答生成速度会明显变慢；低配电脑建议换用 1.5B 的轻量 .gguf 模型。",
     "3. 内存与硬盘：",
-    "   - 运行 7B 模型建议至少 16 GB 内存；运行 1.5B / 3B 模型 8 GB 内存即可。",
+    "   - 运行 7B 模型建议至少 16 GB 内存；运行 1.5B 模型 8 GB 内存即可。",
     "   - 建议将压缩包解压到本地硬盘后运行，避免直接在 U 盘里读写导致加载过慢。",
     "4. 运行环境：日常检索与问答全程纯离线、无需安装 Python；仅在本地新建/导入知识库时需要 Python 3 环境。",
     "",
@@ -67,7 +67,7 @@ README_BEFORE_USE_TEXT = "\r\n".join([
     "",
     "四、如何增加或切换本地模型",
     "--------------------------------------------------------------------",
-    "1. 准备 .gguf 格式的本地量化模型（推荐 Q4_K_M 量化版本，如 Qwen2.5-7B / 3B / 1.5B 等）。",
+    "1. 准备 .gguf 格式的本地量化模型（推荐 Q4_K_M 量化版本，如 Qwen2.5-7B / 1.5B 等）。",
     "2. 将下载好的 .gguf 文件直接放入根目录的 models\\ 文件夹内。",
     "3. 重新双击 LoreBox_启动.bat：",
     "   - models\\ 中只有 1 个模型时，自动直接加载启动。",
@@ -264,7 +264,7 @@ def export_portable_zip(selected_models, selected_kbs, out_path):
             compress_type=zipfile.ZIP_DEFLATED,
         )
 
-        # 6. 写入所选知识库（同步写入 knowledges/ 和 web/knowledges/，机房免 Python 也能直接跑）
+        # 6. 写入所选知识库（同步写入 knowledges/ 和 web/knowledges/，目标电脑免 Python 也能直接跑）
         if selected_kbs:
             for k in selected_kbs:
                 print(f"  - 打包知识库：{k['name']} ({k['items']} 条, {fmt_size(k['size'])}) ...")
@@ -285,7 +285,7 @@ def export_portable_zip(selected_models, selected_kbs, out_path):
     final_size = out_path.stat().st_size
     print(f"\n[完成] 便携包已生成：{out_path}")
     print(f"       压缩包体积：{fmt_size(final_size)}")
-    print("       使用方式：复制到 U 盘 -> 在机房电脑解压 -> 双击 LoreBox_启动.bat 即可离线使用。")
+    print("       使用方式：复制到 U 盘 -> 在目标电脑解压 -> 双击 LoreBox_启动.bat 即可离线使用。")
     return out_path
 
 
