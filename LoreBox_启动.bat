@@ -1,5 +1,5 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
@@ -9,46 +9,48 @@ set "CTX=8192"
 set "PID_FILE=%TEMP%\lorebox_server.pid"
 
 if not exist "%BIN%" (
-    echo [错误] 未找到推理引擎 %~dp0%BIN%
+    echo [����] δ�ҵ��������� %~dp0%BIN%
     pause
     exit /b 1
 )
 
-:: 1. 自动发现 models\*.gguf（单模型直启，多模型交互选择）
+rem 1. �Զ����� models\*.gguf
 set "MODEL_COUNT=0"
 for %%F in (models\*.gguf) do (
     set /a MODEL_COUNT+=1
     set "MODEL_!MODEL_COUNT!=%%F"
 )
 if %MODEL_COUNT%==0 (
-    echo [错误] models\ 目录下未找到任何 .gguf 模型文件！
+    echo [����] models\ Ŀ¼��δ�ҵ��κ� .gguf ģ���ļ���
     pause
     exit /b 1
 )
 if %MODEL_COUNT%==1 (
     set "MODEL=!MODEL_1!"
-) else (
-    echo 检测到多个本地模型，请选择要启动的底座模型：
-    for /l %%i in (1,1,%MODEL_COUNT%) do (
-        echo   [%%i] !MODEL_%%i!
-    )
-    set /p "PICK=请输入序号 (默认 1): "
-    if not defined PICK set "PICK=1"
-    set "MODEL=!MODEL_%PICK%!"
-    if not defined MODEL set "MODEL=!MODEL_1!"
+    goto :model_ready
 )
 
-:: 2. 精准清理上一次 LoreBox 启动的进程（不再误杀其他 llama-server）
-echo [1/3] 正在检查旧实例与可用端口...
+echo ��⵽�������ģ�ͣ���ѡ��Ҫ�����ĵ���ģ�ͣ�
+for /l %%i in (1,1,%MODEL_COUNT%) do (
+    echo   [%%i] !MODEL_%%i!
+)
+set "PICK="
+set /p "PICK=��������� [Ĭ�� 1]: "
+if not defined PICK set "PICK=1"
+call set "MODEL=%%MODEL_%PICK%%%"
+if not defined MODEL set "MODEL=!MODEL_1!"
+
+:model_ready
+rem 2. ������һ�� LoreBox �����Ľ���
+echo [1/3] ���ڼ���ʵ������ö˿�...
 if exist "%PID_FILE%" (
+    set "OLD_PID="
     set /p OLD_PID=<"%PID_FILE%"
-    if defined OLD_PID (
-        taskkill /F /PID !OLD_PID! >nul 2>nul
-    )
+    if defined OLD_PID taskkill /F /PID !OLD_PID! >nul 2>nul
     del "%PID_FILE%" >nul 2>nul
 )
 
-:: 自动探测空闲端口（默认 8787，占用则顺延至 8795）
+rem �Զ�̽����ж˿� [8787~8795]
 set "PORT="
 for /l %%p in (8787,1,8795) do (
     netstat -ano | findstr /R /C:":%%p .*LISTENING" >nul 2>nul
@@ -59,25 +61,27 @@ for /l %%p in (8787,1,8795) do (
 if not defined PORT set "PORT=8787"
 set "URL=http://127.0.0.1:%PORT%"
 
-:: 3. 全品牌 Vulkan GPU 检测（支持 NVIDIA / AMD / Radeon / Intel）+ nvidia-smi 补充
+rem 3. ȫƷ�� Vulkan GPU ���
 set "NGL=0"
+set "DEV_NAME="
 set "DEV_ARG="
 set "VRAM="
 set "VK_VRAM="
-set "GPU_DESC=纯 CPU 兜底模式"
+set "GPU_DESC=�� CPU ����ģʽ"
 
-%BIN% --list-devices > "%TEMP%\lorebox_devs.txt" 2>nul
-if exist "%TEMP%\lorebox_devs.txt" (
-    for /f "tokens=1* delims=:" %%a in ('findstr /I "NVIDIA AMD Radeon Intel Vulkan" "%TEMP%\lorebox_devs.txt" ^| findstr /I /V "CPU"') do (
-        set "DEV_NAME=%%a"
-        set "DEV_NAME=!DEV_NAME: =!"
-        set "DEV_ARG=--device !DEV_NAME!"
-        for /f "tokens=2 delims=(" %%m in ("%%b") do (
-            for /f "tokens=1 delims= " %%v in ("%%m") do set "VK_VRAM=%%v"
-        )
-        goto :gotdev
+"%BIN%" --list-devices > "%TEMP%\lorebox_devs.txt" 2>nul
+if not exist "%TEMP%\lorebox_devs.txt" goto :gotdev
+chcp 936 >nul
+for /f "tokens=1* delims=:" %%a in ('findstr /I "NVIDIA AMD Radeon Intel Vulkan" "%TEMP%\lorebox_devs.txt" ^| findstr /I /V "CPU"') do (
+    set "DEV_NAME=%%a"
+    set "DEV_NAME=!DEV_NAME: =!"
+    set "DEV_ARG=--device !DEV_NAME!"
+    for /f "tokens=2 delims=(" %%m in ("%%b") do (
+        for /f "tokens=1 delims= " %%v in ("%%m") do set "VK_VRAM=%%v"
     )
+    goto :gotdev
 )
+
 :gotdev
 if exist "%TEMP%\lorebox_devs.txt" del "%TEMP%\lorebox_devs.txt" >nul 2>nul
 
@@ -98,33 +102,33 @@ if defined VRAM (
     set /a VRAM_NUM=!VRAM! 2>nul
     if !VRAM_NUM! GEQ 6500 (
         set "NGL=99"
-        set "GPU_DESC=GPU 全层加速 (显存 !VRAM_NUM! MB)"
+        set "GPU_DESC=GPU ȫ����� - �Դ� !VRAM_NUM! MB"
     ) else if !VRAM_NUM! GEQ 3500 (
         set "NGL=18"
-        set "GPU_DESC=GPU+CPU 混合加速 (显存 !VRAM_NUM! MB)"
+        set "GPU_DESC=GPU+CPU ��ϼ��� - �Դ� !VRAM_NUM! MB"
     )
 )
 
-echo [2/3] 正在启动知匣 LoreBox RAG 底座：
-echo       模型：%MODEL%
-echo       加速：%GPU_DESC% %DEV_ARG%  上下文：-c %CTX%
-echo       地址：%URL%  （纯离线本机回环）
+echo [2/3] ��������֪ϻ LoreBox RAG ������
+echo       ģ�ͣ�%MODEL%
+echo       ���٣�%GPU_DESC% %DEV_ARG%  �����ģ�-c %CTX%
+echo       ��ַ��%URL%  [�����߱����ػ�]
 
 set "PS_DEV="
 if defined DEV_NAME set "PS_DEV=,'--device','%DEV_NAME%'"
 powershell -NoProfile -Command "$p = Start-Process -FilePath '%BIN%' -ArgumentList '-m','%MODEL%','--path','%WEB%','--host','127.0.0.1','--port','%PORT%','-c','%CTX%','-ngl','%NGL%','-fa','auto'%PS_DEV% -WindowStyle Minimized -PassThru; Set-Content -Path '%PID_FILE%' -Value $p.Id" 2>nul
 if not exist "%PID_FILE%" (
-    start "LoreBox_LlamaServer" /MIN %BIN% -m "%MODEL%" --path %WEB% --host 127.0.0.1 --port %PORT% -c %CTX% -ngl %NGL% %DEV_ARG% -fa auto
+    start "LoreBox_LlamaServer" /MIN "%BIN%" -m "%MODEL%" --path "%WEB%" --host 127.0.0.1 --port %PORT% -c %CTX% -ngl %NGL% %DEV_ARG% -fa auto
 )
 
-echo [3/3] 正在等待模型加载就绪（约 3~15 秒）...
+echo [3/3] ���ڵȴ�ģ�ͼ��ؾ��� [Լ 3~15 ��]...
 for /l %%i in (1,1,60) do (
     curl.exe -sf "%URL%/health" >nul 2>nul
     if !errorlevel!==0 (
         echo.
-        echo [成功] LoreBox RAG 已就绪！正在打开浏览器：%URL%
+        echo [�ɹ�] LoreBox RAG �Ѿ��������ڴ��������%URL%
         start "" "%URL%"
-        echo 提示：使用完毕双击「LoreBox_停止.bat」即可安全退出。
+        echo ��ʾ��ʹ�����˫����LoreBox_ֹͣ.bat�����ɰ�ȫ�˳���
         timeout /t 3 >nul
         exit /b 0
     )
@@ -132,8 +136,9 @@ for /l %%i in (1,1,60) do (
 )
 
 echo.
-echo [警告] GPU 启动超时，自动切换纯 CPU 模式重试（-c 4096）...
+echo [����] GPU ������ʱ���Զ��л��� CPU ģʽ���� [-c 4096]...
 if exist "%PID_FILE%" (
+    set "OLD_PID="
     set /p OLD_PID=<"%PID_FILE%"
     if defined OLD_PID taskkill /F /PID !OLD_PID! >nul 2>nul
     del "%PID_FILE%" >nul 2>nul
@@ -142,7 +147,7 @@ powershell -NoProfile -Command "$p = Start-Process -FilePath '%BIN%' -ArgumentLi
 for /l %%i in (1,1,60) do (
     curl.exe -sf "%URL%/health" >nul 2>nul
     if !errorlevel!==0 (
-        echo [成功] 已以纯 CPU 兜底模式启动：%URL%
+        echo [�ɹ�] ���Դ� CPU ����ģʽ������%URL%
         start "" "%URL%"
         timeout /t 3 >nul
         exit /b 0
@@ -150,6 +155,6 @@ for /l %%i in (1,1,60) do (
     timeout /t 1 >nul
 )
 
-echo [失败] 启动失败，请检查模型文件是否完整。
+echo [ʧ��] ����ʧ�ܣ�����ģ���ļ��Ƿ�������
 pause
 exit /b 1

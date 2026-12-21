@@ -1,16 +1,17 @@
 @echo off
-chcp 65001 >nul
+chcp 936 >nul
 setlocal enabledelayedexpansion
 
 set "PID_FILE=%TEMP%\lorebox_server.pid"
 
 if exist "%PID_FILE%" (
+    set "SRV_PID="
     set /p SRV_PID=<"%PID_FILE%"
     if defined SRV_PID (
         taskkill /F /PID !SRV_PID! >nul 2>nul
         if !errorlevel!==0 (
             del "%PID_FILE%" >nul 2>nul
-            echo [å·²åœæ­¢] çŸ¥åŒ£ LoreBox æœ¬åœ°æ¨¡åž‹æœåŠ¡ï¼ˆPID: !SRV_PID!ï¼‰å·²å®‰å…¨å…³é—­ã€‚
+            echo [ÒÑÍ£Ö¹] ÖªÏ» LoreBox ±¾µØÄ£ÐÍ·þÎñ [PID: !SRV_PID!] ÒÑ°²È«¹Ø±Õ¡£
             timeout /t 2 >nul
             exit /b 0
         )
@@ -20,8 +21,8 @@ if exist "%PID_FILE%" (
 
 taskkill /F /IM llama-server.exe >nul 2>nul
 if %errorlevel%==0 (
-    echo [å·²åœæ­¢] æœ¬åœ°æ¨¡åž‹æœåŠ¡å·²å…³é—­ã€‚
+    echo [ÒÑÍ£Ö¹] ±¾µØÄ£ÐÍ·þÎñÒÑ¹Ø±Õ¡£
 ) else (
-    echo [æç¤º] å½“å‰æ²¡æœ‰è¿è¡Œä¸­çš„ LoreBox æœåŠ¡è¿›ç¨‹ã€‚
+    echo [ÌáÊ¾] µ±Ç°Ã»ÓÐÔËÐÐÖÐµÄ LoreBox ·þÎñ½ø³Ì¡£
 )
 timeout /t 2 >nul
