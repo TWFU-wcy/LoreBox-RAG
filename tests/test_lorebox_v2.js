@@ -115,8 +115,8 @@ const newIndexHtml = fs.readFileSync(path.join(BASE, "web", "index.html"), "utf8
 assert(Buffer.byteLength(newIndexHtml, "utf8") < 15000, "new web/index.html should be lightweight (<15KB)");
 assert(newIndexHtml.includes("./js/lexical_engine.js") && newIndexHtml.includes("./js/app.js"), "modular scripts loaded");
 
-// 11. 校验两级大题结构拆分（题目一/二/三 + 嵌套 1. 2. 3.）与局部上下文保留
-const multiSectionExam = [
+// 11. 校验两级分点长问结构拆分（题目一/二/三 + 嵌套 1. 2. 3.）与局部上下文保留
+const multiSectionCase = [
   "背景材料：基于 FISCO BCOS 搭建联盟链，A、B、C、D 参与 group1，仅 A 和 C 参与 group2，每个参与方部署 2 个节点。",
   "题目一：群组网络搭建与启动配置（8分）",
   "1. ipconf 中节点条目总数是多少？同时属于 group1 和 group2 的节点有多少个？",
@@ -131,7 +131,7 @@ const multiSectionExam = [
   "1. 写出使用 FISCO BCOS 控制台 (console) 部署该合约的完整命令。",
   "2. 调用 registerCredit(address,uint256) 的控制台命令。"
 ].join("\n");
-const parsedMulti = solver.parseEssaySubQuestions(multiSectionExam);
+const parsedMulti = solver.parseEssaySubQuestions(multiSectionCase);
 assert(parsedMulti && parsedMulti.subQuestions.length === 7, `expected 7 sub-questions, got ${parsedMulti ? parsedMulti.subQuestions.length : 0}`);
 assert(parsedMulti.subQuestions[3].sectionContext.includes("Request missing predecessor"), "section 2 log preserved on sub-question 4");
 assert(parsedMulti.subQuestions[5].sectionContext.includes("CreditRecord.sol"), "section 3 context preserved on sub-question 6");
@@ -143,7 +143,7 @@ const qDeploy = lexOps.search("FISCO BCOS 控制台 console 部署合约 CreditR
 assert(qDeploy.results.some((r) => /deploy\s+</i.test(r.item.text || "")), "console deploy command retrieved from KB");
 
 // 12. 校验无数字编号、仅按末尾分值（X 分）标注的多大题拆分与新增运维条目检索
-const scoreTaggedExam = [
+const scoreTaggedCase = [
   "背景：基于 FISCO BCOS 搭建学历存证联盟链，高校 A、B、C、D 参与主群组，仅 A、C 参与微证书群组，教育厅作为观察节点同步主群组数据，部署在 server1(192.168.10.11) 和 server2(192.168.10.12)。",
   "第一题：网络规划与节点配置（8 分）",
   "设计群组划分方案：需要创建几个群组？各群组分别包含哪些机构的节点？（2 分）",
@@ -156,7 +156,7 @@ const scoreTaggedExam = [
   "写出查看 node0 日志中连接状态（connected）的命令。（2 分）",
   "写出查看 node0 日志中共识状态（+++ 标识）的命令。（2 分）"
 ].join("\n");
-const parsedScore = solver.parseEssaySubQuestions(scoreTaggedExam);
+const parsedScore = solver.parseEssaySubQuestions(scoreTaggedCase);
 assert(parsedScore && parsedScore.subQuestions.length === 7, `expected 7 score-tagged sub-questions, got ${parsedScore ? parsedScore.subQuestions.length : 0}`);
 assert(parsedScore.subQuestions[3].sectionContext.includes("/root/fisco/nodes/192.168.10.11"), "section 2 path context preserved on score-tagged sub-questions");
 

@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>知匣 LoreBox RAG · 本地离线知识库工作台</title>
-<link rel="stylesheet" href="./css/app.css?v=6">
+<link rel="stylesheet" href="./css/app.css?v=7">
 </head>
 <body>
 <div class="app-shell">
@@ -51,6 +51,7 @@
           <span>深色</span>
         </button>
       </div>
+      <button type="button" id="disclaimerBtn" class="topbar-link-btn" title="查看使用声明">使用声明</button>
       <button type="button" id="shortcutBtn" class="ghost-icon-btn" title="键盘快捷键说明" aria-label="快捷键说明">
         <svg class="ico"><use href="#ico-keyboard"></use></svg>
       </button>
@@ -99,14 +100,14 @@
                   <button type="button" id="workModeQaBtn" class="mode-toggle-btn active" title="先命中原文，再由本地模型结合原文作答 (Alt+S 切换)">问模型</button>
                   <button type="button" id="workModeSearchBtn" class="mode-toggle-btn" title="不调用模型，毫秒级直接检索知识库原文 (Alt+S 切换)">只搜原文</button>
                 </div>
-                <select id="modeSelect" class="mini-select" title="回答策略：自动识别会根据题干自动判断通用问答、选择题、报错排错或综合大题">
-                  <option value="auto">题型：自动识别</option>
+                <select id="modeSelect" class="mini-select" title="回答方式：自动识别会根据提问内容自动匹配通用问答、选项辨析、报错排错或分点长问">
+                  <option value="auto">模式：自动识别</option>
                   <option value="qa">通用问答</option>
-                  <option value="choice">选择题多路</option>
-                  <option value="tf">判断题</option>
-                  <option value="blank">填空题</option>
+                  <option value="choice">选项辨析</option>
+                  <option value="tf">正误核对</option>
+                  <option value="blank">概念速填</option>
                   <option value="error">报错排错</option>
-                  <option value="essay">综合大题拆问</option>
+                  <option value="essay">分点长问</option>
                 </select>
                 <button type="button" id="retrievalModeBtn" class="tool-btn active" title="开启时融合词法精确匹配与本地 BGE 语义向量重排；关闭时仅用词法匹配，速度更快">混合语义</button>
                 <button type="button" id="clearChatBtn" class="tool-btn" title="清空当前会话并开启新对话 (Alt+N)">
@@ -206,9 +207,35 @@
   </div>
 </div>
 
+<div id="disclaimerModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="disclaimerModalTitle">
+  <div class="modal-panel disclaimer-panel">
+    <div class="modal-head">
+      <h2 id="disclaimerModalTitle" class="modal-title">使用声明</h2>
+      <button type="button" id="disclaimerCloseBtn" class="ghost-icon-btn" aria-label="关闭" hidden>
+        <svg class="ico"><use href="#ico-close"></use></svg>
+      </button>
+    </div>
+    <div class="disclaimer-body">
+      <p class="disclaimer-lead">知匣是课程资料的本地检索与复习工具，仅供个人日常学习、自学和复习使用。</p>
+      <ul class="disclaimer-list">
+        <li>是否允许在考试、测验或其他考核中使用，以任课老师和学校的要求为准，由使用者自行判断并承担责任。</li>
+        <li>回答由本地模型根据知识库原文生成，可能有错，命令和配置请以原文为准。</li>
+        <li>知识库内容仅供个人学习，请勿转卖或公开传播。</li>
+      </ul>
+    </div>
+    <div class="disclaimer-footer" id="disclaimerGateFooter">
+      <label class="disclaimer-check" for="disclaimerCheckbox">
+        <input type="checkbox" id="disclaimerCheckbox">
+        <span>我已阅读并同意，仅将本工具用于个人学习</span>
+      </label>
+      <button type="button" id="disclaimerConfirmBtn" class="disclaimer-confirm-btn" disabled>确认并开始使用</button>
+    </div>
+  </div>
+</div>
+
 <script src="./js/lexical_engine.js"></script>
 <script src="./js/neural_client.js"></script>
-<script src="./js/rag_solver.js?v=8"></script>
-<script src="./js/app.js?v=8"></script>
+<script src="./js/rag_solver.js?v=9"></script>
+<script src="./js/app.js?v=9"></script>
 </body>
 </html>

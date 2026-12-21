@@ -1460,6 +1460,123 @@ mark.kw-hit {
   border-bottom: none;
 }
 
+/* 顶栏文字入口按钮与使用声明弹窗（复用 .modal-* 体系，严格单强调色） */
+.topbar-link-btn {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-ctl);
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.topbar-link-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.topbar-link-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.disclaimer-panel {
+  max-width: 480px;
+}
+
+.disclaimer-body {
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.disclaimer-lead {
+  margin: 0 0 10px;
+  color: var(--text);
+}
+
+.disclaimer-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.disclaimer-list li {
+  color: var(--text-2);
+}
+
+.disclaimer-footer {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.disclaimer-footer[hidden] {
+  display: none;
+}
+
+.disclaimer-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+}
+
+.disclaimer-check input[type="checkbox"] {
+  margin: 3px 0 0;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.disclaimer-confirm-btn {
+  width: 100%;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-ctl);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease), opacity var(--dur-fast) var(--ease);
+}
+
+.disclaimer-confirm-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.disclaimer-confirm-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.disclaimer-confirm-btn:disabled {
+  background: var(--hover);
+  color: var(--text-3);
+  border-color: var(--border);
+  cursor: not-allowed;
+}
+
 /* 轻量滚动条 */
 ::-webkit-scrollbar {
   width: 6px;

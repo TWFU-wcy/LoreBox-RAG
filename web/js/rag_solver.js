@@ -1,5 +1,5 @@
 // LoreBox RAG v0.3 — 通用 RAG 编排器 & 本地小模型流式客户端
-// 支持：profile.json 驱动 Prompt、无卡带纯对话、动态上下文预算、选择题多路、大题拆问、完整安全 Markdown 渲染
+// 支持：profile.json 驱动 Prompt、无卡带纯对话、动态上下文预算、选项辨析多路、分点长问拆路、完整安全 Markdown 渲染
 (function (root) {
   "use strict";
 
@@ -17,7 +17,7 @@
       "C. 涉及计算或对比时先给出公式或对比维度，再逐步推导结论。"
     ],
     choiceHint: "",
-    enableExamPipeline: true
+    enableStudyPipeline: true
   };
 
   function createRagSolver(opts) {
@@ -233,12 +233,12 @@
     function detectQuestionType(raw, mode, profile) {
       if (mode && mode !== "auto") return mode;
       var s = (raw || "").trim();
-      var examOn = !profile || profile.enableExamPipeline !== false;
-      if (examOn && isChoiceLike(s)) return "choice";
-      if (examOn && /判断|对错|正确与否|下列说法.{0,12}(对|错|正确|错误)[？?。\s]*$/.test(s) && s.length < 180) return "tf";
+      var studyOn = !profile || (profile.enableStudyPipeline !== false && profile.enableExamPipeline !== false);
+      if (studyOn && isChoiceLike(s)) return "choice";
+      if (studyOn && /判断|对错|正确与否|下列说法.{0,12}(对|错|正确|错误)[？?。\s]*$/.test(s) && s.length < 180) return "tf";
       if (parseEssaySubQuestions(s)) return "essay";
       if (/(error|exception|failed|denied|conflict|timeout|refused|oomkilled|crashloopbackoff|502|504|429|1040|x509)/i.test(s) && s.length < 280) return "error";
-      if (examOn && /_{2,}|（\s*）|\(\s*\)|填空/.test(s) && s.length < 140) return "blank";
+      if (studyOn && /_{2,}|（\s*）|\(\s*\)|填空/.test(s) && s.length < 140) return "blank";
       if (
         /设计|方案|流程|步骤|简述|对比|说明如何|sop|模板|架构|案例|排查步骤|安全审计|漏洞分析/i.test(s) ||
         s.length > 180 ||
@@ -505,7 +505,7 @@
         coreRules: Array.isArray(p.coreRules) && p.coreRules.length ? p.coreRules : DEFAULT_PROFILE.coreRules,
         essayRules: Array.isArray(p.essayRules) && p.essayRules.length ? p.essayRules : DEFAULT_PROFILE.essayRules,
         choiceHint: p.choiceHint || "",
-        enableExamPipeline: p.enableExamPipeline !== false
+        enableStudyPipeline: p.enableStudyPipeline !== false && p.enableExamPipeline !== false
       };
     }
 

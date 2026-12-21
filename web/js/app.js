@@ -32,6 +32,7 @@
   }
 
   // DOM 引用
+  var appShell = document.querySelector(".app-shell");
   var packSelect = document.getElementById("packSelect");
   var refreshPacksBtn = document.getElementById("refreshPacksBtn");
   var packStats = document.getElementById("packStats");
@@ -40,6 +41,12 @@
   var drawerToggleBtn = document.getElementById("drawerToggleBtn");
   var drawerCloseBtn = document.getElementById("drawerCloseBtn");
   var themeOptBtns = document.querySelectorAll(".theme-opt[data-theme-set]");
+  var disclaimerBtn = document.getElementById("disclaimerBtn");
+  var disclaimerModal = document.getElementById("disclaimerModal");
+  var disclaimerCloseBtn = document.getElementById("disclaimerCloseBtn");
+  var disclaimerGateFooter = document.getElementById("disclaimerGateFooter");
+  var disclaimerCheckbox = document.getElementById("disclaimerCheckbox");
+  var disclaimerConfirmBtn = document.getElementById("disclaimerConfirmBtn");
   var shortcutBtn = document.getElementById("shortcutBtn");
   var shortcutModal = document.getElementById("shortcutModal");
   var shortcutCloseBtn = document.getElementById("shortcutCloseBtn");
@@ -88,6 +95,11 @@
   var currentItems = [];
   var itemById = Object.create(null);
   var lexicalEngine = null;
+
+  var DISCLAIMER_STORAGE_KEY = "lorebox_disclaimer_version";
+  var DISCLAIMER_VERSION = "1.0";
+  var disclaimerAccepted = false;
+  var disclaimerMandatory = false;
 
   var llmOnline = false;
   var llmLoading = true;
@@ -258,11 +270,19 @@
   // 同步「问模型 / 只搜原文」界面状态
   function syncWorkModeUi() {
     var searchOnly = isSearchOnlyMode();
-    workModeQaBtn.disabled = !llmOnline;
+    var locked = !disclaimerAccepted;
+    workModeQaBtn.disabled = locked || !llmOnline;
+    workModeSearchBtn.disabled = locked;
     workModeQaBtn.classList.toggle("active", !searchOnly);
     workModeSearchBtn.classList.toggle("active", searchOnly);
 
-    modeSelect.disabled = searchOnly;
+    modeSelect.disabled = locked || searchOnly;
+    retrievalModeBtn.disabled = locked;
+    clearChatBtn.disabled = locked;
+    promptInput.disabled = locked;
+    sendBtn.disabled = locked || isGenerating;
+    quickSearchInput.disabled = locked;
+    browseFilterInput.disabled = locked;
 
     var sendIcoUse = sendBtn.querySelector("use");
     if (searchOnly) {
@@ -282,7 +302,7 @@
     } else {
       sendBtnText.textContent = "发送";
       if (sendIcoUse) sendIcoUse.setAttribute("href", "#ico-send");
-      promptInput.placeholder = "输入问题、报错日志或整道考题（Enter 发送，Shift+Enter 换行，/ 聚焦到输入框）…";
+      promptInput.placeholder = "输入问题、报错日志或课程练习（Enter 发送，Shift+Enter 换行，/ 聚焦到输入框）…";
       modeBanner.hidden = true;
     }
   }
@@ -342,8 +362,116 @@
     });
   }
 
+  // 使用声明确认弹窗（含版本校验与焦点锁定）
+  function readAcceptedDisclaimerVersion() {
+    try {
+      return localStorage.getItem(DISCLAIMER_STORAGE_KEY) || "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function saveAcceptedDisclaimerVersion() {
+    try {
+      localStorage.setItem(DISCLAIMER_STORAGE_KEY, DISCLAIMER_VERSION);
+    } catch (_) {}
+  }
+
+  function getDisclaimerFocusables() {
+    if (!disclaimerModal) return [];
+    var nodes = disclaimerModal.querySelectorAll("button, input, a[href], [tabindex]:not([tabindex='-1'])");
+    var list = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.disabled || el.hidden || el.offsetParent === null) continue;
+      list.push(el);
+    }
+    return list;
+  }
+
+  function setBackgroundInert(inert) {
+    if (!appShell) return;
+    if (inert) {
+      appShell.setAttribute("inert", "");
+      appShell.setAttribute("aria-hidden", "true");
+    } else {
+      appShell.removeAttribute("inert");
+      appShell.removeAttribute("aria-hidden");
+    }
+  }
+
+  function openDisclaimerModal(mandatory) {
+    disclaimerMandatory = !!mandatory;
+    if (disclaimerMandatory) {
+      disclaimerCloseBtn.hidden = true;
+      disclaimerGateFooter.hidden = false;
+      disclaimerCheckbox.checked = false;
+      disclaimerConfirmBtn.disabled = true;
+    } else {
+      disclaimerCloseBtn.hidden = false;
+      disclaimerGateFooter.hidden = true;
+    }
+    disclaimerModal.hidden = false;
+    setBackgroundInert(true);
+    var target = disclaimerMandatory ? disclaimerCheckbox : disclaimerCloseBtn;
+    target.focus();
+    requestAnimationFrame(function () {
+      if (!disclaimerModal.hidden && !disclaimerModal.contains(document.activeElement)) {
+        target.focus();
+      }
+    });
+  }
+
+  function closeDisclaimerModal() {
+    if (disclaimerMandatory) return;
+    disclaimerModal.hidden = true;
+    setBackgroundInert(false);
+    if (disclaimerBtn) disclaimerBtn.focus();
+  }
+
+  disclaimerCheckbox.addEventListener("change", function () {
+    disclaimerConfirmBtn.disabled = !disclaimerCheckbox.checked;
+  });
+
+  disclaimerConfirmBtn.addEventListener("click", function () {
+    if (!disclaimerCheckbox.checked) return;
+    saveAcceptedDisclaimerVersion();
+    disclaimerAccepted = true;
+    disclaimerMandatory = false;
+    disclaimerModal.hidden = true;
+    setBackgroundInert(false);
+    syncWorkModeUi();
+    promptInput.focus();
+  });
+
+  disclaimerCloseBtn.addEventListener("click", function () {
+    closeDisclaimerModal();
+  });
+
+  disclaimerModal.addEventListener("click", function (e) {
+    if (e.target === disclaimerModal) {
+      if (disclaimerMandatory) {
+        var focusables = getDisclaimerFocusables();
+        if (focusables.length) focusables[0].focus();
+      } else {
+        closeDisclaimerModal();
+      }
+    }
+  });
+
+  if (disclaimerBtn) {
+    disclaimerBtn.addEventListener("click", function () {
+      if (!disclaimerAccepted) {
+        openDisclaimerModal(true);
+      } else {
+        openDisclaimerModal(false);
+      }
+    });
+  }
+
   // 快捷键浮层
   function toggleShortcutModal(force) {
+    if (!disclaimerAccepted) return;
     var shouldOpen = typeof force === "boolean" ? force : shortcutModal.hidden;
     shortcutModal.hidden = !shouldOpen;
     if (shouldOpen) shortcutCloseBtn.focus();
@@ -817,6 +945,7 @@
 
   // 右侧直搜原文（不触发 LLM）
   async function runQuickSearch(q) {
+    if (!disclaimerAccepted) return;
     var trimmed = (q || "").trim();
     if (!lexicalEngine || !trimmed) return;
     var terms = extractHighlightTerms(trimmed);
@@ -845,7 +974,7 @@
     quickSearchTimer = setTimeout(function () { runQuickSearch(val); }, 180);
   });
 
-  // 检测选择题选项条，提供单查选项快捷按钮
+  // 检测选项条，提供单查选项快捷按钮
   function updateOptionChips(raw) {
     if (!lexicalEngine) {
       optionBar.classList.remove("show");
@@ -1053,6 +1182,7 @@
 
   // 核心发送与流式作答
   async function sendMessage(overrideText) {
+    if (!disclaimerAccepted) return;
     var raw = (typeof overrideText === "string" ? overrideText : promptInput.value).trim();
     if (!raw) return;
 
@@ -1329,6 +1459,44 @@
   document.addEventListener("keydown", function (e) {
     var key = e.key;
     var low = key.toLowerCase();
+
+    // 使用声明弹窗打开时：锁定 Tab 焦点在弹窗内，且首次必选时禁止 Esc 关闭
+    if (disclaimerModal && !disclaimerModal.hidden) {
+      if (key === "Tab") {
+        var focusables = getDisclaimerFocusables();
+        if (!focusables.length) {
+          e.preventDefault();
+          return;
+        }
+        var first = focusables[0];
+        var last = focusables[focusables.length - 1];
+        var cur = document.activeElement;
+        if (!disclaimerModal.contains(cur)) {
+          e.preventDefault();
+          first.focus();
+          return;
+        }
+        if (e.shiftKey) {
+          if (cur === first) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (cur === last) {
+          e.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+      if (key === "Escape") {
+        e.preventDefault();
+        if (!disclaimerMandatory) closeDisclaimerModal();
+        return;
+      }
+      return;
+    }
+
+    if (!disclaimerAccepted) return;
+
     var typing = isTypingTarget(document.activeElement);
 
     // Esc：关闭展开的下拉菜单 -> 关闭快捷键浮层 -> 停止生成 -> 输入框失焦
@@ -1749,8 +1917,12 @@
 
   // 启动引导
   (async function boot() {
+    disclaimerAccepted = readAcceptedDisclaimerVersion() === DISCLAIMER_VERSION;
     setDrawerOpen(window.innerWidth > 960);
     syncWorkModeUi();
+    if (!disclaimerAccepted) {
+      openDisclaimerModal(true);
+    }
     refreshLlmHealth();
     setInterval(refreshLlmHealth, 15000);
     await neural.init();

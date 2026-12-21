@@ -379,7 +379,7 @@ def main():
     parser.add_argument("--name", "-n", default="", help="卡带中文显示名称（可省略，默认取文件/文件夹名）")
     parser.add_argument("--subtitle", default="", help="卡带副标题说明")
     parser.add_argument("--icon", default="📚", help="卡带图标 Emoji")
-    parser.add_argument("--mode", default="qa", choices=["qa", "exam"], help="默认工作模式: qa 或 exam")
+    parser.add_argument("--mode", default="qa", choices=["qa", "study"], help="默认工作模式: qa 或 study")
     parser.add_argument("--chunk-size", type=int, default=480, help="单条切片最大字符数（默认 480）")
     parser.add_argument("--sync-only", action="store_true", help="仅扫描 knowledges/ 目录并刷新 web/knowledges_index.json")
     args = parser.parse_args()
@@ -525,7 +525,7 @@ def main():
                 "A. 按提问要点分条回应，先给结论再展开细节。",
                 "B. 涉及命令/代码优先引用【参考证据】原文。"
             ],
-            "enableExamPipeline": args.mode == "exam",
+            "enableStudyPipeline": args.mode == "study",
             "suggestedPrompts": [f"总结《{args.name}》的核心内容框架"],
         }
         with open(profile_path, "w", encoding="utf-8", newline="\n") as f:
