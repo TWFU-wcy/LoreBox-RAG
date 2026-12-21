@@ -45,6 +45,7 @@ if errorlevel 1 (
 )
 
 echo.
+robocopy "knowledges" "web\knowledges" /MIR /NFL /NDL /NJH /NJS /NP >nul 2>nul
 echo [完成] 知识卡带「%PACK_NAME%」已就绪！
 echo        回到浏览器点击顶部知识卡带旁的刷新按钮即可立即切换使用。
 echo.

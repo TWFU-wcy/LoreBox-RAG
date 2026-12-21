@@ -202,7 +202,7 @@
   // 加载卡带注册表
   async function loadPackRegistry() {
     try {
-      var resp = await fetch("./packs/index.json", { cache: "no-store" });
+      var resp = await fetch("./knowledges_index.json", { cache: "no-store" });
       if (!resp.ok) throw new Error("index.json " + resp.status);
       registry = await resp.json();
     } catch (e) {
@@ -258,7 +258,9 @@
     }
 
     packStats.textContent = "加载中...";
-    var base = "./packs/" + encodeURIComponent(currentPackId);
+    var packMeta = (registry && registry.packs || []).find(function (x) { return x.id === currentPackId; });
+    var packFolder = (packMeta && packMeta.path) ? packMeta.path : currentPackId;
+    var base = "./knowledges/" + encodeURIComponent(packFolder);
     try {
       var manifest = await fetch(base + "/manifest.json", { cache: "no-store" }).then(function (r) {
         if (!r.ok) throw new Error("manifest " + r.status);
@@ -291,7 +293,7 @@
       // 异步加载向量到 Worker
       if (files.embeddings && neural.isModelReady()) {
         var embCfg = manifest.embedding || {};
-        var vecUrl = "../packs/" + encodeURIComponent(currentPackId) + "/" + files.embeddings;
+        var vecUrl = "../knowledges/" + encodeURIComponent(packFolder) + "/" + files.embeddings;
         var vecRes = await neural.loadPackVectors(currentPackId, vecUrl, embCfg.dim || 512, embCfg.queryPrefix);
         if (vecRes.docCount !== currentItems.length && typeof console !== "undefined") {
           console.warn("[LoreBox] 向量行数与知识条目数不一致:", vecRes.docCount, currentItems.length);

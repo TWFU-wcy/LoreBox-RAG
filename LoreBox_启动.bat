@@ -3,6 +3,11 @@ chcp 936 >nul
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
+rem 0. 自动扫描根目录 knowledges\ 并毫秒级同步到 web\knowledges (兼容 llama-server 静态托管安全策略)
+if not exist "knowledges" mkdir "knowledges" >nul 2>nul
+python tools\lorebox_pack.py --sync-only >nul 2>nul
+robocopy "knowledges" "web\knowledges" /MIR /NFL /NDL /NJH /NJS /NP >nul 2>nul
+
 set "BIN=bin\llama-server.exe"
 set "WEB=web"
 set "CTX=8192"

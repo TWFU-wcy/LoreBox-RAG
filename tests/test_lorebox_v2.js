@@ -14,11 +14,11 @@ function assert(cond, msg) {
 }
 
 // 1. 校验卡带注册表与 blockchain-ops 卡带完整性
-const indexJson = JSON.parse(fs.readFileSync(path.join(BASE, "web", "packs", "index.json"), "utf8"));
+const indexJson = JSON.parse(fs.readFileSync(path.join(BASE, "web", "knowledges_index.json"), "utf8"));
 assert(indexJson.defaultPack === "blockchain-ops", "defaultPack should be blockchain-ops");
 assert(Array.isArray(indexJson.packs) && indexJson.packs.length >= 1, "at least 1 pack registered");
 
-const packDir = path.join(BASE, "web", "packs", "blockchain-ops");
+const packDir = path.join(BASE, "knowledges", "区块链部署与运维");
 const manifest = JSON.parse(fs.readFileSync(path.join(packDir, "manifest.json"), "utf8"));
 const profile = JSON.parse(fs.readFileSync(path.join(packDir, "profile.json"), "utf8"));
 const anchors = JSON.parse(fs.readFileSync(path.join(packDir, "anchors.json"), "utf8"));

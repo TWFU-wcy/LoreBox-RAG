@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 2,
+  "defaultPack": "blockchain-ops",
+  "packs": [
+    {
+      "id": "blockchain-ops",
+      "name": "区块链部署与运维",
+      "subtitle": "FISCO BCOS · WeBASE · Fabric · Geth · Linux/K8s 全栈实战库",
+      "icon": "⛓️",
+      "mode": "exam",
+      "modules": 56,
+      "items": 3579,
+      "path": "区块链部署与运维"
+    }
+  ]
+}

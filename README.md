@@ -9,7 +9,7 @@
 
 - **底座与知识库彻底解耦（Cartridge-Style）**：
   - 前端已重构为极简模块化双栏工作台（`web/index.html` 仅 `~6 KB`），支持顶部下拉**秒级热切换知识卡带**（无需重启 `llama-server.exe`），并支持「无卡带 · 纯本地模型对话」模式。
-  - 每个卡带独立存放在 `web/packs/<pack_id>/`（`manifest.json` + `profile.json` + `anchors.json` + `kb.json` + `embeddings.int8.bin`），换卡带即换领域词典、Prompt 规则与向量索引。
+  - 每个知识库独立存放在根目录 `knowledges/<知识库名称>/`（如 `knowledges/区块链部署与运维/`），与 `models/` 一样支持即插即用、启动自动发现，根目录内不散落任何多余索引文件。
 - **Web Worker 离线语义引擎 + RRF 混合融合**：
   - 将 `BGE-small-zh` 512 维 int8 量化向量推理移入独立 Web Worker（`web/js/neural_worker.js`），不阻塞 UI 主线程，并内置查询级 LRU 缓存消除重复编码。
   - 词法引擎（`web/js/lexical_engine.js`）同时支持专属词典 MMSEG 分词与**零词典自动通用分词**，采用 **RRF（倒数排名融合）+ 强锚点门控 + 正反极性守卫**，跨领域免调参。
@@ -19,7 +19,7 @@
 - **多模型自动发现 + 全品牌 Vulkan GPU 启动器**：
   - `LoreBox_启动.bat` 自动扫描 `models\*.gguf`（单模型直启，多模型交互选择），支持 **NVIDIA / AMD / Radeon / Intel** Vulkan 显卡自动加速与纯 CPU 兜底，自动探测空闲端口并记录 PID，`LoreBox_停止.bat` 精准关闭当前实例。
 - **一键造卡带工具链（`tools/lorebox_pack.py`）**：
-  - 支持将任意 `.md` / `.txt` / `.html` / `.docx` / `.pdf` 文档自动按标题与代码块语义切片、增量 BGE int8 编码、自动抽取高频术语初稿并注册到 `web/packs/index.json`。
+  - 支持将任意 `.md` / `.txt` / `.html` / `.docx` / `.pdf` 文档自动按标题与代码块语义切片、增量 BGE int8 编码、自动抽取高频术语初稿并生成到 `knowledges/<知识库名称>/`。
 
 ## 目录结构
 
@@ -30,6 +30,8 @@
 ├── LoreBox_停止.bat              # 按 PID 精准停止本地模型服务
 ├── bin/                          # [不入库] llama-server.exe (Vulkan) 及运行库
 ├── models/                       # [不入库] 放入任意 *.gguf 本地模型（自动发现）
+├── knowledges/                   # 独立 RAG 知识库目录（即插即用，启动自动发现）
+│   └── 区块链部署与运维/          # 《区块链部署与运维》知识库（56 模块 / 3,579 条）
 ├── web/
 │   ├── index.html                # 全新极简前端壳（~6 KB）
 │   ├── css/app.css               # 现代双栏工作台样式（浅色/深色主题）
@@ -39,11 +41,7 @@
 │   │   ├── neural_client.js      # Worker 客户端 + 查询级 LRU 缓存
 │   │   ├── rag_solver.js         # Profile 驱动 RAG 编排 + 多轮记忆 + 增强 Markdown 渲染
 │   │   └── app.js                # 卡带热切换、rAF 节流流式对话、右侧证据/知识浏览器
-│   ├── assets/                   # ORT WASM 运行时、BGE ONNX 模型与词表
-│   └── packs/
-│       ├── index.json            # 已安装知识卡带注册表
-│       ├── blockchain-ops/       # 《区块链部署与运维》知识卡带（56 模块 / 3,579 条）
-│       └── lorebox-guide/        # 《知匣使用与架构指南》示例卡带（2 模块 / 27 条）
+│   └── assets/                   # ORT WASM 运行时、BGE ONNX 模型与词表
 ├── tools/
 │   ├── lorebox_pack.py           # 通用一键造卡带 CLI（支持增量编码）
 │   └── inspect_pack.py           # 卡带完整性与 BGE 编码一致性校验

@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 r"""
 LoreBox RAG v0.2 — 通用一键造卡带工具链 (lorebox-pack)
-将任意本地目录或文档（.md / .txt / .html / .docx / .pdf）转换为标准知识卡带：
-  web/packs/<pack_id>/
+将任意本地目录或文档（.md / .txt / .html / .docx / .pdf）转换为标准知识库文件夹：
+  knowledges/<知识库名称>/
     ├── manifest.json
     ├── profile.json
     ├── anchors.json         (自动基于词频提取术语初稿)
     ├── kb.json              (结构化切片，带章节面包屑与内容哈希)
     └── embeddings.int8.bin  (离线 BGE-small-zh int8 量化向量，支持增量复用)
-并自动注册到 web/packs/index.json。
+自动索引写入 web/knowledges_index.json，保持 knowledges/ 根目录零散落文件。
 
 最简用法：
   直接拖放文件夹到 LoreBox_导入知识库.bat，或运行：
@@ -27,7 +27,8 @@ from bs4 import BeautifulSoup
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS_DIR = os.path.join(BASE_DIR, "web", "assets")
-PACKS_DIR = os.path.join(BASE_DIR, "web", "packs")
+PACKS_DIR = os.path.join(BASE_DIR, "knowledges")
+INDEX_PATH = os.path.join(BASE_DIR, "web", "knowledges_index.json")
 VOCAB_PATH = os.path.join(ASSETS_DIR, "vocab.txt")
 ONNX_PATH = os.path.join(ASSETS_DIR, "bge_model_quantized.onnx")
 DIM = 512
@@ -311,6 +312,65 @@ def make_pack_id(raw_id, display_name):
     return f"pack-{short_h}"
 
 
+def safe_folder_name(name, fallback):
+    cleaned = re.sub(r'[<>:"/\\|?*]+', "_", (name or "").strip()).strip(". ")
+    return cleaned or fallback
+
+
+def sync_knowledge_index():
+    """自动扫描根目录 knowledges/*/manifest.json 并刷新 web/knowledges_index.json（保持 knowledges/ 无散落文件）"""
+    os.makedirs(PACKS_DIR, exist_ok=True)
+    idx_path = INDEX_PATH
+    old_default = ""
+    old_order = []
+    if os.path.exists(idx_path):
+        try:
+            with open(idx_path, "r", encoding="utf-8") as f:
+                old_reg = json.load(f)
+            old_default = old_reg.get("defaultPack", "")
+            old_order = [p.get("id") for p in old_reg.get("packs", []) if p.get("id")]
+        except Exception:
+            pass
+
+    found = {}
+    for entry_name in sorted(os.listdir(PACKS_DIR)):
+        pdir = os.path.join(PACKS_DIR, entry_name)
+        mpath = os.path.join(pdir, "manifest.json")
+        if not os.path.isdir(pdir) or not os.path.isfile(mpath):
+            continue
+        try:
+            with open(mpath, "r", encoding="utf-8") as f:
+                mf = json.load(f)
+            pid = mf.get("id") or entry_name
+            stats = mf.get("stats", {})
+            found[pid] = {
+                "id": pid,
+                "name": mf.get("name", pid),
+                "subtitle": mf.get("subtitle", ""),
+                "icon": mf.get("icon", "📚"),
+                "mode": mf.get("mode", "qa"),
+                "modules": int(stats.get("modules", 0)),
+                "items": int(stats.get("items", 0)),
+                "path": entry_name,
+            }
+        except Exception:
+            continue
+
+    ordered = []
+    for pid in old_order:
+        if pid in found:
+            ordered.append(found.pop(pid))
+    for pid in sorted(found.keys()):
+        ordered.append(found[pid])
+
+    valid_ids = {p["id"] for p in ordered}
+    default_pack = old_default if old_default in valid_ids else (ordered[0]["id"] if ordered else "")
+    reg = {"schemaVersion": 2, "defaultPack": default_pack, "packs": ordered}
+    with open(idx_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(reg, f, ensure_ascii=False, indent=2)
+    return reg
+
+
 def main():
     parser = argparse.ArgumentParser(description="LoreBox RAG v0.2 通用知识卡带一键打包工具")
     parser.add_argument("source", nargs="?", default="", help="源文档文件或文件夹路径（位置参数，可替代 --input）")
@@ -321,7 +381,13 @@ def main():
     parser.add_argument("--icon", default="📚", help="卡带图标 Emoji")
     parser.add_argument("--mode", default="qa", choices=["qa", "exam"], help="默认工作模式: qa 或 exam")
     parser.add_argument("--chunk-size", type=int, default=480, help="单条切片最大字符数（默认 480）")
+    parser.add_argument("--sync-only", action="store_true", help="仅扫描 knowledges/ 目录并刷新 web/knowledges_index.json")
     args = parser.parse_args()
+
+    if args.sync_only:
+        reg = sync_knowledge_index()
+        print(f"[OK] 已自动同步 web/knowledges_index.json，共发现 {len(reg['packs'])} 个知识库")
+        return
 
     input_path = (args.input or args.source or "").strip().strip('"')
     if not input_path:
@@ -331,6 +397,7 @@ def main():
     base_label = os.path.splitext(os.path.basename(os.path.normpath(input_path)))[0] or "未命名知识库"
     pack_name = args.name.strip() or base_label
     pack_id = make_pack_id(args.id, pack_name)
+    folder_name = safe_folder_name(pack_name, pack_id)
     args.name = pack_name
 
     files = collect_source_files(input_path)
@@ -338,7 +405,7 @@ def main():
         print(f"[错误] 未在 {input_path} 找到支持的文档 (.md/.txt/.html/.docx/.pdf)")
         sys.exit(1)
 
-    pack_dir = os.path.join(PACKS_DIR, pack_id)
+    pack_dir = os.path.join(PACKS_DIR, folder_name)
     os.makedirs(pack_dir, exist_ok=True)
 
     # 加载已有向量哈希缓存以支持增量编码
@@ -493,34 +560,11 @@ def main():
     with open(os.path.join(pack_dir, "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
-    # 更新 web/packs/index.json 注册表
-    idx_path = os.path.join(PACKS_DIR, "index.json")
-    if os.path.exists(idx_path):
-        with open(idx_path, "r", encoding="utf-8") as f:
-            reg = json.load(f)
-    else:
-        reg = {"schemaVersion": 2, "defaultPack": pack_id, "packs": []}
+    # 同步刷新 web/knowledges_index.json 注册表
+    sync_knowledge_index()
 
-    entry = {
-        "id": pack_id,
-        "name": manifest["name"],
-        "subtitle": manifest["subtitle"],
-        "icon": manifest["icon"],
-        "mode": manifest["mode"],
-        "modules": len(modules),
-        "items": len(items),
-        "path": pack_id,
-    }
-    packs_list = [p for p in reg.get("packs", []) if p.get("id") != pack_id]
-    packs_list.append(entry)
-    reg["packs"] = packs_list
-    if not reg.get("defaultPack"):
-        reg["defaultPack"] = pack_id
-    with open(idx_path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(reg, f, ensure_ascii=False, indent=2)
-
-    print(f"[OK] 卡带构建完成: web/packs/{pack_id}/ ({len(items)} 条, SHA256={vec_sha})")
-    print(f"[OK] 已自动注册到 web/packs/index.json，刷新浏览器即可热切换！")
+    print(f"[OK] 知识库构建完成: knowledges/{folder_name}/ ({len(items)} 条, SHA256={vec_sha})")
+    print(f"[OK] 已自动注册到 web/knowledges_index.json，刷新浏览器即可热切换！")
 
 
 if __name__ == "__main__":

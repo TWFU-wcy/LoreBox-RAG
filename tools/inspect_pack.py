@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 LoreBox RAG v0.2 — 卡带健康检查与向量一致性校验脚本
-校验 web/packs/index.json 中注册的所有卡带：
+校验 knowledge/index.json 中注册的所有卡带：
   1. manifest.json / kb.json / embeddings.int8.bin 完整性
   2. 条目数与 int8 向量行数 100% 严格对齐
   3. 使用本地 BGE ONNX 模型抽检第 0 条文本的编码余弦一致性 (>= 0.90)
@@ -13,11 +13,11 @@ import numpy as np
 import onnxruntime as ort
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lorebox_pack import ASSETS_DIR, PACKS_DIR, VOCAB_PATH, ONNX_PATH, load_vocab, encode_texts
+from lorebox_pack import ASSETS_DIR, PACKS_DIR, INDEX_PATH, VOCAB_PATH, ONNX_PATH, load_vocab, encode_texts
 
 
 def main():
-    idx_path = os.path.join(PACKS_DIR, "index.json")
+    idx_path = INDEX_PATH
     if not os.path.exists(idx_path):
         print(f"[FAIL] 未找到卡带注册表: {idx_path}")
         sys.exit(1)

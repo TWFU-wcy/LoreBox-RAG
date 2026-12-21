@@ -15,7 +15,7 @@ LoreBox RAG 采用**单二进制本地模型服务 + 浏览器端 Web Worker 向
 |  +-- web/js/lexical_engine.js (通用词法检索、零词典退化、RRF 混合融合) |
 |  +-- web/js/neural_client.js  (Worker 客户端 + 64 条查询级 LRU 缓存)   |
 |  +-- web/js/neural_worker.js  (独立线程 ORT WASM SIMD + BGE int8 检索) |
-|  +-- web/packs/<pack_id>/     (按需热加载的知识卡带，无需重启服务)     |
+|  +-- knowledges/<名称>/       (独立根目录知识库，经 web/knowledges 挂载)|
 +-----------------------------------+------------------------------------+
                                     | 同源 HTTP (/health, /v1/chat/completions SSE)
                                     v
@@ -27,9 +27,9 @@ LoreBox RAG 采用**单二进制本地模型服务 + 浏览器端 Web Worker 向
 +------------------------------------------------------------------------+
 ```
 
-## 2. 知识卡带标准格式（`web/packs/<pack_id>/`）
+## 2. 独立知识库标准格式（`knowledges/<知识库名称>/`）
 
-所有知识库均解耦为独立卡带目录，并在 `web/packs/index.json` 中注册：
+所有知识库均独立存放在根目录 `knowledges/` 下（与 `models/` 并列，目录内只放知识库文件夹，启动时自动扫描并刷新 `web/knowledges_index.json`）：
 
 | 文件 | 作用 |
 | :--- | :--- |
@@ -55,5 +55,5 @@ LoreBox RAG 采用**单二进制本地模型服务 + 浏览器端 Web Worker 向
 
 - **`LoreBox_启动.bat`**：自动扫描 `models\*.gguf`（多模型时提供编号选择）；通过 `llama-server.exe --list-devices` 探测 NVIDIA / AMD / Radeon / Intel Vulkan 显卡显存并分级卸载（`>= 6500 MB` 用 `-ngl 99`，`3500~6499 MB` 用 `-ngl 18`，否则纯 CPU `-ngl 0`）；自动探测 `8787~8795` 空闲端口并将进程 PID 写入 `%TEMP%\lorebox_server.pid`。
 - **`LoreBox_停止.bat`**：优先按 `%TEMP%\lorebox_server.pid` 精准关闭当前实例，避免误杀其他进程。
-- **`LoreBox_导入知识库.bat` + `tools/lorebox_pack.py`**：支持鼠标拖放文件/文件夹或双击弹窗选目录，自动解析 `.md` / `.txt` / `.html` / `.docx` / `.pdf`，按文本哈希增量计算 BGE `int8` 向量、自动抽取高频术语并注册到 `web/packs/index.json`。
+- **`LoreBox_导入知识库.bat` + `tools/lorebox_pack.py`**：支持鼠标拖放文件/文件夹或双击弹窗选目录，自动解析 `.md` / `.txt` / `.html` / `.docx` / `.pdf`，按文本哈希增量计算 BGE `int8` 向量、自动抽取高频术语并生成到 `knowledges/<知识库名称>/`。
 - **`tools/inspect_pack.py` & `tests/test_lorebox_v2.js`**：分别负责校验所有已安装卡带的向量维度/一致性，以及词法检索、RRF、Markdown 渲染与前端结构回归测试。
