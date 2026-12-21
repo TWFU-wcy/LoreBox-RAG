@@ -24,7 +24,7 @@ STORE_EXTS = {".gguf", ".bin", ".onnx", ".zip", ".7z", ".png", ".jpg", ".jpeg", 
 README_BEFORE_USE_TEXT = "\r\n".join([
     "====================================================================",
     "                  知匣 LoreBox RAG v0.3 · 使用前请看",
-    "                        由 @TWFU_wcy 制作",
+    "                        由 @TWFU-wcy 制作",
     "                 GitHub: https://github.com/TWFU-wcy",
     "====================================================================",
     "",
