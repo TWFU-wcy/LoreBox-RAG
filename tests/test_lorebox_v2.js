@@ -1,4 +1,4 @@
-// LoreBox RAG v0.2 全面单元测试与卡带完整性校验套件
+// LoreBox RAG v0.3 全面单元测试与卡带完整性校验套件
 const fs = require("fs");
 const path = require("path");
 const { createLexicalEngine } = require("../web/js/lexical_engine.js");
@@ -142,4 +142,4 @@ assert(m3Msg[1].content.includes("【本大题补充背景/日志】") && m3Msg[
 const qDeploy = lexOps.search("FISCO BCOS 控制台 console 部署合约 CreditRecord deploy 命令", { maxResults: 5 });
 assert(qDeploy.results.some((r) => /deploy\s+</i.test(r.item.text || "")), "console deploy command retrieved from KB");
 
-console.log("[ALL 11 LOREBOX V0.2 TESTS PASSED]");
+console.log("[ALL 11 LOREBOX V0.3 TESTS PASSED]");

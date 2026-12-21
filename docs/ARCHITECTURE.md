@@ -1,6 +1,6 @@
-# LoreBox RAG（知匣）v0.2 系统架构与模块详解
+# LoreBox RAG（知匣）v0.3 系统架构与模块详解
 
-本文档对应 `D:\Project\知匣LoreBox RAG` 的 **v0.2 通用本地底座 + 可插拔知识卡带**架构。
+本文档对应 `D:\Project\知匣LoreBox RAG` 的 **v0.3 通用本地底座 + 可插拔知识卡带**架构。
 
 ## 1. 纯离线单机双层架构
 

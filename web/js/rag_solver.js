@@ -1,4 +1,4 @@
-// LoreBox RAG v0.2 — 通用 RAG 编排器 & 本地小模型流式客户端
+// LoreBox RAG v0.3 — 通用 RAG 编排器 & 本地小模型流式客户端
 // 支持：profile.json 驱动 Prompt、无卡带纯对话、多轮追问、动态上下文预算、选择题多路、大题拆问、完整安全 Markdown 渲染
 (function (root) {
   "use strict";

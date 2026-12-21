@@ -121,9 +121,9 @@ echo       地址：%URL%  [纯离线本机回环]
 
 set "PS_DEV="
 if defined DEV_NAME set "PS_DEV=,'--device','%DEV_NAME%'"
-powershell -NoProfile -Command "$p = Start-Process -FilePath '%BIN%' -ArgumentList '-m','%MODEL%','--path','%WEB%','--host','127.0.0.1','--port','%PORT%','-c','%CTX%','-ngl','%NGL%','-fa','auto'%PS_DEV% -WindowStyle Minimized -PassThru; Set-Content -Path '%PID_FILE%' -Value $p.Id" 2>nul
+powershell -NoProfile -Command "$p = Start-Process -FilePath '%BIN%' -ArgumentList '-m','%MODEL%','--path','%WEB%','--host','127.0.0.1','--port','%PORT%','-c','%CTX%','-np','1','-ctk','q8_0','-ctv','q8_0','-ngl','%NGL%','-fa','auto'%PS_DEV% -WindowStyle Minimized -PassThru; Set-Content -Path '%PID_FILE%' -Value $p.Id" 2>nul
 if not exist "%PID_FILE%" (
-    start "LoreBox_LlamaServer" /MIN "%BIN%" -m "%MODEL%" --path "%WEB%" --host 127.0.0.1 --port %PORT% -c %CTX% -ngl %NGL% %DEV_ARG% -fa auto
+    start "LoreBox_LlamaServer" /MIN "%BIN%" -m "%MODEL%" --path "%WEB%" --host 127.0.0.1 --port %PORT% -c %CTX% -np 1 -ctk q8_0 -ctv q8_0 -ngl %NGL% %DEV_ARG% -fa auto
 )
 
 echo [3/3] 正在等待模型加载就绪 [约 3~15 秒]...
@@ -148,7 +148,7 @@ if exist "%PID_FILE%" (
     if defined OLD_PID taskkill /F /PID !OLD_PID! >nul 2>nul
     del "%PID_FILE%" >nul 2>nul
 )
-powershell -NoProfile -Command "$p = Start-Process -FilePath '%BIN%' -ArgumentList '-m','%MODEL%','--path','%WEB%','--host','127.0.0.1','--port','%PORT%','-c','4096','-ngl','0' -WindowStyle Minimized -PassThru; Set-Content -Path '%PID_FILE%' -Value $p.Id" 2>nul
+powershell -NoProfile -Command "$p = Start-Process -FilePath '%BIN%' -ArgumentList '-m','%MODEL%','--path','%WEB%','--host','127.0.0.1','--port','%PORT%','-c','4096','-np','1','-ngl','0' -WindowStyle Minimized -PassThru; Set-Content -Path '%PID_FILE%' -Value $p.Id" 2>nul
 for /l %%i in (1,1,60) do (
     curl.exe -sf "%URL%/health" >nul 2>nul
     if !errorlevel!==0 (

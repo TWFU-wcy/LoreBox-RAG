@@ -1,11 +1,11 @@
-# LoreBox RAG（知匣）v0.2
+# LoreBox RAG（知匣）v0.3
 
 > **Cartridge-Style Offline Hybrid RAG Workbench** · 本地小模型底座 + 可热插拔 RAG 知识卡带工作台
 
 **LoreBox RAG（知匣）** 是一套面向断网/内网/隐私敏感环境的**纯离线、免安装、便携式本地大模型与 RAG 知识库插拔工作台**。  
 基于单机托管 `llama-server.exe`（Vulkan 全显卡 GPU 加速）与浏览器端 Web Worker ONNX Runtime Web（WASM SIMD）量化向量检索，在**零云端 API、零后端数据库依赖**的前提下，实现任意本地小模型切换、多学科/业务知识卡带秒级热插拔、毫秒级 RRF 混合召回与可点击证据溯源。
 
-## 核心特性（v0.2 通用底座架构）
+## 核心特性（v0.3 通用底座架构）
 
 - **底座与知识库彻底解耦（Cartridge-Style）**：
   - 前端已重构为极简模块化双栏工作台（`web/index.html` 仅 `~6 KB`），支持顶部下拉**秒级热切换知识卡带**（无需重启 `llama-server.exe`），并支持「无卡带 · 纯本地模型对话」模式。
@@ -27,11 +27,12 @@
 知匣LoreBox RAG/
 ├── LoreBox_启动.bat              # 多模型发现 + 全显卡 Vulkan 检测 + 空闲端口 + PID 记录
 ├── LoreBox_导入知识库.bat         # 拖放文件/文件夹或双击弹窗选目录，零命令一键制卡带
+├── LoreBox_打包带走.bat           # 交互式选择模型与知识库，一键生成 U 盘离线便携包
 ├── LoreBox_停止.bat              # 按 PID 精准停止本地模型服务
 ├── bin/                          # [不入库] llama-server.exe (Vulkan) 及运行库
 ├── models/                       # [不入库] 放入任意 *.gguf 本地模型（自动发现）
 ├── knowledges/                   # 独立 RAG 知识库目录（即插即用，启动自动发现）
-│   └── 区块链部署与运维/          # 《区块链部署与运维》知识库（56 模块 / 3,579 条）
+│   └── 区块链部署与运维/          # 《区块链部署与运维》知识库（56 模块 / 3,585 条）
 ├── web/
 │   ├── index.html                # 全新极简前端壳（~6 KB）
 │   ├── css/app.css               # 现代双栏工作台样式（浅色/深色主题）
@@ -44,11 +45,12 @@
 │   └── assets/                   # ORT WASM 运行时、BGE ONNX 模型与词表
 ├── tools/
 │   ├── lorebox_pack.py           # 通用一键造卡带 CLI（支持增量编码）
-│   └── inspect_pack.py           # 卡带完整性与 BGE 编码一致性校验
+│   ├── inspect_pack.py           # 卡带完整性与 BGE 编码一致性校验
+│   └── lorebox_export.py         # U 盘便携包打包 CLI（免压缩直写模型/向量）
 ├── tests/
-│   └── test_lorebox_v2.js        # 10 项核心引擎、Markdown 渲染与卡带完整性测试
+│   └── test_lorebox_v2.js        # 11 项核心引擎、Markdown 渲染与卡带完整性测试
 └── docs/
-    ├── ARCHITECTURE.md           # v0.2 架构与模块详解
+    ├── ARCHITECTURE.md           # v0.3 架构与模块详解
     └── ROADMAP.md                # 完成度与后续规划
 ```
 
