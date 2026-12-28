@@ -19,12 +19,11 @@
 ## 配置要求
 
 - **操作系统**：Windows 10 / 11（64 位），新版 Edge / Chrome 浏览器
-- **显卡与显存**（`LoreBox_启动.bat` 自动检测 NVIDIA / AMD / Intel Vulkan 加速）：
-  - 显存 `>= 6.5 GB`：自动开启 GPU 全层加速，运行 7B（Q4_K_M）流畅
-  - 显存 `3.5 ~ 6.5 GB`：自动进入 GPU + CPU 混合加速
-  - 无独显或显存 `< 3.5 GB`：自动回退纯 CPU 模式（可正常使用，速度较慢）
+- **显卡与显存**（`LoreBox_启动.bat` 自动检测 NVIDIA / AMD / Intel Vulkan 显卡，优先独显、同级选显存最大）：
+  - 按所选模型文件大小、层数与当前空闲显存自动估算 GPU 卸载层数（`-ngl`）与上下文长度（`-c 8192` 或 `4096`）；估算失败时回退旧版显存分级
+  - 无独显或空闲显存不足时自动回退纯 CPU 模式（`-c 4096`，可正常使用，速度较慢）
 - **内存**：运行 7B 模型建议 16 GB 及以上；轻量场景建议 8 GB 及以上
-- **Python 环境**：日常检索与对话**不需要 Python**；仅在本地用 `tools/lorebox_pack.py` 新建/重建知识库向量时需要 Python 3
+- **Python 环境**：日常检索与对话**不需要 Python**；仅在本地用 `tools/lorebox_pack.py` 新建/重建知识库向量时需要 Python 3，并提前执行 `pip install -r requirements.txt` 安装依赖
 
 ## 安装与启动
 
@@ -64,13 +63,21 @@
   - `BGE-small-zh` 512 维 int8 量化向量推理运行在独立 Web Worker（`web/js/neural_worker.js`），内置查询级 LRU 缓存避免重复编码。
   - 词法引擎（`web/js/lexical_engine.js`）支持专属词典 MMSEG 分词与**零词典自动通用分词**，结合 **RRF（倒数排名融合）+ 强锚点门控 + 正反极性守卫**。
 - **通用对话与结构化问答兼备**：
-  - 支持动态上下文安全护栏（适配 `-c 8192`）、流式 Markdown / 代码块 / 表格渲染，以及点击 `[证据k]` 直达右侧原文卡片。
+  - 支持从服务端 `/props` 读取实际上下文（拿不到时回退 `4096`），动态缩放证据预算与 `max_tokens`、流式 Markdown / 代码块 / 表格渲染，以及点击 `[证据k]` 直达右侧原文卡片。
 - **多模型自动发现 + 全品牌 Vulkan GPU 启动器**：
   - 自动扫描 `models\*.gguf`（单模型直启，多模型交互选择），自动探测空闲端口并记录 PID。
 - **一键生成知识库工具链（`tools/lorebox_pack.py`）**：
   - 支持将 `.md` / `.txt` / `.html` / `.docx` / `.pdf` 文档自动按标题与代码块切片、增量 BGE int8 编码、抽取高频术语初稿并生成到 `knowledges/<知识库名称>/`。
 
 ## 导入你自己的知识库
+
+> **环境依赖（仅导入时需要，日常问答不需要）**：请先安装 Python 3，并在仓库根目录执行：
+> ```powershell
+> pip install -r requirements.txt
+> ```
+> - **核心依赖**（必须）：`numpy`、`onnxruntime`、`beautifulsoup4`（用于切片、HTML 解析和离线 BGE 向量编码）
+> - **可选依赖**（按需）：`python-docx`（导入 `.docx` 时需要）、`pypdf`（导入 `.pdf` 时需要）
+> - 若网络较慢，可追加国内镜像源：`-i https://pypi.tuna.tsinghua.edu.cn/simple`
 
 - **方式一（拖拽导入）**：把任意文件夹或文档（`.md` / `.txt` / `.docx` / `.pdf` / `.html`）直接拖到 `LoreBox_导入知识库.bat` 图标上松手，回车即可完成切片、编码并注册。
 - **方式二（双击选目录）**：双击 `LoreBox_导入知识库.bat`，在弹窗中选择目标目录并按提示确认。
@@ -120,7 +127,8 @@ LoreBox_RAG/
 │   ├── ARCHITECTURE.md           # 架构与模块详解
 │   └── ROADMAP.md                # 完成度与后续规划
 ├── LICENSE                       # MIT License (Copyright (c) 2026 @TWFU-wcy)
-└── THIRD_PARTY_NOTICES.md        # 第三方组件与模型许可说明
+├── THIRD_PARTY_NOTICES.md        # 第三方组件与模型许可说明
+└── requirements.txt              # 导入知识库工具链所需的 Python 依赖清单
 ```
 
 ## 开源许可

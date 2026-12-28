@@ -74,21 +74,44 @@ for /l %%p in (8787,1,8795) do (
 if not defined PORT set "PORT=8787"
 set "URL=http://127.0.0.1:%PORT%"
 
-rem 3. 全品牌 Vulkan GPU 检测
+rem 3. 全品牌 Vulkan GPU 智能选卡（优先独显，同级选显存最大；解析不到显存时回退首张匹配卡）
 set "NGL=0"
 set "DEV_NAME="
 set "DEV_ARG="
+set "DEV_LABEL="
+set "DEV_TIER="
 set "VRAM="
 set "VK_VRAM="
+set "VK_VRAM_FREE="
+set "VRAM_FREE="
+set "MODEL_MB="
+set "MODEL_LAYERS="
+set "EST_MODE="
+set "EST_REASON="
 set "GPU_DESC=纯 CPU 兜底模式"
+set "LB_DEVS_FILE=%TEMP%\lorebox_devs.txt"
+set "LB_OUT_FILE=%TEMP%\lorebox_gpu_cfg.txt"
+if exist "%LB_OUT_FILE%" del "%LB_OUT_FILE%" >nul 2>nul
 
-"%BIN%" --list-devices > "%TEMP%\lorebox_devs.txt" 2>nul
-if not exist "%TEMP%\lorebox_devs.txt" goto :gotdev
+"%BIN%" --list-devices > "%LB_DEVS_FILE%" 2>nul
+if not exist "%LB_DEVS_FILE%" goto :gotdev
 chcp 936 >nul
-for /f "tokens=1* delims=:" %%a in ('findstr /I "NVIDIA AMD Radeon Intel Vulkan" "%TEMP%\lorebox_devs.txt" ^| findstr /I /V "CPU"') do (
+powershell -NoProfile -Command "$lines = Get-Content -LiteralPath $env:LB_DEVS_FILE -ErrorAction SilentlyContinue; $cands = @(); $idx = 0; foreach ($ln in $lines) { if ($ln -match '^\s*([A-Za-z0-9_-]+)\s*:\s*(.+)$') { $id = $matches[1].Trim(); $desc = $matches[2].Trim(); if (($desc -match 'NVIDIA|AMD|Radeon|Intel|Vulkan') -and ($desc -notmatch '\bCPU\b')) { $tot = 0; $fr = 0; if ($desc -match '(\d+)\s*(MiB|MB|GiB|GB)\s*free') { $fr = [int]$matches[1]; if ($matches[2] -match '^G') { $fr = $fr * 1024 } }; if ($desc -match '\(\s*(\d+)\s*(MiB|MB|GiB|GB)') { $tot = [int]$matches[1]; if ($matches[2] -match '^G') { $tot = $tot * 1024 } } elseif ($desc -match '(\d+)\s*(MiB|MB|GiB|GB)') { $tot = [int]$matches[1]; if ($matches[2] -match '^G') { $tot = $tot * 1024 } }; $tier = 1; if (($desc -match 'NVIDIA|GeForce|RTX|GTX|Quadro|Tesla') -or ($desc -match 'Radeon\s+(RX|PRO|VII|R[579]\b)|FirePro|Instinct') -or ($desc -match 'Arc\s+[AB]\d+|Arc\s+Pro')) { $tier = 2 }; $label = ($desc -replace '\s*\([^)]*\)\s*$', '').Trim(); $cands += [PSCustomObject]@{ Id=$id; Label=$label; Tier=$tier; Tot=$tot; Free=$fr; Idx=$idx }; $idx++ } } }; if ($cands.Count -gt 0) { $hasVram = @($cands | Where-Object { $_.Tot -gt 0 }).Count -gt 0; if ($hasVram) { $best = $cands | Sort-Object @{Expression='Tier';Descending=$true}, @{Expression='Tot';Descending=$true}, @{Expression='Idx';Descending=$false} | Select-Object -First 1 } else { $best = $cands[0] }; $out = @(); $out += ('DEV_NAME=' + $best.Id); $out += ('DEV_LABEL=' + $best.Label); $out += ('DEV_TIER=' + $best.Tier); if ($best.Tot -gt 0) { $out += ('VK_VRAM=' + $best.Tot) }; if ($best.Free -gt 0) { $out += ('VK_VRAM_FREE=' + $best.Free) }; [System.IO.File]::WriteAllLines($env:LB_OUT_FILE, $out, [System.Text.Encoding]::GetEncoding(936)) }" >nul 2>nul
+if exist "%LB_OUT_FILE%" (
+    for /f "usebackq tokens=1* delims==" %%a in ("%LB_OUT_FILE%") do set "%%a=%%b"
+    del "%LB_OUT_FILE%" >nul 2>nul
+)
+if defined DEV_NAME (
+    set "DEV_ARG=--device !DEV_NAME!"
+    goto :gotdev
+)
+
+rem PowerShell 不可用或解析失败时，回退原有首张匹配设备逻辑
+for /f "tokens=1* delims=:" %%a in ('findstr /I "NVIDIA AMD Radeon Intel Vulkan" "%LB_DEVS_FILE%" ^| findstr /I /V "CPU"') do (
     set "DEV_NAME=%%a"
     set "DEV_NAME=!DEV_NAME: =!"
     set "DEV_ARG=--device !DEV_NAME!"
+    set "DEV_LABEL=%%b"
     for /f "tokens=2 delims=(" %%m in ("%%b") do (
         for /f "tokens=1 delims= " %%v in ("%%m") do set "VK_VRAM=%%v"
     )
@@ -96,51 +119,100 @@ for /f "tokens=1* delims=:" %%a in ('findstr /I "NVIDIA AMD Radeon Intel Vulkan"
 )
 
 :gotdev
-if exist "%TEMP%\lorebox_devs.txt" del "%TEMP%\lorebox_devs.txt" >nul 2>nul
+if exist "%LB_DEVS_FILE%" del "%LB_DEVS_FILE%" >nul 2>nul
 
-set "NVSMI="
-where nvidia-smi >nul 2>nul && set "NVSMI=nvidia-smi"
-if not defined NVSMI if exist "%ProgramFiles%\NVIDIA Corporation\NVSMI\nvidia-smi.exe" set "NVSMI=%ProgramFiles%\NVIDIA Corporation\NVSMI\nvidia-smi.exe"
-set "VRAM_FREE="
-if defined NVSMI (
-    "%NVSMI%" --query-gpu=memory.total --format=csv,noheader,nounits > "%TEMP%\lorebox_vram.txt" 2>nul
-    if exist "%TEMP%\lorebox_vram.txt" (
-        set /p VRAM=<"%TEMP%\lorebox_vram.txt"
-        del "%TEMP%\lorebox_vram.txt" >nul 2>nul
+rem 仅在选中 NVIDIA 显卡且 Vulkan 未返回总显存或空闲显存时查询 nvidia-smi
+set "NEED_NVSMI=0"
+if defined DEV_LABEL (
+    echo(!DEV_LABEL!| findstr /I "NVIDIA" >nul 2>nul
+    if not errorlevel 1 (
+        if not defined VK_VRAM set "NEED_NVSMI=1"
+        if not defined VK_VRAM_FREE set "NEED_NVSMI=1"
     )
-    "%NVSMI%" --query-gpu=memory.free --format=csv,noheader,nounits > "%TEMP%\lorebox_vram_free.txt" 2>nul
-    if exist "%TEMP%\lorebox_vram_free.txt" (
-        set /p VRAM_FREE=<"%TEMP%\lorebox_vram_free.txt"
-        del "%TEMP%\lorebox_vram_free.txt" >nul 2>nul
+)
+if "%NEED_NVSMI%"=="1" (
+    set "NVSMI="
+    where nvidia-smi >nul 2>nul && set "NVSMI=nvidia-smi"
+    if not defined NVSMI if exist "%ProgramFiles%\NVIDIA Corporation\NVSMI\nvidia-smi.exe" set "NVSMI=%ProgramFiles%\NVIDIA Corporation\NVSMI\nvidia-smi.exe"
+    if defined NVSMI (
+        if not defined VK_VRAM (
+            "!NVSMI!" --query-gpu=memory.total --format=csv,noheader,nounits > "%TEMP%\lorebox_vram.txt" 2>nul
+            if exist "%TEMP%\lorebox_vram.txt" (
+                set /p VRAM=<"%TEMP%\lorebox_vram.txt"
+                del "%TEMP%\lorebox_vram.txt" >nul 2>nul
+            )
+        )
+        if not defined VK_VRAM_FREE (
+            "!NVSMI!" --query-gpu=memory.free --format=csv,noheader,nounits > "%TEMP%\lorebox_vram_free.txt" 2>nul
+            if exist "%TEMP%\lorebox_vram_free.txt" (
+                set /p VRAM_FREE=<"%TEMP%\lorebox_vram_free.txt"
+                del "%TEMP%\lorebox_vram_free.txt" >nul 2>nul
+            )
+        )
     )
 )
 if not defined VRAM if defined VK_VRAM set "VRAM=!VK_VRAM!"
+if not defined VRAM_FREE if defined VK_VRAM_FREE set "VRAM_FREE=!VK_VRAM_FREE!"
 
-if defined VRAM (
-    set "VRAM=!VRAM: =!"
-    set /a VRAM_NUM=!VRAM! 2>nul
-    if !VRAM_NUM! GEQ 6500 (
-        set "NGL=99"
-        set "GPU_DESC=GPU 全层加速 - 显存 !VRAM_NUM! MB"
-    ) else if !VRAM_NUM! GEQ 3500 (
-        set "NGL=18"
-        set "GPU_DESC=GPU+CPU 混合加速 - 显存 !VRAM_NUM! MB"
-    )
+rem 4. 按模型文件总大小、GGUF 层数与空闲显存保守估算 -ngl 和 -c；估算失败时回退原有显存分级
+set "LB_MODEL_PATH=%MODEL%"
+set "LB_VRAM_TOTAL=%VRAM%"
+set "LB_VRAM_FREE=%VRAM_FREE%"
+set "LB_EST_FILE=%TEMP%\lorebox_est_cfg.txt"
+if exist "%LB_EST_FILE%" del "%LB_EST_FILE%" >nul 2>nul
+powershell -NoProfile -Command "$mp = $env:LB_MODEL_PATH; $tot = 0; $fr = 0; [int]::TryParse(($env:LB_VRAM_TOTAL -replace '\s',''), [ref]$tot) | Out-Null; [int]::TryParse(($env:LB_VRAM_FREE -replace '\s',''), [ref]$fr) | Out-Null; $modelMb = 0; $layers = 0; if ($mp -and (Test-Path -LiteralPath $mp)) { $fi = Get-Item -LiteralPath $mp; $totalBytes = [int64]0; if ($fi.Name -match '^(.*)-\d{5}-of-(\d{5})\.gguf$') { $pref = $matches[1]; $pat = $pref + '-*-of-' + $matches[2] + '.gguf'; foreach ($s in (Get-ChildItem -LiteralPath $fi.DirectoryName -Filter $pat -ErrorAction SilentlyContinue)) { $totalBytes += [int64]$s.Length } } else { $totalBytes = [int64]$fi.Length }; $modelMb = [int][math]::Ceiling($totalBytes / 1048576.0); try { $fs = [System.IO.File]::OpenRead($mp); $buf = New-Object byte[] 8192; $n = $fs.Read($buf, 0, 8192); $fs.Close(); $asc = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n); $ix = $asc.IndexOf('.block_count'); if ($ix -ge 0) { $off = $ix + 12; if ($off + 8 -le $n) { $vt = [BitConverter]::ToUInt32($buf, $off); $val = 0; if ($vt -eq 4) { $val = [int][BitConverter]::ToUInt32($buf, $off + 4) } elseif ($vt -eq 10 -and ($off + 12 -le $n)) { $val = [int][BitConverter]::ToUInt64($buf, $off + 4) }; if ($val -ge 8 -and $val -le 160) { $layers = $val } } } } catch {} }; if ($modelMb -gt 0 -and $layers -eq 0) { if ($modelMb -le 2200) { $layers = 24 } else { $layers = 28 } }; $effFree = $fr; if ($effFree -le 0 -and $tot -gt 0) { $effFree = [int][math]::Floor($tot * 0.85) }; $out = @(); $out += ('MODEL_MB=' + $modelMb); $out += ('MODEL_LAYERS=' + $layers); if ($modelMb -gt 0 -and $tot -gt 0 -and $effFree -gt 0) { if ($effFree -ge ($modelMb + 1400)) { $ngl = 99; $ctx = 8192; $rsn = 'auto_full_8k' } elseif ($effFree -ge ($modelMb + 950)) { $ngl = 99; $ctx = 4096; $rsn = 'auto_full_4k' } else { $ctx = 4096; $avail = $effFree - 950; if ($avail -lt 600) { $ngl = 0; $rsn = 'auto_cpu' } else { $est = [int][math]::Floor(($avail / [double]$modelMb) * $layers * 0.85); $ngl = [math]::Max(0, [math]::Min($layers - 1, $est)); $rsn = 'auto_partial' } }; $out += 'EST_MODE=auto'; $out += ('EST_REASON=' + $rsn); $out += ('NGL=' + $ngl); $out += ('CTX=' + $ctx); $out += ('EFF_FREE=' + $effFree) } else { $out += 'EST_MODE=fallback' }; [System.IO.File]::WriteAllLines($env:LB_EST_FILE, $out, [System.Text.Encoding]::GetEncoding(936))" >nul 2>nul
+if exist "%LB_EST_FILE%" (
+    for /f "usebackq tokens=1* delims==" %%a in ("%LB_EST_FILE%") do set "%%a=%%b"
+    del "%LB_EST_FILE%" >nul 2>nul
 )
+
+if "!EST_MODE!"=="auto" (
+    if "!EST_REASON!"=="auto_full_8k" set "GPU_DESC=GPU 全层加速 [按模型与空闲显存估算]"
+    if "!EST_REASON!"=="auto_full_4k" set "GPU_DESC=GPU 全层加速 [空闲显存偏紧，自动降上下文至 4096]"
+    if "!EST_REASON!"=="auto_partial" set "GPU_DESC=GPU+CPU 混合加速 [按模型与空闲显存估算卸载 !NGL!/!MODEL_LAYERS! 层]"
+    if "!EST_REASON!"=="auto_cpu" set "GPU_DESC=纯 CPU 兜底模式 [空闲显存不足]"
+) else (
+    rem 估算失败时回退原有显存分级
+    if defined VRAM (
+        set "VRAM=!VRAM: =!"
+        set /a VRAM_NUM=!VRAM! 2>nul
+        if !VRAM_NUM! GEQ 6500 (
+            set "NGL=99"
+            set "GPU_DESC=GPU 全层加速 [旧版显存分级]"
+        ) else if !VRAM_NUM! GEQ 3500 (
+            set "NGL=18"
+            set "GPU_DESC=GPU+CPU 混合加速 [旧版显存分级]"
+        )
+    )
+    if defined VRAM_FREE (
+        set "VRAM_FREE=!VRAM_FREE: =!"
+        set /a VRAM_FREE_NUM=!VRAM_FREE! 2>nul
+        if !NGL!==99 if !VRAM_FREE_NUM! LSS 6500 set "CTX=4096"
+    )
+    if !NGL!==0 set "CTX=4096"
+)
+
+set "TIER_TAG="
+if "!DEV_TIER!"=="2" set "TIER_TAG=[独显] "
+if "!DEV_TIER!"=="1" set "TIER_TAG=[核显/其他] "
+set "VRAM_INFO="
+if defined VRAM set "VRAM_INFO=总显存 !VRAM! MB"
 if defined VRAM_FREE (
-    set "VRAM_FREE=!VRAM_FREE: =!"
-    set /a VRAM_FREE_NUM=!VRAM_FREE! 2>nul
-    if !NGL!==99 if !VRAM_FREE_NUM! LSS 6500 (
-        set "CTX=4096"
-        set "GPU_DESC=GPU 全层加速 - 显存 !VRAM_NUM! MB / 空闲 !VRAM_FREE_NUM! MB"
-    ) else if !NGL!==99 (
-        set "GPU_DESC=GPU 全层加速 - 显存 !VRAM_NUM! MB / 空闲 !VRAM_FREE_NUM! MB"
-    )
+    if defined VRAM_INFO (set "VRAM_INFO=!VRAM_INFO! / 空闲 !VRAM_FREE! MB") else (set "VRAM_INFO=空闲 !VRAM_FREE! MB")
+) else if defined EFF_FREE (
+    if defined VRAM_INFO set "VRAM_INFO=!VRAM_INFO! / 估算空闲 !EFF_FREE! MB"
 )
-
 echo [2/3] 正在启动知匣 LoreBox RAG 底座：
-echo       模型：%MODEL%
-echo       加速：%GPU_DESC% %DEV_ARG%  上下文：-c %CTX%
+if defined MODEL_MB (
+    echo       模型：%MODEL% [约 !MODEL_MB! MB / !MODEL_LAYERS! 层]
+) else (
+    echo       模型：%MODEL%
+)
+if defined DEV_NAME (
+    if defined VRAM_INFO (echo       选卡：!DEV_NAME! - !TIER_TAG!!DEV_LABEL! [!VRAM_INFO!]) else (echo       选卡：!DEV_NAME! - !TIER_TAG!!DEV_LABEL!)
+)
+echo       加速：%GPU_DESC%
+echo       参数：-ngl !NGL!  -c !CTX!  -np 1  -ctk q8_0  -ctv q8_0  -fa auto !DEV_ARG!
 echo       地址：%URL%  [纯离线本机回环]
 
 set "PS_DEV="

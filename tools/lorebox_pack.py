@@ -434,7 +434,11 @@ def main():
         base_name = os.path.splitext(os.path.basename(fpath))[0]
         mod_id = f"mod-{f_idx + 1}"
         mod_title = f"文档 {f_idx + 1}：{base_name}"
-        raw_text, _ = read_document_text(fpath)
+        try:
+            raw_text, _ = read_document_text(fpath)
+        except RuntimeError as e:
+            print(f"[错误] {e}")
+            sys.exit(1)
         if not raw_text.strip():
             continue
         raw_chunks = chunk_markdown(raw_text, mod_id, mod_title, max_chars=args.chunk_size)

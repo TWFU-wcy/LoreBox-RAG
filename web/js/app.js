@@ -113,7 +113,7 @@
   var selectedEvidenceIdx = -1;
   var quickSearchTimer = null;
 
-  var solver = createRagSolver({ baseUrl: "", contextWindow: 8192 });
+  var solver = createRagSolver({ baseUrl: "", contextWindow: 4096 });
   var neural = createNeuralClient({
     workerUrl: "./js/neural_worker.js",
     onStatusChange: function (cls, text) {
@@ -524,6 +524,9 @@
     llmLoading = !!st.loading;
     if (st.ok) {
       setStatusItem(llmStatus, "ready", st.model || "本地模型就绪");
+      if (llmStatus) {
+        llmStatus.title = "本地 llama-server 推理服务（上下文 " + (st.contextWindow || 4096) + "）";
+      }
     } else if (st.loading) {
       setStatusItem(llmStatus, "loading", "模型加载中");
       setTimeout(refreshLlmHealth, 2000);
@@ -1362,7 +1365,6 @@
         var doneSub = await solver.solveEssayStepByStep({
           ragResult: subRag,
           profile: currentProfile,
-          maxTokensPerSub: 720,
           isStale: function () { return mySeq !== activeRunSeq; },
           onSubStart: function (cur, total) {
             if (mySeq !== activeRunSeq) return;
@@ -1388,7 +1390,7 @@
         lexicalEngine,
         neuralMode ? neural : null,
         currentItems,
-        { maxEvidence: 6, anchorsConfig: currentAnchors }
+        { anchorsConfig: currentAnchors }
       );
       if (mySeq !== activeRunSeq) return;
       negEl.hidden = !ragRes.isNegated;

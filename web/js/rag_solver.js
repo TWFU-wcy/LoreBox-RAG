@@ -23,7 +23,9 @@
   function createRagSolver(opts) {
     opts = opts || {};
     var baseUrl = opts.baseUrl || "";
-    var contextWindow = opts.contextWindow || 8192;
+    var contextWindow = (typeof opts.contextWindow === "number" && isFinite(opts.contextWindow) && opts.contextWindow >= 1024)
+      ? Math.floor(opts.contextWindow)
+      : 4096;
     var currentAbort = null;
     var activeRunId = 0;
     var loadedModelName = "local-llm";
@@ -316,11 +318,37 @@
       return Math.ceil(nonAscii * 0.85 + ascii * 0.32);
     }
 
+    function trimEvidenceToFit(sysText, otherUserText, evList, minOutTokens) {
+      if (!evList || !evList.length) return [];
+      var reserve = (minOutTokens || 384) + 180;
+      var maxEvTokens = contextWindow - estimateTokens(sysText) - estimateTokens(otherUserText) - reserve;
+      if (maxEvTokens <= 60) return [];
+      var kept = [];
+      var used = 0;
+      for (var i = 0; i < evList.length; i++) {
+        var ev = evList[i];
+        var label = ev.from ? ("[证据" + ev.evidenceId + " · 来自" + ev.from + "] ") : ("[证据" + ev.evidenceId + "] ");
+        var line = label + (ev.snippet || "");
+        var t = estimateTokens(line) + 2;
+        if (used + t <= maxEvTokens) {
+          kept.push(line);
+          used += t;
+        } else if (kept.length === 0 && maxEvTokens > 200) {
+          var allowedChars = Math.max(80, Math.floor((maxEvTokens - 20) / 0.9));
+          kept.push(label + String(ev.snippet || "").slice(0, allowedChars) + "...");
+          break;
+        } else {
+          break;
+        }
+      }
+      return kept;
+    }
+
     async function collectRagEvidence(rawInput, engine, neuralEngine, indexItems, optsArg) {
       optsArg = optsArg || {};
-      var maxEvidence = optsArg.maxEvidence || 6;
+      var maxEvidence = optsArg.maxEvidence || (contextWindow >= 8192 ? 8 : 5);
       var anchorsConfig = optsArg.anchorsConfig || null;
-      var charBudget = optsArg.charBudget || (contextWindow >= 8192 ? 3200 : 2200);
+      var charBudget = optsArg.charBudget || (contextWindow >= 8192 ? 4500 : (contextWindow >= 6144 ? 3000 : 1800));
       var parsed = engine.parseQuestionOptions(rawInput);
       var queries = [];
       var queryLabels = [];
@@ -368,7 +396,10 @@
 
       function tryAdd(r, fromLabel) {
         if (!r || seenIdx[r.idx]) return false;
-        var snip = formatEvidenceSnippet(r.item, 440);
+        var snipMax = contextWindow >= 8192
+          ? ((r.item && r.item.stype === "code") ? 760 : 640)
+          : 420;
+        var snip = formatEvidenceSnippet(r.item, snipMax);
         if (picked.length > 0 && totalChars + snip.length > charBudget) return false;
         seenIdx[r.idx] = 1;
         totalChars += snip.length;
@@ -445,7 +476,7 @@
       var allEvidence = [];
       var globalByIdx = Object.create(null);
       var subEvidenceLists = [];
-      var perSubCharBudget = contextWindow >= 8192 ? 2600 : 1600;
+      var perSubCharBudget = contextWindow >= 8192 ? 3200 : 1200;
 
       for (var qi = 0; qi < subs.length; qi++) {
         var qText = queries[qi];
@@ -460,7 +491,9 @@
         for (var c = 0; c < cands.length && subPicked.length < maxPerSub; c++) {
           var r = cands[c];
           if (!r || subSeen[r.idx]) continue;
-          var snipMax = (r.item && r.item.stype === "code") ? 820 : 620;
+          var snipMax = contextWindow >= 8192
+            ? ((r.item && r.item.stype === "code") ? 820 : 620)
+            : ((r.item && r.item.stype === "code") ? 520 : 420);
           var snip = formatEvidenceSnippet(r.item, snipMax);
           if (subPicked.length > 0 && subChars + snip.length > perSubCharBudget) continue;
           subSeen[r.idx] = 1;
@@ -537,18 +570,23 @@
         sysLines.push("输出格式：先给直接结论（可用 `**【结论】...**` 突出），随后分点说明要点、命令或依据并标注 `[证据k]`。");
       }
 
+      var sysText = sysLines.join("\n");
+      var negHint = ragResult.isNegated ? "\n【注意】本题含否定/反向问法，请务必核对并选出「错误/不正确/禁止」项！" : "";
+      var questionPart = "【参考证据】\n\n\n【当前问题】\n" + rawQuestion.trim() + negHint;
+      var minOutTokens = (qType === "essay"
+        ? (contextWindow >= 8192 ? 1200 : 600)
+        : ((qType === "choice" || qType === "tf" || qType === "blank") ? 384 : 512));
+
       var evText = "（未检索到高相关原文）";
       if (ragResult.evidence && ragResult.evidence.length) {
-        evText = ragResult.evidence.map(function (ev) {
-          return "[证据" + ev.evidenceId + " · 来自" + ev.from + "] " + ev.snippet;
-        }).join("\n\n");
+        var fitted = trimEvidenceToFit(sysText, questionPart, ragResult.evidence, minOutTokens);
+        if (fitted.length) evText = fitted.join("\n\n");
       }
 
-      var negHint = ragResult.isNegated ? "\n【注意】本题含否定/反向问法，请务必核对并选出「错误/不正确/禁止」项！" : "";
       var userPrompt = "【参考证据】\n" + evText + "\n\n【当前问题】\n" + rawQuestion.trim() + negHint;
 
       return [
-        { role: "system", content: sysLines.join("\n") },
+        { role: "system", content: sysText },
         { role: "user", content: userPrompt }
       ];
     }
@@ -564,28 +602,35 @@
         "4. 严格审题：若题干或括号内明确指定了参数/格式要求（如「需体现 -l 与 -p」），必须在命令中真实写出该参数并解释其真实含义，不得用互斥参数替代或遗漏；涉及数量计算时必须先逐项列出「参与方 → 节点数」再求和，算出正确结果后严禁自我推翻；涉及日志故障须分清「日志直接现象/机制」与「底层根因」；涉及清理数据重启节点须写全「停节点 → 清数据 → 启节点 → 验日志」完整步骤与路径。"
       ].concat(prof.essayRules);
 
-      var evText = "（未检索到直接相关原文）";
-      if (subEvidence && subEvidence.length) {
-        evText = subEvidence.map(function (ev) {
-          return "[证据" + ev.evidenceId + "] " + ev.snippet;
-        }).join("\n\n");
-      }
-
+      var bgCap = contextWindow >= 8192 ? 1100 : 600;
+      var secCap = contextWindow >= 8192 ? 900 : 500;
       var bgClean = String(background || "").trim();
-      if (bgClean.length > 1100) bgClean = bgClean.slice(0, 1100) + "\n...（背景过长已截断）";
+      if (bgClean.length > bgCap) bgClean = bgClean.slice(0, bgCap) + "\n...（背景过长已截断）";
 
-      var userParts = ["【本小问参考证据】\n" + evText];
-      if (bgClean) userParts.push("【全局背景信息】\n" + bgClean);
+      var tailParts = [];
+      if (bgClean) tailParts.push("【全局背景信息】\n" + bgClean);
       if (subQ.sectionTitle || subQ.sectionContext) {
         var secBlock = [subQ.sectionTitle || "", subQ.sectionContext || ""].filter(Boolean).join("\n");
-        if (secBlock.length > 900) secBlock = secBlock.slice(0, 900) + "\n...（已截断）";
-        userParts.push("【本大题补充背景/日志】\n" + secBlock);
+        if (secBlock.length > secCap) secBlock = secBlock.slice(0, secCap) + "\n...（已截断）";
+        tailParts.push("【本大题补充背景/日志】\n" + secBlock);
       }
-      userParts.push("【当前作答（第 " + subIndex + "/" + totalSubs + " 问）】\n" + subQ.label + " " + subQ.text);
-      userParts.push("请直接分条给出本小问的完整答案：");
+      tailParts.push("【当前作答（第 " + subIndex + "/" + totalSubs + " 问）】\n" + subQ.label + " " + subQ.text);
+      tailParts.push("请直接分条给出本小问的完整答案：");
+
+      var sysText = sysLines.join("\n");
+      var evText = "（未检索到直接相关原文）";
+      if (subEvidence && subEvidence.length) {
+        var evNoFrom = subEvidence.map(function (ev) {
+          return { evidenceId: ev.evidenceId, snippet: ev.snippet };
+        });
+        var fittedSub = trimEvidenceToFit(sysText, "【本小问参考证据】\n\n\n" + tailParts.join("\n\n"), evNoFrom, 400);
+        if (fittedSub.length) evText = fittedSub.join("\n\n");
+      }
+
+      var userParts = ["【本小问参考证据】\n" + evText].concat(tailParts);
 
       return [
-        { role: "system", content: sysLines.join("\n") },
+        { role: "system", content: sysText },
         { role: "user", content: userParts.join("\n\n") }
       ];
     }
@@ -593,9 +638,9 @@
     function resolveMaxTokens(qType, explicitMax, messages) {
       var desired = explicitMax && explicitMax > 0 ? explicitMax : (
         (qType === "choice" || qType === "tf" || qType === "blank") ? 512 :
-        qType === "essay_sub" ? 720 :
-        qType === "essay" ? 1600 :
-        (qType === "error" || qType === "qa") ? 900 : 768
+        qType === "essay_sub" ? (contextWindow >= 8192 ? 720 : 512) :
+        qType === "essay" ? (contextWindow >= 8192 ? 1600 : 1024) :
+        (qType === "error" || qType === "qa") ? (contextWindow >= 8192 ? 900 : 768) : 768
       );
       // 动态上下文安全护栏：防止输入 + max_tokens 超过 contextWindow
       if (Array.isArray(messages)) {
@@ -630,7 +675,24 @@
           }
         } catch (e2) {}
       }
-      return { ok: ok, loading: loading, model: loadedModelName };
+
+      if (ok) {
+        var syncedCtx = 0;
+        try {
+          var r3 = await fetch(baseUrl + "/props", { method: "GET", cache: "no-store" });
+          if (r3.ok) {
+            var p = await r3.json().catch(function () { return null; });
+            var nCtx = (p && p.default_generation_settings && typeof p.default_generation_settings.n_ctx === "number")
+              ? p.default_generation_settings.n_ctx
+              : (p && typeof p.n_ctx === "number" ? p.n_ctx : 0);
+            if (isFinite(nCtx) && nCtx >= 1024) {
+              syncedCtx = Math.floor(nCtx);
+            }
+          }
+        } catch (e3) {}
+        contextWindow = syncedCtx >= 1024 ? syncedCtx : 4096;
+      }
+      return { ok: ok, loading: loading, model: loadedModelName, contextWindow: contextWindow };
     }
 
     function abort() {
@@ -676,6 +738,7 @@
           repeat_penalty: repeatPenalty,
           frequency_penalty: frequencyPenalty,
           max_tokens: maxTokens,
+          cache_prompt: true,
           stream: true,
           stream_options: { include_usage: true }
         })
@@ -775,7 +838,7 @@
         var msgs = buildSubQuestionMessages(ragRes.background, sq, subEvs[i] || [], i + 1, totalSubs, params.profile);
         var subRes = await streamSolve({
           qType: "essay_sub",
-          maxTokens: params.maxTokensPerSub || 720,
+          maxTokens: params.maxTokensPerSub,
           messages: msgs,
           _preserveRunId: true,
           onDelta: function (subText, subTtft, _subSec, subTps) {
@@ -924,7 +987,12 @@
       resolveMaxTokens: resolveMaxTokens,
       checkHealth: checkHealth,
       getLoadedModel: function () { return loadedModelName; },
-      setContextWindow: function (c) { if (c > 1024) contextWindow = c; },
+      getContextWindow: function () { return contextWindow; },
+      setContextWindow: function (c) {
+        if (typeof c === "number" && isFinite(c) && c >= 1024) {
+          contextWindow = Math.floor(c);
+        }
+      },
       streamSolve: streamSolve,
       solveEssayStepByStep: solveEssayStepByStep,
       abort: abort,

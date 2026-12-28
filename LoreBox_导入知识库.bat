@@ -8,6 +8,49 @@ echo   知匣 LoreBox -- 知识库一键导入工具
 echo ========================================================
 echo.
 
+rem 环境自检：先检测 Python 与核心依赖，避免直接抛出 traceback
+python --version >nul 2>nul
+if errorlevel 1 (
+    echo [错误] 未检测到可用的 Python 3 环境。
+    echo.
+    echo 说明：日常浏览和问答不需要 Python，仅在新建或导入自定义知识库时需要。
+    echo 解决方法：
+    echo   1. 下载并安装 Python 3：https://www.python.org/downloads/
+    echo   2. 安装界面务必勾选 "Add python.exe to PATH"
+    echo   3. 安装完成后重新打开终端，在本目录执行：pip install -r requirements.txt
+    echo.
+    pause
+    exit /b 1
+)
+
+set "MISS_PKGS="
+for /f "usebackq delims=" %%M in (`python -c "import importlib.util, sys; req=[('numpy','numpy'),('onnxruntime','onnxruntime'),('bs4','beautifulsoup4')]; miss=[p for m,p in req if importlib.util.find_spec(m) is None]; print(' '.join(miss)); sys.exit(1 if miss else 0)" 2^>nul`) do set "MISS_PKGS=%%M"
+if defined MISS_PKGS (
+    echo [错误] 缺少导入知识库必需的 Python 依赖包：!MISS_PKGS!
+    echo.
+    echo 解决方法：在本目录执行以下命令安装依赖：
+    echo   pip install -r requirements.txt
+    echo 若下载较慢，可改用国内镜像：
+    echo   pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+    echo.
+    pause
+    exit /b 1
+)
+python -c "import importlib.util, sys; req=[('numpy','numpy'),('onnxruntime','onnxruntime'),('bs4','beautifulsoup4')]; miss=[p for m,p in req if importlib.util.find_spec(m) is None]; sys.exit(1 if miss else 0)" >nul 2>nul
+if errorlevel 1 (
+    echo [错误] 检测核心 Python 依赖失败，请在本目录执行：pip install -r requirements.txt
+    pause
+    exit /b 1
+)
+
+set "MISS_OPT="
+for /f "usebackq delims=" %%O in (`python -c "import importlib.util; req=[('docx','python-docx'),('pypdf','pypdf')]; miss=[p for m,p in req if importlib.util.find_spec(m) is None]; print(' '.join(miss))" 2^>nul`) do set "MISS_OPT=%%O"
+if defined MISS_OPT (
+    echo [提示] 尚未安装可选依赖：!MISS_OPT!
+    echo        仅在导入 .docx 或 .pdf 文件时需要；如需支持，请运行：pip install -r requirements.txt
+    echo.
+)
+
 set "TARGET=%~1"
 if defined TARGET goto :check_target
 
