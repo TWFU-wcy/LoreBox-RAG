@@ -1,6 +1,6 @@
 # LoreBox RAG（知匣）
 
-**纯离线、免安装的本地大模型知识库工作台。** 所有对话与检索都在你自己电脑上完成，不依赖云端 API。
+**纯离线、免安装的本地大模型知识库工作台（仅支持 Windows 10 / 11 64 位）。** 所有对话与检索都在你自己电脑上完成，不依赖云端 API。
 
 > 本开源仓库只包含工作台代码与一份极小的**示例知识库**（`knowledges/sample/`），不含大模型与完整领域知识库。
 
@@ -12,7 +12,7 @@
 
 ## 快速开始（3 步上手）
 
-1. **下载本仓库**（或直接解压别人发你的便携包到**本地硬盘**）。
+1. **下载压缩包并解压到本地硬盘**（别在压缩软件里直接双击；根目录另有 `使用前请看.txt` 可用记事本打开）。
 2. **双击 `LoreBox_启动.bat`**。
    - 缺运行组件？脚本会提示你是否通过**国内镜像自动下载并解压放好**。
    - 缺本地模型？脚本会自动检测你的**显卡/显存/内存**，推荐合适版本并通过**国内魔搭直连一键下载**（支持断点续传）。
@@ -23,20 +23,14 @@
 
 | 脚本 | 作用 | 是否需要 Python |
 | :--- | :--- | :--- |
-| **`LoreBox_启动.bat`** | 自动选卡、按显存配参、缺件自动下载并启动工作台 | 不需要 |
+| **`LoreBox_启动.bat`** | 自动挑显卡并匹配配置、缺组件或模型时引导国内一键下载 | 不需要 |
 | **`LoreBox_停止.bat`** | 安全关闭后台模型服务，释放显存与内存 | 不需要 |
 | **`LoreBox_导入知识库.bat`** | 拖放文件夹或双击导入 `.md/.txt/.docx/.pdf/.html`（缺依赖可一键自动安装） | 需要 Python 3 |
 | **`LoreBox_打包带走.bat`** | 勾选模型与知识库生成 U 盘离线包（对方免 Python 解压即用） | 仅打包电脑需要 |
 
 > 如果已有别人打包好的知识库文件夹，直接放进 `knowledges\` 目录再双击 `LoreBox_启动.bat` 即可自动识别，不需要 Python。
 
-## 开发者资料
+## 协议与资料
 
-- 导入依赖：[requirements.txt](./requirements.txt)
-- 开源协议：[MIT License](./LICENSE) · [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
-
-```powershell
-# 运行单元测试 / 校验本地知识库
-node tests\test_lorebox_v2.js
-python tools\inspect_pack.py
-```
+- 依赖清单：[requirements.txt](./requirements.txt) · 开源协议：[MIT License](./LICENSE) · [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
+- 仅开发者自检用（普通用户忽略）：`node tests\test_lorebox_v2.js`、`python tools\inspect_pack.py`

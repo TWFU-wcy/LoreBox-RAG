@@ -21,31 +21,6 @@ DIST_DIR = BASE_DIR / "dist"
 # 二进制大文件（已高度压缩/量化）使用存储模式以实现秒级打包
 STORE_EXTS = {".gguf", ".bin", ".onnx", ".zip", ".7z", ".png", ".jpg", ".jpeg", ".webp"}
 
-README_BEFORE_USE_TEXT = "\r\n".join([
-    "============================================================",
-    "  知匣 LoreBox RAG  ·  离线本地知识库工作台",
-    "  @TWFU-wcy  |  https://github.com/TWFU-wcy/LoreBox-RAG",
-    "============================================================",
-    "",
-    "使用声明",
-    "- 仅供个人日常学习、自学和复习使用；考核场景是否允许请以学校/老师要求为准。",
-    "- 回答由本地模型根据原文生成，可能有误，命令和配置请以原文为准。",
-    "- 知识库内容请勿转卖或公开传播。",
-    "",
-    "三步上手（日常使用不需要安装 Python）",
-    "1. 把压缩包完整解压到本地硬盘（不要在压缩软件里直接双击）。",
-    "2. 双击 LoreBox_启动.bat，等待浏览器自动打开。",
-    "   （如果缺少组件或模型，脚本会自动检测配置并引导你一键下载。）",
-    "3. 用完后双击 LoreBox_停止.bat，或直接关掉任务栏最小化的黑色模型窗口。",
-    "   （只关浏览器标签页不会停止后台模型。）",
-    "",
-    "其他操作",
-    "- 导入自己的文档：双击 LoreBox_导入知识库.bat（或把文件夹拖到它图标上），按提示一步步来。",
-    "- 复制现成知识库：直接把知识库文件夹放进 knowledges\\ 目录，再双击启动即可。",
-    "- 增加或换模型：把 .gguf 模型放进 models\\ 目录（分卷模型两个都要放），再双击启动即可。",
-    "",
-])
-
 
 def fmt_size(num_bytes):
     if num_bytes >= 1024 ** 3:
@@ -215,18 +190,11 @@ def export_portable_zip(selected_models, selected_kbs, out_path):
     print(c("------------------------------------------------------------", "36"))
 
     with zipfile.ZipFile(str(out_path), "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
-        # 1. 启动器与说明
-        for fn in ["LoreBox_启动.bat", "LoreBox_停止.bat", "LoreBox_导入知识库.bat", "README.md", "requirements.txt", "LICENSE", "THIRD_PARTY_NOTICES.md"]:
+        # 1. 启动器与说明（直接从根目录打包 使用前请看.txt，改一处两边同步）
+        for fn in ["LoreBox_启动.bat", "LoreBox_停止.bat", "LoreBox_导入知识库.bat", "使用前请看.txt", "README.md", "requirements.txt", "LICENSE", "THIRD_PARTY_NOTICES.md"]:
             fp = BASE_DIR / fn
             if fp.exists():
                 add_file_to_zip(zf, fp, f"{root_name}/{fn}")
-
-        # 写入「使用前请看.txt」（UTF-8 with BOM + CRLF，兼容各版本 Windows 记事本）
-        zf.writestr(
-            f"{root_name}/使用前请看.txt",
-            README_BEFORE_USE_TEXT.encode("utf-8-sig"),
-            compress_type=zipfile.ZIP_DEFLATED,
-        )
 
         # 2. 推理引擎 bin/
         if (BASE_DIR / "bin").exists():
