@@ -306,7 +306,7 @@ function Invoke-SyncKb {
 }
 
 function Resolve-RuntimeAssetUrl {
-    $fallbackUrl = "https://github.com/TWFU-wcy/LoreBox-RAG/releases/download/v0.3.2/LoreBox-RAG-v0.3.2-runtime-win-x64.zip"
+    $fallbackUrl = "https://github.com/TWFU-wcy/LoreBox-RAG/releases/download/v0.4.0/LoreBox-RAG-v0.4.0-runtime-win-x64.zip"
     $apiUrls = @(
         "https://gh-proxy.org/https://api.github.com/repos/TWFU-wcy/LoreBox-RAG/releases/latest",
         "https://gh-proxy.com/https://api.github.com/repos/TWFU-wcy/LoreBox-RAG/releases/latest",
