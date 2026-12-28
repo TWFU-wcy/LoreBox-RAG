@@ -8,7 +8,7 @@ set "HELPER=%ROOT%\tools\lorebox_helper.ps1"
 python --version >nul 2>nul
 if errorlevel 1 (
     if exist "%HELPER%" (
-        powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" banner -Title "知匣 LoreBox RAG  U盘便携包打包工具" 2>nul
+        powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" banner -Title "知匣 LoreBox RAG  离线便携包打包工具" 2>nul
         powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind err -Text "未检测到可用的 Python 3 环境。"
         powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "说明：打包工具仅使用 Python 标准库，不需要额外 pip 安装包。"
         powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "1. 打开 https://www.python.org/downloads/ 下载安装 Python 3"

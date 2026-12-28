@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 r"""
-LoreBox RAG — U盘便携包一键打包工具
+LoreBox RAG — 离线便携包一键打包工具
 交互式选择要带走的本地模型 (.gguf) 和知识库 (knowledges/*)，
 自动生成开箱即用的离线便携 ZIP 压缩包（默认输出到 dist\），
 解压到目标电脑后无需 Python 环境即可直接双击 LoreBox_启动.bat 运行。
@@ -9,6 +9,8 @@ import argparse
 import datetime
 import json
 import os
+import re
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -41,6 +43,49 @@ def dir_size(path):
             except OSError:
                 pass
     return total
+
+
+def group_model_sizes(model_list):
+    """按逻辑模型分组求和（避免把 7B 分卷中的 1.1 GB 分卷误判成独立轻量模型）。"""
+    groups = {}
+    for m in model_list:
+        match = re.match(r"^(.*)-\d{5}-of-\d{5}\.gguf$", m["name"], re.IGNORECASE)
+        key = match.group(1).lower() if match else m["name"].lower()
+        groups[key] = groups.get(key, 0) + m["size"]
+    return groups
+
+
+def download_lightweight_model():
+    """通过国内魔搭优先线路下载 Qwen2.5-1.5B-Instruct (Q4_K_M) 并返回模型条目。"""
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    fname = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    dest_final = MODELS_DIR / fname
+    dest_part = MODELS_DIR / (fname + ".part")
+    urls = [
+        f"https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/{fname}",
+        f"https://hf-mirror.com/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/{fname}",
+        f"https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/{fname}",
+    ]
+    for u in urls:
+        print(c(f"\n  正在下载轻量模型：{fname}", "36"))
+        print(c(f"  线路：{u}", "90"))
+        try:
+            rc = subprocess.call([
+                "curl.exe", "-fL", "--progress-bar", "-C", "-",
+                "--connect-timeout", "15", "--retry", "2", "--retry-delay", "2",
+                "-o", str(dest_part), u,
+            ])
+        except FileNotFoundError:
+            print(c("[错误] 未找到 curl.exe，请手动下载后放入 models\\ 目录。", "31"))
+            return None
+        if rc == 0 and dest_part.exists() and dest_part.stat().st_size >= 100 * 1024 * 1024:
+            dest_part.replace(dest_final)
+            print(c(f"[完成] 已就绪：{fname}", "32"))
+            return {"name": fname, "path": dest_final, "size": dest_final.stat().st_size}
+        print(c("[提示] 当前线路下载失败或中断，正在切换下一条线路...", "33"))
+    print(c(f"[错误] 下载失败，已保留断点文件：{dest_part}", "31"))
+    print(c(f"  国内手动直链：{urls[0]}", "36"))
+    return None
 
 
 def scan_models():
@@ -254,7 +299,7 @@ def export_portable_zip(selected_models, selected_kbs, out_path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="LoreBox RAG U盘便携包打包工具")
+    parser = argparse.ArgumentParser(description="LoreBox RAG 离线便携包打包工具")
     parser.add_argument("--models", help="非交互指定模型编号（如 1,2 / all / none）")
     parser.add_argument("--kbs", help="非交互指定知识库编号（如 1,2 / all / none）")
     parser.add_argument("--out", help="自定义输出 zip 路径")
@@ -266,7 +311,7 @@ def main():
 
     print()
     print(c("============================================================", "36"))
-    print(c("  知匣 LoreBox RAG  U盘便携包打包工具", "1"))
+    print(c("  知匣 LoreBox RAG  离线便携包打包工具", "1"))
     print(c("  自由勾选要带走的模型与知识库  ·  目标电脑解压即用", "90"))
     print(c("============================================================", "36"))
 
@@ -277,7 +322,7 @@ def main():
         for i, m in enumerate(models, 1):
             nm = m["name"] if len(m["name"]) <= 38 else (m["name"][:35] + "...")
             print(f"  [{i}]  {nm:<40} {fmt_size(m['size']):>10}")
-        print(c("  提示：目标电脑已有相同模型（如机房更新）可输入 none，只打轻量更新包。", "33"))
+        print(c("  提示：若目标电脑已有相同模型（如增量更新），输入 none 可跳过大文件，只打轻量更新包。", "33"))
     else:
         print(c("  (未检测到 .gguf 模型，将生成不含模型的轻量包)", "90"))
 
@@ -301,6 +346,37 @@ def main():
         m_raw = input("模型选择 [默认 all]: ")
         m_indices = parse_selection(m_raw, len(models), default_all=True)
 
+    sel_models = [models[i] for i in m_indices]
+
+    # 仅勾选大体积模型时，温和提示可顺便附带轻量版以兼容低配置电脑
+    if args.models is None and sel_models:
+        sel_groups = group_model_sizes(sel_models)
+        has_large = any(sz >= int(2.5 * 1024 ** 3) for sz in sel_groups.values())
+        has_light = any(sz <= int(1.6 * 1024 ** 3) for sz in sel_groups.values())
+        if has_large and not has_light:
+            all_groups = group_model_sizes(models)
+            sel_names = {m["name"] for m in sel_models}
+            unselected_light = [
+                m for m in models
+                if m["name"] not in sel_names
+                and not re.match(r"^.*-\d{5}-of-\d{5}\.gguf$", m["name"], re.IGNORECASE)
+                and all_groups.get(m["name"].lower(), m["size"]) <= int(1.6 * 1024 ** 3)
+            ]
+            print()
+            print(c("[提示] 本次仅勾选了较大体积模型，在无独显或内存较小的电脑上运行可能偏慢。", "33"))
+            if unselected_light:
+                cand = unselected_light[0]
+                ans = input(f"       检测到本地已有轻量模型 {cand['name']}（{fmt_size(cand['size'])}），是否一并打包？[y/N] (直接回车=跳过): ").strip().lower()
+                if ans in ("y", "yes"):
+                    sel_models.append(cand)
+            else:
+                print(c("       如需兼容轻薄本或低配置电脑，可顺便附带一个轻量的 Qwen2.5-1.5B（约 1.0 GB）。", "33"))
+                ans = input("是否现在通过国内魔搭下载 Qwen2.5-1.5B 并一并打包？[y/N] (直接回车=跳过): ").strip().lower()
+                if ans in ("y", "yes"):
+                    dl = download_lightweight_model()
+                    if dl:
+                        sel_models.append(dl)
+
     if args.kbs is not None:
         k_indices = parse_selection(args.kbs, len(kbs), default_all=True)
     else:
@@ -308,7 +384,6 @@ def main():
         k_raw = input("知识库选择 [默认 all]: ")
         k_indices = parse_selection(k_raw, len(kbs), default_all=True)
 
-    sel_models = [models[i] for i in m_indices]
     sel_kbs = [kbs[i] for i in k_indices]
 
     print()

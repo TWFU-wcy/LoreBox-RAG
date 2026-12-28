@@ -602,6 +602,7 @@ function Invoke-SelectOrDownloadModel {
                 $entries += [PSCustomObject]@{
                     RelPath = "models\" + $f.Name
                     DisplayName = $pref + ".gguf"
+                    TotalBytes = $totBytes
                     Size = Format-FileSize $totBytes
                     Kind = ("分卷 " + $totNum + " 卷")
                     MissingShards = $missingShards
@@ -612,6 +613,7 @@ function Invoke-SelectOrDownloadModel {
             $entries += [PSCustomObject]@{
                 RelPath = "models\" + $f.Name
                 DisplayName = $f.Name
+                TotalBytes = [int64]$f.Length
                 Size = Format-FileSize $f.Length
                 Kind = "单文件"
                 MissingShards = @()
@@ -634,27 +636,54 @@ function Invoke-SelectOrDownloadModel {
     }
 
     if ($entries.Count -gt 1) {
+        # 根据当前电脑配置自动推荐最适配的模型作为默认选项
+        $ramGb = Get-RamGb
+        $gpu = Get-GpuInfo -BinPath $BinPath
+        $preferLarge = ($gpu.DevTier -eq 2 -and ($gpu.Vram -ge 6000 -or $gpu.VramFree -ge 5400) -and $ramGb -ge 12)
+
+        $recIdx = 0
+        $foundRec = $false
+        $bestBytes = if ($preferLarge) { [int64]-1 } else { [int64]::MaxValue }
+        for ($i = 0; $i -lt $entries.Count; $i++) {
+            if ($entries[$i].MissingShards.Count -gt 0) { continue }
+            $b = [int64]$entries[$i].TotalBytes
+            if ($preferLarge) {
+                if ($b -gt $bestBytes) { $bestBytes = $b; $recIdx = $i; $foundRec = $true }
+            } else {
+                if ($b -lt $bestBytes) { $bestBytes = $b; $recIdx = $i; $foundRec = $true }
+            }
+        }
+        if (-not $foundRec) { $recIdx = 0 }
+
         Write-Host ""
         Write-Line "------------------------------------------------------------" "Cyan"
-        Write-Line "  检测到多个本地模型，请选择本次要启动的模型：" "White"
+        Write-Line "  检测到多个本地模型，已按当前电脑配置标出推荐项：" "White"
+        if ($gpu.DevLabel) {
+            $tierTxt = if ($gpu.DevTier -eq 2) { "独显" } else { "核显/其他" }
+            $vTxt = if ($gpu.Vram -gt 0) { "$($gpu.Vram) MB" } else { "显存未知" }
+            Write-Line ("  本机配置：$($gpu.DevLabel) [$tierTxt · $vTxt]  |  内存 $ramGb GB") "DarkGray"
+        } else {
+            Write-Line ("  本机配置：未检测到独显（纯 CPU 模式）  |  内存 $ramGb GB") "DarkGray"
+        }
         Write-Line "------------------------------------------------------------" "Cyan"
-        Write-Line ("  {0,-4} {1,-38} {2,10}  {3}" -f "编号", "模型名称", "总大小", "格式") "DarkGray"
+        Write-Line ("  {0,-4} {1,-36} {2,10}  {3}" -f "编号", "模型名称", "总大小", "格式") "DarkGray"
         for ($i = 0; $i -lt $entries.Count; $i++) {
             $e = $entries[$i]
             $numTag = "[" + ($i + 1) + "]"
             $shortName = $e.DisplayName
-            if ($shortName.Length -gt 36) { $shortName = $shortName.Substring(0, 33) + "..." }
+            if ($shortName.Length -gt 34) { $shortName = $shortName.Substring(0, 31) + "..." }
+            $recTag = if ($i -eq $recIdx -and $e.MissingShards.Count -eq 0) { " [★ 适配本机]" } else { "" }
             $warnTag = if ($e.MissingShards.Count -gt 0) { " [缺分卷!]" } else { "" }
-            $color = if ($e.MissingShards.Count -gt 0) { "Yellow" } elseif ($i -eq 0) { "Green" } else { "White" }
-            Write-Line ("  {0,-4} {1,-38} {2,10}  {3}{4}" -f $numTag, $shortName, $e.Size, $e.Kind, $warnTag) $color
+            $color = if ($e.MissingShards.Count -gt 0) { "Yellow" } elseif ($i -eq $recIdx) { "Green" } else { "White" }
+            Write-Line ("  {0,-4} {1,-36} {2,10}  {3}{4}{5}" -f $numTag, $shortName, $e.Size, $e.Kind, $recTag, $warnTag) $color
         }
         Write-Line "------------------------------------------------------------" "Cyan"
         if ($IsDryRun) {
-            Write-Line "  [DryRun] 默认选第 1 个" "DarkGray"
+            Write-Line ("  [DryRun] 默认推荐第 " + ($recIdx + 1) + " 项：" + $entries[$recIdx].DisplayName) "DarkGray"
             exit 0
         }
-        $pickRaw = Read-Host "请输入编号 [直接回车默认选 1]"
-        $pickIdx = 0
+        $pickRaw = Read-Host ("已根据当前电脑配置默认选中推荐项，请输入编号 [直接回车默认选 " + ($recIdx + 1) + "]")
+        $pickIdx = $recIdx
         $parsed = 0
         if ($pickRaw -and [int]::TryParse($pickRaw.Trim(), [ref]$parsed)) {
             if ($parsed -ge 1 -and $parsed -le $entries.Count) {
@@ -706,10 +735,12 @@ function Invoke-SelectOrDownloadModel {
     $tag7b = if ($recChoice -eq 1) { " [★ 推荐]" } else { "" }
     $tag15b = if ($recChoice -eq 2) { " [★ 推荐]" } else { "" }
     Write-Line ("  [1] Qwen2.5-7B-Instruct (Q4_K_M · 约 4.4 GB · 2 分卷)" + $tag7b) $(if ($recChoice -eq 1) { "Green" } else { "White" })
-    Write-Line "      问答更准，适合 8G 显存 / 16G 内存及以上的电脑" "DarkGray"
+    Write-Line "      回答质量更高，适合 8G 显存 / 16G 内存及以上的电脑" "DarkGray"
     Write-Line ("  [2] Qwen2.5-1.5B-Instruct (Q4_K_M · 约 1.0 GB · 单文件)" + $tag15b) $(if ($recChoice -eq 2) { "Green" } else { "White" })
-    Write-Line "      体积小速度快，适合核显 / 低显存 / 纯 CPU 电脑" "DarkGray"
-    Write-Line "  [3] 打开魔搭网页手动下载（下载后放到 models\ 目录）" "White"
+    Write-Line "      体积小、启动快，适合核显 / 轻薄本 / 低配置电脑" "DarkGray"
+    Write-Line "  [3] 同时下载 7B + 1.5B（共约 5.4 GB）" "White"
+    Write-Line "      同时保留标准版与轻量版，方便在不同配置的电脑上切换使用" "DarkGray"
+    Write-Line "  [4] 打开魔搭网页手动下载（下载后放到 models\ 目录）" "White"
     Write-Line "  [0] 退出" "DarkGray"
     Write-Line "------------------------------------------------------------" "Cyan"
 
@@ -727,14 +758,14 @@ function Invoke-SelectOrDownloadModel {
         Write-Msg "info" "已取消启动。"
         exit 1
     }
-    if ($choice -eq "3") {
+    if ($choice -eq "4") {
         $pageUrl = if ($recChoice -eq 1) {
             "https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/files"
         } else {
             "https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/files"
         }
         Write-Msg "info" ("正在打开浏览器：" + $pageUrl)
-        Write-Line "  请下载所有 q4_k_m 对应的 .gguf 文件（7B 有 2 个分卷都要下），" "Gray"
+        Write-Line "  请下载所有 q4_k_m 对应的 .gguf 文件（分卷模型需把全部分卷一起放入），" "Gray"
         Write-Line ("  放进 " + $modelsDir + " 后再重新双击 LoreBox_启动.bat。") "Gray"
         Start-Process $pageUrl | Out-Null
         exit 1
@@ -745,12 +776,12 @@ function Invoke-SelectOrDownloadModel {
     if ($choice -eq "1") {
         $planFiles = @(
             @{
-                Label = "分卷 1/2"
+                Label = "7B 分卷 1/2"
                 File = "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
                 Repo = "Qwen2.5-7B-Instruct-GGUF"
             },
             @{
-                Label = "分卷 2/2"
+                Label = "7B 分卷 2/2"
                 File = "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"
                 Repo = "Qwen2.5-7B-Instruct-GGUF"
             }
@@ -759,12 +790,35 @@ function Invoke-SelectOrDownloadModel {
     } elseif ($choice -eq "2") {
         $planFiles = @(
             @{
-                Label = "单文件"
+                Label = "1.5B 单文件"
                 File = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
                 Repo = "Qwen2.5-1.5B-Instruct-GGUF"
             }
         )
         $targetEntry = "models\qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    } elseif ($choice -eq "3") {
+        $planFiles = @(
+            @{
+                Label = "7B 分卷 1/2"
+                File = "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
+                Repo = "Qwen2.5-7B-Instruct-GGUF"
+            },
+            @{
+                Label = "7B 分卷 2/2"
+                File = "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"
+                Repo = "Qwen2.5-7B-Instruct-GGUF"
+            },
+            @{
+                Label = "1.5B 单文件"
+                File = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+                Repo = "Qwen2.5-1.5B-Instruct-GGUF"
+            }
+        )
+        $targetEntry = if ($recChoice -eq 1) {
+            "models\qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
+        } else {
+            "models\qwen2.5-1.5b-instruct-q4_k_m.gguf"
+        }
     } else {
         Write-Msg "err" ("无效选项：" + $choice)
         exit 1
