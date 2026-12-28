@@ -1,0 +1,853 @@
+﻿param(
+    [Parameter(Position = 0)]
+    [string]$Action = "",
+    [string]$Root = "",
+    [string]$Bin = "",
+    [string]$ModelPath = "",
+    [string]$OutFile = "",
+    [string]$Title = "",
+    [string]$Subtitle = "",
+    [string]$Kind = "info",
+    [string]$Text = "",
+    [string]$Model = "",
+    [string]$ModelMb = "",
+    [string]$ModelLayers = "",
+    [string]$DevName = "",
+    [string]$DevLabel = "",
+    [string]$DevTier = "",
+    [string]$Vram = "",
+    [string]$VramFree = "",
+    [string]$EffFree = "",
+    [string]$GpuDesc = "",
+    [string]$Ngl = "",
+    [string]$Ctx = "",
+    [string]$Url = "",
+    [string]$DevArg = "",
+    [switch]$DryRun
+)
+
+$ErrorActionPreference = "Stop"
+
+function Write-Line {
+    param([string]$Message, [string]$Color = "Gray", [switch]$NoNewline)
+    if ($NoNewline) {
+        Write-Host $Message -ForegroundColor $Color -NoNewline
+    } else {
+        Write-Host $Message -ForegroundColor $Color
+    }
+}
+
+function Write-Banner {
+    param([string]$BannerTitle, [string]$BannerSub)
+    $sep = "============================================================"
+    Write-Host ""
+    Write-Line $sep "Cyan"
+    Write-Line ("  " + $BannerTitle) "White"
+    if ($BannerSub) {
+        Write-Line ("  " + $BannerSub) "DarkGray"
+    }
+    Write-Line $sep "Cyan"
+}
+
+function Write-Msg {
+    param([string]$MsgKind, [string]$MsgText)
+    switch ($MsgKind.ToLower()) {
+        "step" {
+            Write-Host ""
+            Write-Line ("[步骤] " + $MsgText) "Cyan"
+        }
+        "ok" {
+            Write-Line ("[完成] " + $MsgText) "Green"
+        }
+        "warn" {
+            Write-Line ("[提示] " + $MsgText) "Yellow"
+        }
+        "err" {
+            Write-Line ("[错误] " + $MsgText) "Red"
+        }
+        "hint" {
+            Write-Line ("       " + $MsgText) "DarkGray"
+        }
+        default {
+            Write-Line ("  " + $MsgText) "Gray"
+        }
+    }
+}
+
+function Get-GbkEncoding {
+    return [System.Text.Encoding]::GetEncoding(936)
+}
+
+function Get-RamGb {
+    try {
+        Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop
+        $bytes = (New-Object Microsoft.VisualBasic.Devices.ComputerInfo).TotalPhysicalMemory
+        return [math]::Round($bytes / 1GB, 1)
+    } catch {
+        return 0
+    }
+}
+
+function Format-FileSize {
+    param([int64]$Bytes)
+    if ($Bytes -ge 1GB) { return ("{0:N2} GB" -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ("{0:N1} MB" -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ("{0:N1} KB" -f ($Bytes / 1KB)) }
+    return "$Bytes B"
+}
+
+function Get-ModelTotalBytes {
+    param([System.IO.FileInfo]$FileItem)
+    $total = [int64]0
+    if ($FileItem.Name -match '^(.*)-\d{5}-of-(\d{5})\.gguf$') {
+        $pref = $matches[1]
+        $pat = $pref + '-*-of-' + $matches[2] + '.gguf'
+        $shards = Get-ChildItem -LiteralPath $FileItem.DirectoryName -Filter $pat -ErrorAction SilentlyContinue
+        foreach ($s in $shards) {
+            $total += [int64]$s.Length
+        }
+    } else {
+        $total = [int64]$FileItem.Length
+    }
+    return $total
+}
+
+function Get-GpuInfo {
+    param([string]$BinPath)
+    $res = [ordered]@{
+        DevName = ""
+        DevLabel = ""
+        DevTier = 0
+        Vram = 0
+        VramFree = 0
+    }
+    if (-not $BinPath -or -not (Test-Path -LiteralPath $BinPath)) {
+        return $res
+    }
+    $rawLines = @()
+    try {
+        $rawLines = & $BinPath --list-devices 2>$null
+    } catch {
+        $rawLines = @()
+    }
+    $cands = @()
+    $idx = 0
+    foreach ($ln in $rawLines) {
+        if ($ln -match '^\s*([A-Za-z0-9_-]+)\s*:\s*(.+)$') {
+            $id = $matches[1].Trim()
+            $desc = $matches[2].Trim()
+            if (($desc -match 'NVIDIA|AMD|Radeon|Intel|Vulkan') -and ($desc -notmatch '\bCPU\b')) {
+                $tot = 0
+                $fr = 0
+                if ($desc -match '(\d+)\s*(MiB|MB|GiB|GB)\s*free') {
+                    $fr = [int]$matches[1]
+                    if ($matches[2] -match '^G') { $fr = $fr * 1024 }
+                }
+                if ($desc -match '\(\s*(\d+)\s*(MiB|MB|GiB|GB)') {
+                    $tot = [int]$matches[1]
+                    if ($matches[2] -match '^G') { $tot = $tot * 1024 }
+                } elseif ($desc -match '(\d+)\s*(MiB|MB|GiB|GB)') {
+                    $tot = [int]$matches[1]
+                    if ($matches[2] -match '^G') { $tot = $tot * 1024 }
+                }
+                $tier = 1
+                if (($desc -match 'NVIDIA|GeForce|RTX|GTX|Quadro|Tesla') -or
+                    ($desc -match 'Radeon\s+(RX|PRO|VII|R[579]\b)|FirePro|Instinct') -or
+                    ($desc -match 'Arc\s+[AB]\d+|Arc\s+Pro')) {
+                    $tier = 2
+                }
+                $label = ($desc -replace '\s*\([^)]*\)\s*$', '').Trim()
+                $cands += [PSCustomObject]@{
+                    Id = $id
+                    Label = $label
+                    Tier = $tier
+                    Tot = $tot
+                    Free = $fr
+                    Idx = $idx
+                }
+                $idx++
+            }
+        }
+    }
+    if ($cands.Count -gt 0) {
+        $hasVram = @($cands | Where-Object { $_.Tot -gt 0 }).Count -gt 0
+        if ($hasVram) {
+            $best = $cands | Sort-Object @{Expression='Tier';Descending=$true}, @{Expression='Tot';Descending=$true}, @{Expression='Idx';Descending=$false} | Select-Object -First 1
+        } else {
+            $best = $cands[0]
+        }
+        $res.DevName = $best.Id
+        $res.DevLabel = $best.Label
+        $res.DevTier = $best.Tier
+        $res.Vram = $best.Tot
+        $res.VramFree = $best.Free
+    }
+
+    # 仅在选中 NVIDIA 显卡且 Vulkan 未返回总显存或空闲显存时调用 nvidia-smi
+    if ($res.DevLabel -match 'NVIDIA' -and ($res.Vram -le 0 -or $res.VramFree -le 0)) {
+        $nvsmi = $null
+        $cmdNv = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+        if ($cmdNv) {
+            $nvsmi = $cmdNv.Source
+        } elseif (Test-Path "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe") {
+            $nvsmi = "$env:ProgramFiles\NVIDIA Corporation\NVSMI\nvidia-smi.exe"
+        }
+        if ($nvsmi) {
+            if ($res.Vram -le 0) {
+                try {
+                    $nvTot = (& $nvsmi --query-gpu=memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
+                    $parsedTot = 0
+                    if ($nvTot -and [int]::TryParse($nvTot.Trim(), [ref]$parsedTot)) { $res.Vram = $parsedTot }
+                } catch {}
+            }
+            if ($res.VramFree -le 0) {
+                try {
+                    $nvFr = (& $nvsmi --query-gpu=memory.free --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
+                    $parsedFr = 0
+                    if ($nvFr -and [int]::TryParse($nvFr.Trim(), [ref]$parsedFr)) { $res.VramFree = $parsedFr }
+                } catch {}
+            }
+        }
+    }
+    return $res
+}
+
+function Invoke-SyncKb {
+    param([string]$BaseRoot)
+    if (-not $BaseRoot) { $BaseRoot = (Get-Location).Path }
+    $kbDir = Join-Path $BaseRoot "knowledges"
+    if (-not (Test-Path -LiteralPath $kbDir)) {
+        New-Item -ItemType Directory -Force -Path $kbDir | Out-Null
+    }
+    $idxTrack = Join-Path $BaseRoot "web\knowledges_index.json"
+    $idxLocal = Join-Path $BaseRoot "web\knowledges_index.local.json"
+    $readPath = if (Test-Path -LiteralPath $idxLocal) { $idxLocal } else { $idxTrack }
+
+    $oldDef = ""
+    $oldOrd = @()
+    if (Test-Path -LiteralPath $readPath) {
+        try {
+            $oldObj = [System.IO.File]::ReadAllText($readPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            if ($oldObj.defaultPack) { $oldDef = [string]$oldObj.defaultPack }
+            if ($oldObj.packs) {
+                foreach ($op in $oldObj.packs) {
+                    if ($op.id) { $oldOrd += [string]$op.id }
+                }
+            }
+        } catch {}
+    }
+
+    $found = @{}
+    foreach ($d in (Get-ChildItem -LiteralPath $kbDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        $mfPath = Join-Path $d.FullName "manifest.json"
+        if (Test-Path -LiteralPath $mfPath) {
+            try {
+                $mf = [System.IO.File]::ReadAllText($mfPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                $packId = if ($mf.id) { [string]$mf.id } else { $d.Name }
+                $nm = if ($mf.name) { [string]$mf.name } else { $packId }
+                $sub = if ($mf.subtitle) { [string]$mf.subtitle } else { "" }
+                $ic = if ($mf.icon) { [string]$mf.icon } else { [char]::ConvertFromUtf32(0x1F4DA) }
+                $md = if ($mf.mode) { [string]$mf.mode } else { "qa" }
+                $mods = 0
+                $its = 0
+                if ($mf.stats) {
+                    if ($mf.stats.modules) { $mods = [int]$mf.stats.modules }
+                    if ($mf.stats.items) { $its = [int]$mf.stats.items }
+                }
+                $found[$packId] = [ordered]@{
+                    id = $packId
+                    name = $nm
+                    subtitle = $sub
+                    icon = $ic
+                    mode = $md
+                    modules = $mods
+                    items = $its
+                    path = $d.Name
+                }
+            } catch {}
+        }
+    }
+
+    $ordered = @()
+    foreach ($k in $oldOrd) {
+        if ($found.ContainsKey($k)) {
+            $ordered += $found[$k]
+            $found.Remove($k)
+        }
+    }
+    foreach ($k in ($found.Keys | Sort-Object)) {
+        $ordered += $found[$k]
+    }
+
+    $def = ""
+    if ($oldDef -and (@($ordered | Where-Object { $_.id -eq $oldDef }).Count -gt 0)) {
+        $def = $oldDef
+    } elseif ($ordered.Count -gt 0) {
+        $def = [string]$ordered[0].id
+    }
+
+    $webDir = Join-Path $BaseRoot "web"
+    if (Test-Path -LiteralPath $webDir) {
+        $reg = [ordered]@{
+            schemaVersion = 2
+            defaultPack = $def
+            packs = $ordered
+        }
+        $json = $reg | ConvertTo-Json -Depth 5
+        [System.IO.File]::WriteAllText($idxLocal, $json, (New-Object System.Text.UTF8Encoding($false)))
+    }
+
+    if ($ordered.Count -gt 0) {
+        $names = ($ordered | ForEach-Object { $_.name }) -join "、"
+        Write-Line ("  已识别知识库：" + $ordered.Count + " 个（" + $names + "）") "DarkGray"
+    } else {
+        Write-Line "  未检测到本地知识库（启动后可纯本地模型对话，或运行导入工具添加）" "DarkGray"
+    }
+}
+
+function Resolve-RuntimeAssetUrl {
+    $fallbackUrl = "https://github.com/TWFU-wcy/LoreBox-RAG/releases/download/v0.3.2/LoreBox-RAG-v0.3.2-runtime-win-x64.zip"
+    $apiUrls = @(
+        "https://gh-proxy.org/https://api.github.com/repos/TWFU-wcy/LoreBox-RAG/releases/latest",
+        "https://gh-proxy.com/https://api.github.com/repos/TWFU-wcy/LoreBox-RAG/releases/latest",
+        "https://api.github.com/repos/TWFU-wcy/LoreBox-RAG/releases/latest"
+    )
+    foreach ($api in $apiUrls) {
+        try {
+            $raw = & curl.exe -sfL --connect-timeout 8 --max-time 12 $api 2>$null
+            if ($LASTEXITCODE -eq 0 -and $raw) {
+                $obj = ($raw -join "`n") | ConvertFrom-Json
+                if ($obj -and $obj.assets) {
+                    foreach ($a in $obj.assets) {
+                        if ($a.name -like "*runtime-win-x64.zip" -and $a.browser_download_url) {
+                            return [string]$a.browser_download_url
+                        }
+                    }
+                }
+            }
+        } catch {}
+    }
+    return $fallbackUrl
+}
+
+function Invoke-DownloadWithMirrors {
+    param(
+        [string[]]$Urls,
+        [string]$PartPath,
+        [int64]$MinBytes = 1048576,
+        [string]$Label = "文件"
+    )
+    $parent = Split-Path -Parent $PartPath
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    foreach ($u in $Urls) {
+        Write-Line ("  正在从线路下载 " + $Label + "：") "Cyan"
+        Write-Line ("  " + $u) "DarkGray"
+        & curl.exe -fL --progress-bar -C - --connect-timeout 15 --retry 2 --retry-delay 2 -o $PartPath $u
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $PartPath)) {
+            $len = (Get-Item -LiteralPath $PartPath).Length
+            if ($len -ge $MinBytes) {
+                return $true
+            }
+            Write-Msg "warn" ("下载文件过小（" + (Format-FileSize $len) + "），可能被拦截，尝试下一条镜像...")
+            Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
+        } else {
+            Write-Msg "warn" "当前线路下载失败或中断，正在切换下一条镜像线路..."
+        }
+    }
+    return $false
+}
+
+function Invoke-EnsureRuntime {
+    param([string]$BaseRoot, [switch]$IsDryRun)
+    if (-not $BaseRoot) { $BaseRoot = (Get-Location).Path }
+    $reqFiles = @(
+        "bin\llama-server.exe",
+        "web\assets\bge_model_quantized.onnx",
+        "web\assets\ort-wasm-simd.wasm"
+    )
+    $missing = @()
+    foreach ($rel in $reqFiles) {
+        if (-not (Test-Path -LiteralPath (Join-Path $BaseRoot $rel))) {
+            $missing += $rel
+        }
+    }
+    if ($missing.Count -eq 0) {
+        Write-Line "  运行组件检查：完整" "DarkGray"
+        exit 0
+    }
+
+    Write-Host ""
+    Write-Line "------------------------------------------------------------" "Yellow"
+    Write-Msg "warn" "缺少必要的本地运行组件（约 42 MB，只需下载一次）："
+    foreach ($m in $missing) {
+        Write-Line ("    - " + $m) "Yellow"
+    }
+    Write-Line "------------------------------------------------------------" "Yellow"
+
+    $assetUrl = Resolve-RuntimeAssetUrl
+    $mirrorUrl1 = "https://gh-proxy.org/" + $assetUrl
+    $mirrorUrl2 = "https://gh-proxy.com/" + $assetUrl
+
+    if ($IsDryRun) {
+        Write-Msg "info" ("解析到最新版本组件地址：" + $assetUrl)
+        Write-Msg "info" ("优先国内镜像线路：" + $mirrorUrl1)
+        Write-Msg "info" ("备用国内镜像线路：" + $mirrorUrl2)
+        Write-Line "  [DryRun] 跳过实际询问与下载" "DarkGray"
+        exit 0
+    }
+
+    Write-Host ""
+    $ans = Read-Host "是否立即通过国内镜像自动下载并解压放好？[Y/n] (直接回车=是)"
+    if ($ans -and $ans.Trim().ToLower() -in @("n", "no")) {
+        Write-Host ""
+        Write-Msg "info" "你可以手动下载后解压覆盖到项目根目录："
+        Write-Line ("  国内镜像直链：" + $mirrorUrl1) "Cyan"
+        Write-Line "  Release 页面：https://gh-proxy.org/https://github.com/TWFU-wcy/LoreBox-RAG/releases/latest" "DarkGray"
+        Write-Line "  官方原地址：  https://github.com/TWFU-wcy/LoreBox-RAG/releases/latest" "DarkGray"
+        exit 1
+    }
+
+    $tmpZip = Join-Path $env:TEMP "lorebox_runtime_win_x64.zip.part"
+    $tmpFinal = Join-Path $env:TEMP "lorebox_runtime_win_x64.zip"
+    $tmpExt = Join-Path $env:TEMP "lorebox_runtime_extract"
+    if (Test-Path -LiteralPath $tmpExt) { Remove-Item -LiteralPath $tmpExt -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $tmpFinal) { Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue }
+
+    $ok = Invoke-DownloadWithMirrors -Urls @($mirrorUrl1, $mirrorUrl2, $assetUrl) -PartPath $tmpZip -MinBytes 5242880 -Label "运行组件包"
+    if (-not $ok) {
+        Write-Host ""
+        Write-Msg "err" "自动下载失败，请检查网络连接或手动下载："
+        Write-Line ("  国内镜像直链：" + $mirrorUrl1) "Cyan"
+        Write-Line "  下载后解压覆盖到当前目录（确保 bin\llama-server.exe 存在），再重新双击启动。" "Gray"
+        exit 1
+    }
+
+    Move-Item -LiteralPath $tmpZip -Destination $tmpFinal -Force
+    Write-Msg "step" "正在解压并安装运行组件到 bin\ 与 web\assets\ ..."
+    try {
+        New-Item -ItemType Directory -Force -Path $tmpExt | Out-Null
+        Expand-Archive -LiteralPath $tmpFinal -DestinationPath $tmpExt -Force
+
+        $srcRoot = $tmpExt
+        if (-not (Test-Path -LiteralPath (Join-Path $srcRoot "bin\llama-server.exe"))) {
+            $subDir = Get-ChildItem -LiteralPath $tmpExt -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "bin\llama-server.exe") } | Select-Object -First 1
+            if ($subDir) { $srcRoot = $subDir.FullName }
+        }
+
+        foreach ($folder in @("bin", "web")) {
+            $s = Join-Path $srcRoot $folder
+            if (Test-Path -LiteralPath $s) {
+                $d = Join-Path $BaseRoot $folder
+                if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
+                Copy-Item -Path (Join-Path $s "*") -Destination $d -Recurse -Force
+            }
+        }
+    } catch {
+        Write-Msg "err" ("解压失败：" + $_.Exception.Message)
+        Write-Line ("  压缩包已保留在：" + $tmpFinal) "DarkGray"
+        exit 1
+    } finally {
+        Remove-Item -LiteralPath $tmpExt -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue
+    }
+
+    if (-not (Test-Path -LiteralPath (Join-Path $BaseRoot "bin\llama-server.exe"))) {
+        Write-Msg "err" "解压后仍未找到 bin\llama-server.exe，请手动检查压缩包内容。"
+        exit 1
+    }
+    Write-Msg "ok" "运行组件已自动下载并安装到位！"
+    exit 0
+}
+
+function Invoke-DetectHw {
+    param([string]$BaseRoot, [string]$BinPath, [string]$MPath, [string]$OutCfg)
+    if (-not $BaseRoot) { $BaseRoot = (Get-Location).Path }
+    if (-not $BinPath) { $BinPath = Join-Path $BaseRoot "bin\llama-server.exe" }
+    $ramGb = Get-RamGb
+    $gpu = Get-GpuInfo -BinPath $BinPath
+
+    $modelMb = 0
+    $layers = 0
+    $ngl = 0
+    $ctx = 4096
+    $effFree = $gpu.VramFree
+    $estMode = "fallback"
+    $estReason = ""
+
+    if ($MPath) {
+        $fullMp = if ([System.IO.Path]::IsPathRooted($MPath)) { $MPath } else { Join-Path $BaseRoot $MPath }
+        if (Test-Path -LiteralPath $fullMp) {
+            $fi = Get-Item -LiteralPath $fullMp
+            $totalBytes = Get-ModelTotalBytes -FileItem $fi
+            $modelMb = [int][math]::Ceiling($totalBytes / 1048576.0)
+            try {
+                $fs = [System.IO.File]::OpenRead($fullMp)
+                $buf = New-Object byte[] 8192
+                $n = $fs.Read($buf, 0, 8192)
+                $fs.Close()
+                $asc = [System.Text.Encoding]::ASCII.GetString($buf, 0, $n)
+                $ix = $asc.IndexOf(".block_count")
+                if ($ix -ge 0) {
+                    $off = $ix + 12
+                    if ($off + 8 -le $n) {
+                        $vt = [BitConverter]::ToUInt32($buf, $off)
+                        $val = 0
+                        if ($vt -eq 4) {
+                            $val = [int][BitConverter]::ToUInt32($buf, $off + 4)
+                        } elseif ($vt -eq 10 -and ($off + 12 -le $n)) {
+                            $val = [int][BitConverter]::ToUInt64($buf, $off + 4)
+                        }
+                        if ($val -ge 8 -and $val -le 160) { $layers = $val }
+                    }
+                }
+            } catch {}
+            if ($modelMb -gt 0 -and $layers -eq 0) {
+                $layers = if ($modelMb -le 2200) { 24 } else { 28 }
+            }
+        }
+    }
+
+    if ($effFree -le 0 -and $gpu.Vram -gt 0) {
+        $effFree = [int][math]::Floor($gpu.Vram * 0.85)
+    }
+
+    if ($modelMb -gt 0 -and $gpu.Vram -gt 0 -and $effFree -gt 0) {
+        if ($effFree -ge ($modelMb + 1400)) {
+            $ngl = 99
+            $ctx = 8192
+            $estReason = "auto_full_8k"
+        } elseif ($effFree -ge ($modelMb + 950)) {
+            $ngl = 99
+            $ctx = 4096
+            $estReason = "auto_full_4k"
+        } else {
+            $ctx = 4096
+            $avail = $effFree - 950
+            if ($avail -lt 600) {
+                $ngl = 0
+                $estReason = "auto_cpu"
+            } else {
+                $est = [int][math]::Floor(($avail / [double]$modelMb) * $layers * 0.85)
+                $ngl = [math]::Max(0, [math]::Min($layers - 1, $est))
+                $estReason = "auto_partial"
+            }
+        }
+        $estMode = "auto"
+    } else {
+        $estMode = "fallback"
+        if ($gpu.Vram -ge 6500) {
+            $ngl = 99
+            $ctx = if ($gpu.VramFree -gt 0 -and $gpu.VramFree -lt 6500) { 4096 } else { 8192 }
+        } elseif ($gpu.Vram -ge 3500) {
+            $ngl = 18
+            $ctx = 4096
+        } else {
+            $ngl = 0
+            $ctx = 4096
+        }
+    }
+
+    $out = @()
+    $out += ("RAM_GB=" + $ramGb)
+    if ($gpu.DevName) { $out += ("DEV_NAME=" + $gpu.DevName) }
+    if ($gpu.DevLabel) { $out += ("DEV_LABEL=" + $gpu.DevLabel) }
+    if ($gpu.DevTier -gt 0) { $out += ("DEV_TIER=" + $gpu.DevTier) }
+    if ($gpu.Vram -gt 0) { $out += ("VRAM=" + $gpu.Vram) }
+    if ($gpu.VramFree -gt 0) { $out += ("VRAM_FREE=" + $gpu.VramFree) }
+    if ($effFree -gt 0) { $out += ("EFF_FREE=" + $effFree) }
+    if ($modelMb -gt 0) { $out += ("MODEL_MB=" + $modelMb) }
+    if ($layers -gt 0) { $out += ("MODEL_LAYERS=" + $layers) }
+    $out += ("NGL=" + $ngl)
+    $out += ("CTX=" + $ctx)
+    $out += ("EST_MODE=" + $estMode)
+    if ($estReason) { $out += ("EST_REASON=" + $estReason) }
+
+    if ($OutCfg) {
+        [System.IO.File]::WriteAllLines($OutCfg, $out, (Get-GbkEncoding))
+    } else {
+        foreach ($ln in $out) { Write-Output $ln }
+    }
+}
+
+function Invoke-SelectOrDownloadModel {
+    param([string]$BaseRoot, [string]$BinPath, [string]$OutCfg, [switch]$IsDryRun)
+    if (-not $BaseRoot) { $BaseRoot = (Get-Location).Path }
+    if (-not $BinPath) { $BinPath = Join-Path $BaseRoot "bin\llama-server.exe" }
+    $modelsDir = Join-Path $BaseRoot "models"
+    if (-not (Test-Path -LiteralPath $modelsDir)) {
+        New-Item -ItemType Directory -Force -Path $modelsDir | Out-Null
+    }
+
+    $allFiles = Get-ChildItem -LiteralPath $modelsDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Sort-Object Name
+    $entries = @()
+    foreach ($f in $allFiles) {
+        $isShard = $false
+        if ($f.Name -match '^(.*)-(\d{5})-of-(\d{5})\.gguf$') {
+            $isShard = $true
+            $pref = $matches[1]
+            $curNum = $matches[2]
+            $totStr = $matches[3]
+            $totNum = [int]$totStr
+            if ($curNum -eq "00001") {
+                $missingShards = @()
+                for ($si = 1; $si -le $totNum; $si++) {
+                    $expectName = "{0}-{1:D5}-of-{2}.gguf" -f $pref, $si, $totStr
+                    if (-not (Test-Path -LiteralPath (Join-Path $modelsDir $expectName))) {
+                        $missingShards += $expectName
+                    }
+                }
+                $totBytes = Get-ModelTotalBytes -FileItem $f
+                $entries += [PSCustomObject]@{
+                    RelPath = "models\" + $f.Name
+                    DisplayName = $pref + ".gguf"
+                    Size = Format-FileSize $totBytes
+                    Kind = ("分卷 " + $totNum + " 卷")
+                    MissingShards = $missingShards
+                }
+            }
+        }
+        if (-not $isShard) {
+            $entries += [PSCustomObject]@{
+                RelPath = "models\" + $f.Name
+                DisplayName = $f.Name
+                Size = Format-FileSize $f.Length
+                Kind = "单文件"
+                MissingShards = @()
+            }
+        }
+    }
+
+    if ($entries.Count -eq 1) {
+        $sel = $entries[0]
+        if ($sel.MissingShards.Count -gt 0) {
+            Write-Msg "warn" ("检测到分卷模型不完整，缺少：" + ($sel.MissingShards -join ", "))
+            Write-Line "  请把缺失分卷放入 models\ 目录后再启动。" "Yellow"
+            exit 1
+        }
+        Write-Line ("  已发现模型：" + $sel.DisplayName + "（" + $sel.Size + " · " + $sel.Kind + "）") "DarkGray"
+        if ($OutCfg) {
+            [System.IO.File]::WriteAllLines($OutCfg, @("MODEL=" + $sel.RelPath), (Get-GbkEncoding))
+        }
+        exit 0
+    }
+
+    if ($entries.Count -gt 1) {
+        Write-Host ""
+        Write-Line "------------------------------------------------------------" "Cyan"
+        Write-Line "  检测到多个本地模型，请选择本次要启动的模型：" "White"
+        Write-Line "------------------------------------------------------------" "Cyan"
+        Write-Line ("  {0,-4} {1,-38} {2,10}  {3}" -f "编号", "模型名称", "总大小", "格式") "DarkGray"
+        for ($i = 0; $i -lt $entries.Count; $i++) {
+            $e = $entries[$i]
+            $numTag = "[" + ($i + 1) + "]"
+            $shortName = $e.DisplayName
+            if ($shortName.Length -gt 36) { $shortName = $shortName.Substring(0, 33) + "..." }
+            $warnTag = if ($e.MissingShards.Count -gt 0) { " [缺分卷!]" } else { "" }
+            $color = if ($e.MissingShards.Count -gt 0) { "Yellow" } elseif ($i -eq 0) { "Green" } else { "White" }
+            Write-Line ("  {0,-4} {1,-38} {2,10}  {3}{4}" -f $numTag, $shortName, $e.Size, $e.Kind, $warnTag) $color
+        }
+        Write-Line "------------------------------------------------------------" "Cyan"
+        if ($IsDryRun) {
+            Write-Line "  [DryRun] 默认选第 1 个" "DarkGray"
+            exit 0
+        }
+        $pickRaw = Read-Host "请输入编号 [直接回车默认选 1]"
+        $pickIdx = 0
+        $parsed = 0
+        if ($pickRaw -and [int]::TryParse($pickRaw.Trim(), [ref]$parsed)) {
+            if ($parsed -ge 1 -and $parsed -le $entries.Count) {
+                $pickIdx = $parsed - 1
+            }
+        }
+        $sel = $entries[$pickIdx]
+        if ($sel.MissingShards.Count -gt 0) {
+            Write-Msg "err" ("所选分卷模型不完整，缺少：" + ($sel.MissingShards -join ", "))
+            exit 1
+        }
+        if ($OutCfg) {
+            [System.IO.File]::WriteAllLines($OutCfg, @("MODEL=" + $sel.RelPath), (Get-GbkEncoding))
+        }
+        exit 0
+    }
+
+    # models\ 为空 -> 扫描电脑配置 -> 智能推荐 -> 国内魔搭直连下载
+    $ramGb = Get-RamGb
+    $gpu = Get-GpuInfo -BinPath $BinPath
+
+    $recChoice = 2
+    if ($gpu.DevTier -eq 2 -and ($gpu.Vram -ge 6000 -or $gpu.VramFree -ge 5400) -and $ramGb -ge 12) {
+        $recChoice = 1
+    }
+
+    Write-Host ""
+    Write-Line "------------------------------------------------------------" "Yellow"
+    Write-Msg "warn" "models\ 目录里还没有本地大模型（.gguf），为你检测了电脑配置："
+    if ($gpu.DevLabel) {
+        $tierTxt = if ($gpu.DevTier -eq 2) { "独显" } else { "核显/其他" }
+        $vTxt = ""
+        if ($gpu.Vram -gt 0) { $vTxt = "总显存 " + $gpu.Vram + " MB" }
+        if ($gpu.VramFree -gt 0) {
+            if ($vTxt) { $vTxt += " / 空闲 " + $gpu.VramFree + " MB" } else { $vTxt = "空闲 " + $gpu.VramFree + " MB" }
+        }
+        $gpuLine = if ($vTxt) { "$($gpu.DevLabel) [$tierTxt · $vTxt]" } else { "$($gpu.DevLabel) [$tierTxt]" }
+        Write-Line ("    显卡：" + $gpuLine) "White"
+    } else {
+        Write-Line "    显卡：未检测到支持 Vulkan 的显卡（纯 CPU 模式）" "White"
+    }
+    if ($ramGb -gt 0) {
+        Write-Line ("    内存：" + $ramGb + " GB") "White"
+    }
+    Write-Line "------------------------------------------------------------" "Cyan"
+    Write-Line "  请选择要下载的模型（优先走国内魔搭直连，支持断点续传）：" "White"
+    Write-Host ""
+
+    $tag7b = if ($recChoice -eq 1) { " [★ 推荐]" } else { "" }
+    $tag15b = if ($recChoice -eq 2) { " [★ 推荐]" } else { "" }
+    Write-Line ("  [1] Qwen2.5-7B-Instruct (Q4_K_M · 约 4.4 GB · 2 分卷)" + $tag7b) $(if ($recChoice -eq 1) { "Green" } else { "White" })
+    Write-Line "      问答更准，适合 8G 显存 / 16G 内存及以上的电脑" "DarkGray"
+    Write-Line ("  [2] Qwen2.5-1.5B-Instruct (Q4_K_M · 约 1.0 GB · 单文件)" + $tag15b) $(if ($recChoice -eq 2) { "Green" } else { "White" })
+    Write-Line "      体积小速度快，适合核显 / 低显存 / 纯 CPU 电脑" "DarkGray"
+    Write-Line "  [3] 打开魔搭网页手动下载（下载后放到 models\ 目录）" "White"
+    Write-Line "  [0] 退出" "DarkGray"
+    Write-Line "------------------------------------------------------------" "Cyan"
+
+    if ($IsDryRun) {
+        Write-Msg "info" ("推荐选项：[$recChoice]")
+        Write-Line "  [DryRun] 7B 国内直连源：https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/master/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" "DarkGray"
+        Write-Line "  [DryRun] 1.5B 国内直连源：https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/qwen2.5-1.5b-instruct-q4_k_m.gguf" "DarkGray"
+        exit 0
+    }
+
+    $ans = Read-Host ("请输入序号 [直接回车下载推荐项 " + $recChoice + "]")
+    $choice = if (-not $ans -or -not $ans.Trim()) { [string]$recChoice } else { $ans.Trim() }
+
+    if ($choice -eq "0") {
+        Write-Msg "info" "已取消启动。"
+        exit 1
+    }
+    if ($choice -eq "3") {
+        $pageUrl = if ($recChoice -eq 1) {
+            "https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/files"
+        } else {
+            "https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/files"
+        }
+        Write-Msg "info" ("正在打开浏览器：" + $pageUrl)
+        Write-Line "  请下载所有 q4_k_m 对应的 .gguf 文件（7B 有 2 个分卷都要下），" "Gray"
+        Write-Line ("  放进 " + $modelsDir + " 后再重新双击 LoreBox_启动.bat。") "Gray"
+        Start-Process $pageUrl | Out-Null
+        exit 1
+    }
+
+    $planFiles = @()
+    $targetEntry = ""
+    if ($choice -eq "1") {
+        $planFiles = @(
+            @{
+                Label = "分卷 1/2"
+                File = "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
+                Repo = "Qwen2.5-7B-Instruct-GGUF"
+            },
+            @{
+                Label = "分卷 2/2"
+                File = "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"
+                Repo = "Qwen2.5-7B-Instruct-GGUF"
+            }
+        )
+        $targetEntry = "models\qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
+    } elseif ($choice -eq "2") {
+        $planFiles = @(
+            @{
+                Label = "单文件"
+                File = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+                Repo = "Qwen2.5-1.5B-Instruct-GGUF"
+            }
+        )
+        $targetEntry = "models\qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    } else {
+        Write-Msg "err" ("无效选项：" + $choice)
+        exit 1
+    }
+
+    Write-Host ""
+    Write-Msg "step" "开始自动下载模型（中断后重新运行会自动断点续传）..."
+    foreach ($pf in $planFiles) {
+        $destFinal = Join-Path $modelsDir $pf.File
+        if ((Test-Path -LiteralPath $destFinal) -and ((Get-Item -LiteralPath $destFinal).Length -ge 104857600)) {
+            Write-Msg "ok" ("已存在，跳过：" + $pf.File)
+            continue
+        }
+        $destPart = $destFinal + ".part"
+        $urls = @(
+            ("https://modelscope.cn/models/Qwen/" + $pf.Repo + "/resolve/master/" + $pf.File),
+            ("https://hf-mirror.com/Qwen/" + $pf.Repo + "/resolve/main/" + $pf.File),
+            ("https://huggingface.co/Qwen/" + $pf.Repo + "/resolve/main/" + $pf.File)
+        )
+        Write-Host ""
+        $ok = Invoke-DownloadWithMirrors -Urls $urls -PartPath $destPart -MinBytes 104857600 -Label ($pf.Label + " " + $pf.File)
+        if (-not $ok) {
+            Write-Host ""
+            Write-Msg "err" ("下载失败：" + $pf.File)
+            Write-Line ("  已下载进度保留在 " + $destPart + "，重新双击启动可续传。") "Yellow"
+            Write-Line ("  国内手动直链：https://modelscope.cn/models/Qwen/" + $pf.Repo + "/resolve/master/" + $pf.File) "Cyan"
+            exit 1
+        }
+        Move-Item -LiteralPath $destPart -Destination $destFinal -Force
+        Write-Msg "ok" ("已就绪：" + $pf.File)
+    }
+
+    if ($OutCfg) {
+        [System.IO.File]::WriteAllLines($OutCfg, @("MODEL=" + $targetEntry), (Get-GbkEncoding))
+    }
+    exit 0
+}
+
+function Invoke-ShowSummary {
+    $sep = "------------------------------------------------------------"
+    $tierTag = ""
+    if ($DevTier -eq "2") { $tierTag = "[独显] " }
+    elseif ($DevTier -eq "1") { $tierTag = "[核显/其他] " }
+
+    $vramInfo = ""
+    if ($Vram) { $vramInfo = "总显存 $Vram MB" }
+    if ($VramFree) {
+        if ($vramInfo) { $vramInfo += " / 空闲 $VramFree MB" } else { $vramInfo = "空闲 $VramFree MB" }
+    } elseif ($EffFree) {
+        if ($vramInfo) { $vramInfo += " / 估算空闲 $EffFree MB" }
+    }
+
+    $modelLine = if ($ModelMb -and $ModelLayers) { "$Model  [约 $ModelMb MB / $ModelLayers 层]" } else { $Model }
+    $gpuLine = if ($DevName) {
+        if ($vramInfo) { "$DevName - $tierTag$DevLabel  [$vramInfo]" } else { "$DevName - $tierTag$DevLabel" }
+    } else {
+        "纯 CPU 模式"
+    }
+
+    Write-Line $sep "DarkGray"
+    Write-Host "  模型：" -ForegroundColor DarkGray -NoNewline
+    Write-Host $modelLine -ForegroundColor White
+    Write-Host "  选卡：" -ForegroundColor DarkGray -NoNewline
+    Write-Host $gpuLine -ForegroundColor White
+    Write-Host "  加速：" -ForegroundColor DarkGray -NoNewline
+    Write-Host $GpuDesc -ForegroundColor Cyan
+    Write-Host "  参数：" -ForegroundColor DarkGray -NoNewline
+    Write-Host ("-ngl $Ngl  -c $Ctx  -np 1  -ctk q8_0  -ctv q8_0  -fa auto " + $DevArg).Trim() -ForegroundColor DarkGray
+    Write-Host "  地址：" -ForegroundColor DarkGray -NoNewline
+    Write-Host "$Url  [纯离线本机回环]" -ForegroundColor Green
+    Write-Line $sep "DarkGray"
+}
+
+switch ($Action.ToLower()) {
+    "banner" { Write-Banner -BannerTitle $Title -BannerSub $Subtitle }
+    "msg" { Write-Msg -MsgKind $Kind -MsgText $Text }
+    "sync-kb" { Invoke-SyncKb -BaseRoot $Root }
+    "ensure-runtime" { Invoke-EnsureRuntime -BaseRoot $Root -IsDryRun:$DryRun }
+    "detect-hw" { Invoke-DetectHw -BaseRoot $Root -BinPath $Bin -MPath $ModelPath -OutCfg $OutFile }
+    "select-or-download-model" { Invoke-SelectOrDownloadModel -BaseRoot $Root -BinPath $Bin -OutCfg $OutFile -IsDryRun:$DryRun }
+    "show-summary" { Invoke-ShowSummary }
+    default {
+        Write-Msg "err" ("未知操作：" + $Action)
+        exit 1
+    }
+}
