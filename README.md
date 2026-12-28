@@ -32,8 +32,6 @@
 
 ## 开发者资料
 
-- 系统架构：[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
-- 演进路线：[docs/ROADMAP.md](./docs/ROADMAP.md)
 - 导入依赖：[requirements.txt](./requirements.txt)
 - 开源协议：[MIT License](./LICENSE) · [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)
 
