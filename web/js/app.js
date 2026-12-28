@@ -536,14 +536,23 @@
     syncWorkModeUi();
   }
 
-  // 加载知识库注册表（去除 emoji 与重复数量文案）
+  // 加载知识库注册表（优先读取本地运行时索引 knowledges_index.local.json，不存在时回退 knowledges_index.json）
   async function loadPackRegistry() {
     try {
-      var resp = await fetch("./knowledges_index.json", { cache: "no-store" });
+      var resp = await fetch("./knowledges_index.local.json", { cache: "no-store" });
+      if (!resp.ok) {
+        resp = await fetch("./knowledges_index.json", { cache: "no-store" });
+      }
       if (!resp.ok) throw new Error("index.json " + resp.status);
       registry = await resp.json();
     } catch (e) {
-      registry = { defaultPack: "", packs: [] };
+      try {
+        var fbResp = await fetch("./knowledges_index.json", { cache: "no-store" });
+        if (!fbResp.ok) throw new Error("index.json " + fbResp.status);
+        registry = await fbResp.json();
+      } catch (e2) {
+        registry = { defaultPack: "", packs: [] };
+      }
     }
 
     packSelect.innerHTML = "";

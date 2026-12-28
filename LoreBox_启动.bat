@@ -5,7 +5,8 @@ cd /d "%~dp0"
 
 rem 0. 自动扫描根目录 knowledges\ 并毫秒级同步到 web\knowledges (兼容 llama-server 静态托管安全策略)
 if not exist "knowledges" mkdir "knowledges" >nul 2>nul
-python tools\lorebox_pack.py --sync-only >nul 2>nul
+powershell -NoProfile -Command "$kbDir = Join-Path (Get-Location).Path 'knowledges'; $idxTrack = Join-Path (Get-Location).Path 'web\knowledges_index.json'; $idxLocal = Join-Path (Get-Location).Path 'web\knowledges_index.local.json'; $readPath = if (Test-Path -LiteralPath $idxLocal) { $idxLocal } else { $idxTrack }; $oldDef = ''; $oldOrd = @(); if (Test-Path -LiteralPath $readPath) { try { $oldObj = [System.IO.File]::ReadAllText($readPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json; if ($oldObj.defaultPack) { $oldDef = [string]$oldObj.defaultPack }; if ($oldObj.packs) { foreach ($op in $oldObj.packs) { if ($op.id) { $oldOrd += [string]$op.id } } } } catch {} }; $found = @{}; foreach ($d in (Get-ChildItem -LiteralPath $kbDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) { $mfPath = Join-Path $d.FullName 'manifest.json'; if (Test-Path -LiteralPath $mfPath) { try { $mf = [System.IO.File]::ReadAllText($mfPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json; $packId = if ($mf.id) { [string]$mf.id } else { $d.Name }; $nm = if ($mf.name) { [string]$mf.name } else { $packId }; $sub = if ($mf.subtitle) { [string]$mf.subtitle } else { '' }; $ic = if ($mf.icon) { [string]$mf.icon } else { [char]::ConvertFromUtf32(0x1F4DA) }; $md = if ($mf.mode) { [string]$mf.mode } else { 'qa' }; $mods = 0; $its = 0; if ($mf.stats) { if ($mf.stats.modules) { $mods = [int]$mf.stats.modules }; if ($mf.stats.items) { $its = [int]$mf.stats.items } }; $found[$packId] = [ordered]@{ id=$packId; name=$nm; subtitle=$sub; icon=$ic; mode=$md; modules=$mods; items=$its; path=$d.Name } } catch {} } }; $ordered = @(); foreach ($k in $oldOrd) { if ($found.ContainsKey($k)) { $ordered += $found[$k]; $found.Remove($k) } }; foreach ($k in ($found.Keys | Sort-Object)) { $ordered += $found[$k] }; $def = if ($oldDef -and (@($ordered | Where-Object { $_.id -eq $oldDef }).Count -gt 0)) { $oldDef } elseif ($ordered.Count -gt 0) { [string]$ordered[0].id } else { '' }; $reg = [ordered]@{ schemaVersion=2; defaultPack=$def; packs=$ordered }; $json = $reg | ConvertTo-Json -Depth 5; [System.IO.File]::WriteAllText($idxLocal, $json, (New-Object System.Text.UTF8Encoding($false)))" >nul 2>nul
+if not exist "web\knowledges_index.local.json" python tools\lorebox_pack.py --sync-only >nul 2>nul
 robocopy "knowledges" "web\knowledges" /MIR /NFL /NDL /NJH /NJS /NP >nul 2>nul
 
 set "BIN=bin\llama-server.exe"
@@ -215,9 +216,15 @@ echo       加速：%GPU_DESC%
 echo       参数：-ngl !NGL!  -c !CTX!  -np 1  -ctk q8_0  -ctv q8_0  -fa auto !DEV_ARG!
 echo       地址：%URL%  [纯离线本机回环]
 
-set "PS_DEV="
-if defined DEV_NAME set "PS_DEV=,'--device','%DEV_NAME%'"
-powershell -NoProfile -Command "$p = Start-Process -FilePath '%BIN%' -ArgumentList '-m','%MODEL%','--path','%WEB%','--host','127.0.0.1','--port','%PORT%','-c','%CTX%','-np','1','-ctk','q8_0','-ctv','q8_0','-ngl','%NGL%','-fa','auto'%PS_DEV% -WindowStyle Minimized -PassThru; Set-Content -Path '%PID_FILE%' -Value $p.Id" 2>nul
+set "LB_BIN=%BIN%"
+set "LB_MODEL=%MODEL%"
+set "LB_WEB=%WEB%"
+set "LB_PORT=%PORT%"
+set "LB_CTX=%CTX%"
+set "LB_NGL=%NGL%"
+set "LB_DEV=%DEV_NAME%"
+set "LB_PID_FILE=%PID_FILE%"
+powershell -NoProfile -Command "$q = [char]34; $a = '-m ' + $q + $env:LB_MODEL + $q + ' --path ' + $q + $env:LB_WEB + $q + ' --host 127.0.0.1 --port ' + $env:LB_PORT + ' -c ' + $env:LB_CTX + ' -np 1 -ctk q8_0 -ctv q8_0 -ngl ' + $env:LB_NGL + ' -fa auto'; if ($env:LB_DEV) { $a = $a + ' --device ' + $env:LB_DEV }; $p = Start-Process -FilePath $env:LB_BIN -ArgumentList $a -WindowStyle Minimized -PassThru; Set-Content -Path $env:LB_PID_FILE -Value $p.Id" 2>nul
 if not exist "%PID_FILE%" (
     start "LoreBox_LlamaServer" /MIN "%BIN%" -m "%MODEL%" --path "%WEB%" --host 127.0.0.1 --port %PORT% -c %CTX% -np 1 -ctk q8_0 -ctv q8_0 -ngl %NGL% %DEV_ARG% -fa auto
 )
@@ -244,7 +251,12 @@ if exist "%PID_FILE%" (
     if defined OLD_PID taskkill /F /PID !OLD_PID! >nul 2>nul
     del "%PID_FILE%" >nul 2>nul
 )
-powershell -NoProfile -Command "$p = Start-Process -FilePath '%BIN%' -ArgumentList '-m','%MODEL%','--path','%WEB%','--host','127.0.0.1','--port','%PORT%','-c','4096','-np','1','-ngl','0' -WindowStyle Minimized -PassThru; Set-Content -Path '%PID_FILE%' -Value $p.Id" 2>nul
+set "LB_BIN=%BIN%"
+set "LB_MODEL=%MODEL%"
+set "LB_WEB=%WEB%"
+set "LB_PORT=%PORT%"
+set "LB_PID_FILE=%PID_FILE%"
+powershell -NoProfile -Command "$q = [char]34; $a = '-m ' + $q + $env:LB_MODEL + $q + ' --path ' + $q + $env:LB_WEB + $q + ' --host 127.0.0.1 --port ' + $env:LB_PORT + ' -c 4096 -np 1 -ngl 0'; $p = Start-Process -FilePath $env:LB_BIN -ArgumentList $a -WindowStyle Minimized -PassThru; Set-Content -Path $env:LB_PID_FILE -Value $p.Id" 2>nul
 for /l %%i in (1,1,60) do (
     curl.exe -sf "%URL%/health" >nul 2>nul
     if !errorlevel!==0 (

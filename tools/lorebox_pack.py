@@ -21,14 +21,12 @@ import json
 import os
 import re
 import sys
-import numpy as np
-import onnxruntime as ort
-from bs4 import BeautifulSoup
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS_DIR = os.path.join(BASE_DIR, "web", "assets")
 PACKS_DIR = os.path.join(BASE_DIR, "knowledges")
 INDEX_PATH = os.path.join(BASE_DIR, "web", "knowledges_index.json")
+LOCAL_INDEX_PATH = os.path.join(BASE_DIR, "web", "knowledges_index.local.json")
 VOCAB_PATH = os.path.join(ASSETS_DIR, "vocab.txt")
 ONNX_PATH = os.path.join(ASSETS_DIR, "bge_model_quantized.onnx")
 DIM = 512
@@ -115,6 +113,7 @@ def wordpiece_tokenize(text, vocab, max_len=256):
 
 
 def encode_texts(session, vocab, texts, max_len=256):
+    import numpy as np
     input_names = [inp.name for inp in session.get_inputs()]
     out_name = session.get_outputs()[0].name
     vecs = []
@@ -140,6 +139,10 @@ def read_document_text(path):
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             return f.read(), ext
     if ext in (".html", ".htm"):
+        try:
+            from bs4 import BeautifulSoup
+        except ImportError:
+            raise RuntimeError("解析 .html 需要安装 beautifulsoup4: pip install beautifulsoup4")
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             soup = BeautifulSoup(f.read(), "html.parser")
             for bad in soup(["script", "style"]):
@@ -318,14 +321,14 @@ def safe_folder_name(name, fallback):
 
 
 def sync_knowledge_index():
-    """自动扫描根目录 knowledges/*/manifest.json 并刷新 web/knowledges_index.json（保持 knowledges/ 无散落文件）"""
+    """自动扫描根目录 knowledges/*/manifest.json 并刷新 web/knowledges_index.local.json（不污染 Git 追踪的 web/knowledges_index.json）"""
     os.makedirs(PACKS_DIR, exist_ok=True)
-    idx_path = INDEX_PATH
+    read_path = LOCAL_INDEX_PATH if os.path.exists(LOCAL_INDEX_PATH) else INDEX_PATH
     old_default = ""
     old_order = []
-    if os.path.exists(idx_path):
+    if os.path.exists(read_path):
         try:
-            with open(idx_path, "r", encoding="utf-8") as f:
+            with open(read_path, "r", encoding="utf-8") as f:
                 old_reg = json.load(f)
             old_default = old_reg.get("defaultPack", "")
             old_order = [p.get("id") for p in old_reg.get("packs", []) if p.get("id")]
@@ -366,7 +369,7 @@ def sync_knowledge_index():
     valid_ids = {p["id"] for p in ordered}
     default_pack = old_default if old_default in valid_ids else (ordered[0]["id"] if ordered else "")
     reg = {"schemaVersion": 2, "defaultPack": default_pack, "packs": ordered}
-    with open(idx_path, "w", encoding="utf-8", newline="\n") as f:
+    with open(LOCAL_INDEX_PATH, "w", encoding="utf-8", newline="\n") as f:
         json.dump(reg, f, ensure_ascii=False, indent=2)
     return reg
 
@@ -381,13 +384,20 @@ def main():
     parser.add_argument("--icon", default="📚", help="知识库图标 Emoji")
     parser.add_argument("--mode", default="qa", choices=["qa", "study"], help="默认工作模式: qa 或 study")
     parser.add_argument("--chunk-size", type=int, default=480, help="单条切片最大字符数（默认 480）")
-    parser.add_argument("--sync-only", action="store_true", help="仅扫描 knowledges/ 目录并刷新 web/knowledges_index.json")
+    parser.add_argument("--sync-only", action="store_true", help="仅扫描 knowledges/ 目录并刷新 web/knowledges_index.local.json")
     args = parser.parse_args()
 
     if args.sync_only:
         reg = sync_knowledge_index()
-        print(f"[OK] 已自动同步 web/knowledges_index.json，共发现 {len(reg['packs'])} 个知识库")
+        print(f"[OK] 已自动同步 web/knowledges_index.local.json，共发现 {len(reg['packs'])} 个知识库")
         return
+
+    try:
+        import numpy as np
+        import onnxruntime as ort
+    except ImportError as e:
+        print(f"[错误] 缺少核心依赖 ({e})，请先执行：pip install -r requirements.txt")
+        sys.exit(1)
 
     input_path = (args.input or args.source or "").strip().strip('"')
     if not input_path:
@@ -564,11 +574,11 @@ def main():
     with open(os.path.join(pack_dir, "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
         json.dump(manifest, f, ensure_ascii=False, indent=2)
 
-    # 同步刷新 web/knowledges_index.json 注册表
+    # 同步刷新 web/knowledges_index.local.json 运行时注册表
     sync_knowledge_index()
 
     print(f"[OK] 知识库构建完成: knowledges/{folder_name}/ ({len(items)} 条, SHA256={vec_sha})")
-    print(f"[OK] 已自动注册到 web/knowledges_index.json，刷新浏览器即可热切换！")
+    print(f"[OK] 已自动注册到 web/knowledges_index.local.json，刷新浏览器即可热切换！")
 
 
 if __name__ == "__main__":

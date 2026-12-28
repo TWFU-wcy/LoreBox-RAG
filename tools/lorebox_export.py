@@ -38,10 +38,10 @@ README_BEFORE_USE_TEXT = "\r\n".join([
     "一、使用前请注意电脑配置",
     "--------------------------------------------------------------------",
     "1. 系统与浏览器：建议使用 Windows 10 / 11（64 位）及新版 Edge / Chrome 浏览器。",
-    "2. 显卡与显存（自动检测 NVIDIA / AMD / Intel Vulkan 加速）：",
-    "   - 显存 >= 6.5 GB（如 8 GB 及以上独显）：自动开启 GPU 全层加速，运行 7B (Q4_K_M) 模型流畅。",
-    "   - 显存 3.5 GB ~ 6.5 GB（如 4 GB / 6 GB 独显）：自动进入 GPU + CPU 混合加速模式。",
-    "   - 无独显或显存 < 3.5 GB（或 GPU 启动超时）：自动切换为纯 CPU 模式（上下文自动降为 4096），",
+    "2. 显卡与显存（自动检测 NVIDIA / AMD / Intel Vulkan 显卡，优先独显、同级选显存最大）：",
+    "   - 按所选模型文件大小、GGUF 层数与当前空闲显存自动估算 GPU 卸载层数（-ngl）与上下文长度（-c 8192 或 4096）；",
+    "     估算失败时回退旧版显存分级（>= 6.5 GB 全层 / 3.5~6.5 GB 混合 / < 3.5 GB 纯 CPU）。",
+    "   - 无独显或空闲显存不足（或 GPU 启动超时）：自动切换为纯 CPU 模式（上下文自动降为 4096），",
     "     仍可正常使用，但回答生成速度会明显变慢；低配电脑建议换用 1.5B 的轻量 .gguf 模型。",
     "3. 内存与硬盘：",
     "   - 运行 7B 模型建议至少 16 GB 内存；运行 1.5B 模型 8 GB 内存即可。",
@@ -57,7 +57,7 @@ README_BEFORE_USE_TEXT = "\r\n".join([
     "",
     "三、如何导入知识库",
     "--------------------------------------------------------------------",
-    "支持格式：.md / .txt / .docx / .pdf / .html",
+    "支持格式：.md / .txt / .docx / .pdf / .html（首次导入需安装 Python 3 并运行 pip install -r requirements.txt）",
     "1. 方式一（拖拽导入）：直接把文档文件夹（或单个文件）拖到 LoreBox_导入知识库.bat 图标上松手。",
     "2. 方式二（双击选择）：双击 LoreBox_导入知识库.bat，在弹出窗口中选择目标文档文件夹。",
     "3. 按提示输入知识库名称（直接回车默认使用文件夹名），脚本会自动切片、编码并同步到前端目录。",
@@ -224,7 +224,7 @@ def export_portable_zip(selected_models, selected_kbs, out_path):
 
     with zipfile.ZipFile(str(out_path), "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
         # 1. 启动器与说明
-        for fn in ["LoreBox_启动.bat", "LoreBox_停止.bat", "LoreBox_导入知识库.bat", "README.md"]:
+        for fn in ["LoreBox_启动.bat", "LoreBox_停止.bat", "LoreBox_导入知识库.bat", "README.md", "requirements.txt", "LICENSE", "THIRD_PARTY_NOTICES.md"]:
             fp = BASE_DIR / fn
             if fp.exists():
                 add_file_to_zip(zf, fp, f"{root_name}/{fn}")
@@ -246,14 +246,14 @@ def export_portable_zip(selected_models, selected_kbs, out_path):
             print("  - 打包工具脚本 tools/ ...")
             add_dir_to_zip(zf, BASE_DIR / "tools", f"{root_name}/tools")
 
-        # 4. 前端 web/（跳过旧 web/knowledges 与旧 knowledges_index.json，按勾选重建）
+        # 4. 前端 web/（跳过旧 web/knowledges 与本机索引，按勾选重建）
         if (BASE_DIR / "web").exists():
             print("  - 打包离线前端 web/ ...")
             add_dir_to_zip(
                 zf,
                 BASE_DIR / "web",
                 f"{root_name}/web",
-                skip_rel={"knowledges", "knowledges_index.json"},
+                skip_rel={"knowledges", "knowledges_index.json", "knowledges_index.local.json"},
             )
 
         # 5. 写入仅含所选知识库的 web/knowledges_index.json

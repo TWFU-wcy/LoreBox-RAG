@@ -19,6 +19,7 @@ web/assets/*.bin
 knowledges/*
 !knowledges/sample/
 web/knowledges/
+web/knowledges_index.local.json
 
 # Backups, copies & temporary files
 *.log

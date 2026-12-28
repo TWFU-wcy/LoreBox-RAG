@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 LoreBox RAG — 知识库健康检查与向量一致性校验脚本
-校验 knowledge/index.json 中注册的所有知识库：
+校验 web/knowledges_index.local.json（不存在时回退 web/knowledges_index.json）中注册的所有知识库：
   1. manifest.json / kb.json / embeddings.int8.bin 完整性
   2. 条目数与 int8 向量行数 100% 严格对齐
   3. 使用本地 BGE ONNX 模型抽检第 0 条文本的编码余弦一致性 (>= 0.90)
@@ -13,11 +13,11 @@ import numpy as np
 import onnxruntime as ort
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from lorebox_pack import ASSETS_DIR, PACKS_DIR, INDEX_PATH, VOCAB_PATH, ONNX_PATH, load_vocab, encode_texts
+from lorebox_pack import ASSETS_DIR, PACKS_DIR, INDEX_PATH, LOCAL_INDEX_PATH, VOCAB_PATH, ONNX_PATH, load_vocab, encode_texts
 
 
 def main():
-    idx_path = INDEX_PATH
+    idx_path = LOCAL_INDEX_PATH if os.path.exists(LOCAL_INDEX_PATH) else INDEX_PATH
     if not os.path.exists(idx_path):
         print(f"[FAIL] 未找到知识库注册表: {idx_path}")
         sys.exit(1)

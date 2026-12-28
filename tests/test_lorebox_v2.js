@@ -31,9 +31,13 @@ const profile = {
 };
 const anchors = {
   schemaVersion: 2,
-  terms: ["txpool.pricelimit", "enable_consensus=false", "grep -v grep", "deploy"],
-  aliases: {},
-  strongAnchors: ["txpool.pricelimit", "enable_consensus=false"]
+  backgroundWords: [],
+  domainDict: ["txpool.pricelimit", "enable_consensus=false", "grep -v grep", "deploy", "观察节点", "交易池", "智能合约"],
+  synonyms: [],
+  actionConflicts: [],
+  exampleParenHints: [],
+  backgroundAnchorPatterns: [],
+  genericStemNoise: []
 };
 const placeholderItems = [
   {

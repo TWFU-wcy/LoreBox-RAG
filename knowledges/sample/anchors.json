@@ -1,21 +1,30 @@
 {
   "schemaVersion": 2,
-  "terms": [
+  "backgroundWords": [],
+  "domainDict": [
     "区块链",
     "联盟链",
     "公有链",
     "私有链",
+    "去中心化",
+    "不可篡改",
+    "可追溯",
+    "集体维护",
     "Ubuntu",
     "Linux",
     "JDK",
+    "Maven",
+    "Gradle",
     "SSH",
     "Netplan",
-    "端口"
+    "静态IP",
+    "桥接模式",
+    "仅主机模式",
+    "NAT"
   ],
-  "aliases": {},
-  "strongAnchors": [
-    "Netplan",
-    "JDK",
-    "SSH"
-  ]
+  "synonyms": [],
+  "actionConflicts": [],
+  "exampleParenHints": [],
+  "backgroundAnchorPatterns": [],
+  "genericStemNoise": []
 }

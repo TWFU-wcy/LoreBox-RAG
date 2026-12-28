@@ -30,7 +30,7 @@ LoreBox RAG 采用**单二进制本地模型服务 + 浏览器端 Web Worker 向
 
 ## 2. 独立知识库标准格式（`knowledges/<知识库名称>/`）
 
-所有知识库均独立存放在根目录 `knowledges/` 下（与 `models/` 并列，目录内只放知识库文件夹，启动时自动扫描并刷新 `web/knowledges_index.json`）：
+所有知识库均独立存放在根目录 `knowledges/` 下（与 `models/` 并列，目录内只放知识库文件夹，启动时自动扫描并写入运行时索引 `web/knowledges_index.local.json`，该文件已加入 `.gitignore`；前端优先读取它，不存在时回退 Git 追踪的 `web/knowledges_index.json`）：
 
 | 文件 | 作用 |
 | :--- | :--- |
