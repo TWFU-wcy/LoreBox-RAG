@@ -33,6 +33,24 @@ DIM = 512
 QUERY_PREFIX = "为这个句子生成表示以用于检索相关文章："
 
 
+def _use_color():
+    if not sys.stdout.isatty():
+        return False
+    if os.name == "nt":
+        try:
+            os.system("")
+        except Exception:
+            return False
+    return True
+
+
+_COLOR_ON = _use_color()
+
+
+def _c(text, code):
+    return f"\033[{code}m{text}\033[0m" if _COLOR_ON else text
+
+
 def load_vocab(path):
     vocab = {}
     with open(path, "r", encoding="utf-8") as f:
@@ -389,19 +407,19 @@ def main():
 
     if args.sync_only:
         reg = sync_knowledge_index()
-        print(f"[OK] 已自动同步 web/knowledges_index.local.json，共发现 {len(reg['packs'])} 个知识库")
+        print(_c(f"[完成] 已自动同步 web/knowledges_index.local.json，共发现 {len(reg['packs'])} 个知识库", "32"))
         return
 
     try:
         import numpy as np
         import onnxruntime as ort
     except ImportError as e:
-        print(f"[错误] 缺少核心依赖 ({e})，请先执行：pip install -r requirements.txt")
+        print(_c(f"[错误] 缺少核心依赖 ({e})，请先执行：pip install -r requirements.txt", "31"))
         sys.exit(1)
 
     input_path = (args.input or args.source or "").strip().strip('"')
     if not input_path:
-        print("[错误] 请提供源文档或文件夹路径，或直接拖放到 LoreBox_导入知识库.bat")
+        print(_c("[错误] 请提供源文档或文件夹路径，或直接拖放到 LoreBox_导入知识库.bat", "31"))
         sys.exit(1)
 
     base_label = os.path.splitext(os.path.basename(os.path.normpath(input_path)))[0] or "未命名知识库"
@@ -412,7 +430,7 @@ def main():
 
     files = collect_source_files(input_path)
     if not files:
-        print(f"[错误] 未在 {input_path} 找到支持的文档 (.md/.txt/.html/.docx/.pdf)")
+        print(_c(f"[错误] 未在 {input_path} 找到支持的文档 (.md/.txt/.html/.docx/.pdf)", "31"))
         sys.exit(1)
 
     pack_dir = os.path.join(PACKS_DIR, folder_name)
@@ -483,7 +501,7 @@ def main():
         })
 
     if not items:
-        print("[错误] 切片结果为空，请检查源文档内容")
+        print(_c("[错误] 切片结果为空，请检查源文档内容", "31"))
         sys.exit(1)
 
     # 增量 BGE 编码
@@ -499,7 +517,7 @@ def main():
             need_encode_texts.append((it["sec"] + " " + it["text"]).strip())
 
     reused = len(items) - len(need_encode_indices)
-    print(f"[INFO] 共切片 {len(items)} 条（来自 {len(modules)} 个文档），增量复用 {reused} 条，需新编码 {len(need_encode_indices)} 条")
+    print(_c(f"[信息] 共切片 {len(items)} 条（来自 {len(modules)} 个文档），增量复用 {reused} 条，需新编码 {len(need_encode_indices)} 条", "36"))
 
     if need_encode_indices:
         vocab = load_vocab(VOCAB_PATH)
@@ -577,8 +595,8 @@ def main():
     # 同步刷新 web/knowledges_index.local.json 运行时注册表
     sync_knowledge_index()
 
-    print(f"[OK] 知识库构建完成: knowledges/{folder_name}/ ({len(items)} 条, SHA256={vec_sha})")
-    print(f"[OK] 已自动注册到 web/knowledges_index.local.json，刷新浏览器即可热切换！")
+    print(_c(f"[完成] 知识库构建完成: knowledges/{folder_name}/ ({len(items)} 条, SHA256={vec_sha})", "32"))
+    print(_c("[完成] 已自动注册到 web/knowledges_index.local.json，刷新浏览器即可热切换！", "32"))
 
 
 if __name__ == "__main__":

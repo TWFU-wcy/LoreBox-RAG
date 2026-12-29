@@ -22,6 +22,16 @@ if errorlevel 1 (
 )
 
 python tools\lorebox_export.py
+if errorlevel 2 (
+    echo.
+    if exist "%HELPER%" (
+        powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind warn -Text "已取消打包，未生成新文件。"
+    ) else (
+        echo [提示] 已取消打包，未生成新文件。
+    )
+    timeout /t 2 >nul
+    exit /b 0
+)
 if errorlevel 1 (
     echo.
     if exist "%HELPER%" (

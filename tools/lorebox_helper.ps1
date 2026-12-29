@@ -23,6 +23,11 @@
     [string]$Ctx = "",
     [string]$Url = "",
     [string]$DevArg = "",
+    [string]$YesLabel = "是，立即继续",
+    [string]$NoLabel = "否，跳过",
+    [switch]$DefaultNo,
+    [string]$DefaultName = "",
+    [string]$SourcePath = "",
     [switch]$DryRun
 )
 
@@ -60,6 +65,467 @@ $MODEL_SHA256_MAP = @{
     "qwen2.5-1.5b-instruct-q4_k_m.gguf"              = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
 }
 
+function Get-DisplayWidth {
+    param([string]$Text)
+    if (-not $Text) { return 0 }
+    $w = 0
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $code = [int][char]$Text[$i]
+        if (($code -ge 0x4E00 -and $code -le 0x9FFF) -or
+            ($code -ge 0x3400 -and $code -le 0x4DBF) -or
+            ($code -ge 0xF900 -and $code -le 0xFAFF) -or
+            ($code -ge 0xFF00 -and $code -le 0xFFEF) -or
+            ($code -ge 0x3000 -and $code -le 0x303F) -or
+            ($code -ge 0x3040 -and $code -le 0x30FF) -or
+            ($code -ge 0xAC00 -and $code -le 0xD7AF) -or
+            ($code -eq 0x2014) -or
+            ($code -eq 0x2026) -or
+            ($code -ge 0x2018 -and $code -le 0x201F)) {
+            $w += 2
+        } elseif ($code -ge 0x20) {
+            $w += 1
+        }
+    }
+    return $w
+}
+
+function Format-TruncateWidth {
+    param([string]$Text, [int]$MaxWidth)
+    if (-not $Text) { return "" }
+    if ((Get-DisplayWidth $Text) -le $MaxWidth) { return $Text }
+    if ($MaxWidth -le 3) { return ("." * [math]::Max(0, $MaxWidth)) }
+    $limit = $MaxWidth - 3
+    $sb = New-Object System.Text.StringBuilder
+    $w = 0
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        $ch = $Text[$i]
+        $cw = Get-DisplayWidth ([string]$ch)
+        if (($w + $cw) -gt $limit) { break }
+        [void]$sb.Append($ch)
+        $w += $cw
+    }
+    return ($sb.ToString() + "...")
+}
+
+function Format-PadRightWidth {
+    param([string]$Text, [int]$Width)
+    $t = Format-TruncateWidth -Text $Text -MaxWidth $Width
+    $pad = $Width - (Get-DisplayWidth $t)
+    if ($pad -gt 0) { return ($t + (" " * $pad)) }
+    return $t
+}
+
+function Format-PadLeftWidth {
+    param([string]$Text, [int]$Width)
+    $t = Format-TruncateWidth -Text $Text -MaxWidth $Width
+    $pad = $Width - (Get-DisplayWidth $t)
+    if ($pad -gt 0) { return ((" " * $pad) + $t) }
+    return $t
+}
+
+function Initialize-LoreBoxNative {
+    if (-not ([System.Management.Automation.PSTypeName]'LoreBoxConsole').Type) {
+        $cs = @'
+using System;
+using System.Runtime.InteropServices;
+
+public class LoreBoxInputEvent
+{
+    public string Kind;
+    public int Vk;
+    public char Ch;
+    public bool Ctrl;
+    public int X;
+    public int Y;
+    public int WheelDelta;
+}
+
+public static class LoreBoxConsole
+{
+    private const int STD_INPUT_HANDLE = -10;
+    private const int STD_OUTPUT_HANDLE = -11;
+    private const uint ENABLE_ECHO_INPUT = 0x0004;
+    private const uint ENABLE_LINE_INPUT = 0x0002;
+    private const uint ENABLE_MOUSE_INPUT = 0x0010;
+    private const uint ENABLE_WINDOW_INPUT = 0x0008;
+    private const uint ENABLE_QUICK_EDIT_MODE = 0x0040;
+    private const uint ENABLE_EXTENDED_FLAGS = 0x0080;
+    private const ushort KEY_EVENT = 0x0001;
+    private const ushort MOUSE_EVENT = 0x0002;
+    private const ushort WINDOW_BUFFER_SIZE_EVENT = 0x0004;
+    private const uint FROM_LEFT_1ST_BUTTON_PRESSED = 0x0001;
+    private const uint DOUBLE_CLICK = 0x0002;
+    private const uint MOUSE_WHEELED = 0x0004;
+    private const uint LEFT_CTRL_PRESSED = 0x0008;
+    private const uint RIGHT_CTRL_PRESSED = 0x0004;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct COORD
+    {
+        public short X;
+        public short Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct SMALL_RECT
+    {
+        public short Left;
+        public short Top;
+        public short Right;
+        public short Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CONSOLE_SCREEN_BUFFER_INFO
+    {
+        public COORD dwSize;
+        public COORD dwCursorPosition;
+        public ushort wAttributes;
+        public SMALL_RECT srWindow;
+        public COORD dwMaximumWindowSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CONSOLE_CURSOR_INFO
+    {
+        public uint dwSize;
+        public bool bVisible;
+    }
+
+    [StructLayout(LayoutKind.Explicit, CharSet = CharSet.Unicode)]
+    public struct KEY_EVENT_RECORD
+    {
+        [FieldOffset(0)]
+        public int bKeyDown;
+        [FieldOffset(4)]
+        public ushort wRepeatCount;
+        [FieldOffset(6)]
+        public ushort wVirtualKeyCode;
+        [FieldOffset(8)]
+        public ushort wVirtualScanCode;
+        [FieldOffset(10)]
+        public char UnicodeChar;
+        [FieldOffset(12)]
+        public uint dwControlKeyState;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MOUSE_EVENT_RECORD
+    {
+        public COORD dwMousePosition;
+        public uint dwButtonState;
+        public uint dwControlKeyState;
+        public uint dwEventFlags;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct INPUT_RECORD
+    {
+        [FieldOffset(0)]
+        public ushort EventType;
+        [FieldOffset(4)]
+        public KEY_EVENT_RECORD KeyEvent;
+        [FieldOffset(4)]
+        public MOUSE_EVENT_RECORD MouseEvent;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetStdHandle(int nStdHandle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetConsoleMode(IntPtr hConsoleHandle, out uint lpMode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetConsoleMode(IntPtr hConsoleHandle, uint dwMode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetConsoleScreenBufferInfo(IntPtr hConsoleOutput, out CONSOLE_SCREEN_BUFFER_INFO info);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetConsoleCursorPosition(IntPtr hConsoleOutput, COORD dwCursorPosition);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetConsoleCursorInfo(IntPtr hConsoleOutput, out CONSOLE_CURSOR_INFO info);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetConsoleCursorInfo(IntPtr hConsoleOutput, ref CONSOLE_CURSOR_INFO info);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool ReadConsoleInputW(IntPtr hConsoleInput, [Out] INPUT_RECORD[] lpBuffer, uint nLength, out uint lpNumberOfEventsRead);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool FlushConsoleInputBuffer(IntPtr hConsoleInput);
+
+    private static uint _savedInMode = 0;
+    private static bool _hasSavedIn = false;
+    private static CONSOLE_CURSOR_INFO _savedCursor;
+    private static bool _hasSavedCursor = false;
+    private static bool _prevLeftDown = false;
+
+    public static bool IsInteractive()
+    {
+        try
+        {
+            if (Console.IsInputRedirected || Console.IsOutputRedirected)
+            {
+                return false;
+            }
+            IntPtr hIn = GetStdHandle(STD_INPUT_HANDLE);
+            IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+            uint mIn, mOut;
+            return GetConsoleMode(hIn, out mIn) && GetConsoleMode(hOut, out mOut);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool BeginTui()
+    {
+        if (!IsInteractive()) return false;
+        IntPtr hIn = GetStdHandle(STD_INPUT_HANDLE);
+        IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        uint mode;
+        if (!GetConsoleMode(hIn, out mode)) return false;
+        _savedInMode = mode;
+        _hasSavedIn = true;
+        _prevLeftDown = false;
+
+        uint newMode = mode;
+        newMode &= ~ENABLE_QUICK_EDIT_MODE;
+        newMode &= ~ENABLE_LINE_INPUT;
+        newMode &= ~ENABLE_ECHO_INPUT;
+        newMode |= ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT | ENABLE_WINDOW_INPUT;
+        SetConsoleMode(hIn, newMode);
+        FlushConsoleInputBuffer(hIn);
+
+        CONSOLE_CURSOR_INFO cur;
+        if (GetConsoleCursorInfo(hOut, out cur))
+        {
+            _savedCursor = cur;
+            _hasSavedCursor = true;
+            CONSOLE_CURSOR_INFO hidden = cur;
+            hidden.bVisible = false;
+            SetConsoleCursorInfo(hOut, ref hidden);
+        }
+        return true;
+    }
+
+    public static void EndTui()
+    {
+        IntPtr hIn = GetStdHandle(STD_INPUT_HANDLE);
+        IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (_hasSavedIn)
+        {
+            SetConsoleMode(hIn, _savedInMode);
+            _hasSavedIn = false;
+        }
+        if (_hasSavedCursor)
+        {
+            CONSOLE_CURSOR_INFO cur = _savedCursor;
+            SetConsoleCursorInfo(hOut, ref cur);
+            _hasSavedCursor = false;
+        }
+        _prevLeftDown = false;
+    }
+
+    public static int GetCursorTop()
+    {
+        IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        CONSOLE_SCREEN_BUFFER_INFO info;
+        if (GetConsoleScreenBufferInfo(hOut, out info))
+        {
+            return info.dwCursorPosition.Y;
+        }
+        return 0;
+    }
+
+    public static int GetBufferWidth()
+    {
+        IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        CONSOLE_SCREEN_BUFFER_INFO info;
+        if (GetConsoleScreenBufferInfo(hOut, out info))
+        {
+            return info.dwSize.X;
+        }
+        return 80;
+    }
+
+    public static void SetCursorPos(int x, int y)
+    {
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        COORD pos;
+        pos.X = (short)x;
+        pos.Y = (short)y;
+        SetConsoleCursorPosition(hOut, pos);
+    }
+
+    public static LoreBoxInputEvent ReadEvent()
+    {
+        IntPtr hIn = GetStdHandle(STD_INPUT_HANDLE);
+        INPUT_RECORD[] buf = new INPUT_RECORD[1];
+        while (true)
+        {
+            uint read = 0;
+            if (!ReadConsoleInputW(hIn, buf, 1, out read) || read == 0)
+            {
+                LoreBoxInputEvent evCancel = new LoreBoxInputEvent();
+                evCancel.Kind = "Key";
+                evCancel.Vk = 27;
+                return evCancel;
+            }
+            INPUT_RECORD rec = buf[0];
+            if (rec.EventType == KEY_EVENT)
+            {
+                if (rec.KeyEvent.bKeyDown != 0)
+                {
+                    LoreBoxInputEvent ev = new LoreBoxInputEvent();
+                    ev.Kind = "Key";
+                    ev.Vk = rec.KeyEvent.wVirtualKeyCode;
+                    ev.Ch = rec.KeyEvent.UnicodeChar;
+                    ev.Ctrl = (rec.KeyEvent.dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+                    return ev;
+                }
+            }
+            else if (rec.EventType == MOUSE_EVENT)
+            {
+                uint flags = rec.MouseEvent.dwEventFlags;
+                uint btn = rec.MouseEvent.dwButtonState;
+                bool leftDown = (btn & FROM_LEFT_1ST_BUTTON_PRESSED) != 0;
+                if (flags == MOUSE_WHEELED)
+                {
+                    int delta = (short)((btn >> 16) & 0xFFFF);
+                    LoreBoxInputEvent ev = new LoreBoxInputEvent();
+                    ev.Kind = "MouseWheel";
+                    ev.X = rec.MouseEvent.dwMousePosition.X;
+                    ev.Y = rec.MouseEvent.dwMousePosition.Y;
+                    ev.WheelDelta = delta;
+                    return ev;
+                }
+                if (flags == DOUBLE_CLICK && leftDown)
+                {
+                    _prevLeftDown = leftDown;
+                    LoreBoxInputEvent ev = new LoreBoxInputEvent();
+                    ev.Kind = "MouseDoubleClick";
+                    ev.X = rec.MouseEvent.dwMousePosition.X;
+                    ev.Y = rec.MouseEvent.dwMousePosition.Y;
+                    return ev;
+                }
+                if (flags == 0)
+                {
+                    bool rising = leftDown && !_prevLeftDown;
+                    _prevLeftDown = leftDown;
+                    if (rising)
+                    {
+                        LoreBoxInputEvent ev = new LoreBoxInputEvent();
+                        ev.Kind = "MouseClick";
+                        ev.X = rec.MouseEvent.dwMousePosition.X;
+                        ev.Y = rec.MouseEvent.dwMousePosition.Y;
+                        return ev;
+                    }
+                }
+            }
+            else if (rec.EventType == WINDOW_BUFFER_SIZE_EVENT)
+            {
+                LoreBoxInputEvent ev = new LoreBoxInputEvent();
+                ev.Kind = "Resize";
+                return ev;
+            }
+        }
+    }
+}
+
+[ComImport]
+[Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+internal class LoreBoxFileOpenDialogCoclass
+{
+}
+
+[ComImport]
+[Guid("42f85136-db7e-439c-85f1-e4075d135fc8")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface ILoreBoxFileOpenDialog
+{
+    [PreserveSig] int Show(IntPtr parent);
+    void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
+    void SetFileTypeIndex(uint iFileType);
+    void GetFileTypeIndex(out uint piFileType);
+    void Advise(IntPtr pfde, out uint pdwCookie);
+    void Unadvise(uint dwCookie);
+    void SetOptions(uint fos);
+    void GetOptions(out uint pfos);
+    void SetDefaultFolder(ILoreBoxShellItem psi);
+    void SetFolder(ILoreBoxShellItem psi);
+    void GetFolder(out ILoreBoxShellItem ppsi);
+    void GetCurrentSelection(out ILoreBoxShellItem ppsi);
+    void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+    void GetResult(out ILoreBoxShellItem ppsi);
+}
+
+[ComImport]
+[Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface ILoreBoxShellItem
+{
+    void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+    void GetParent(out ILoreBoxShellItem ppsi);
+    void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
+    void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+    void Compare(ILoreBoxShellItem psi, uint hint, out int piOrder);
+}
+
+public static class LoreBoxFolderDialog
+{
+    private const uint FOS_PICKFOLDERS = 0x00000020;
+    private const uint FOS_FORCEFILESYSTEM = 0x00000040;
+    private const uint FOS_PATHMUSTEXIST = 0x00000800;
+    private const uint SIGDN_FILESYSPATH = 0x80058000;
+
+    public static string PickFolder(string title)
+    {
+        ILoreBoxFileOpenDialog dlg = (ILoreBoxFileOpenDialog)new LoreBoxFileOpenDialogCoclass();
+        try
+        {
+            uint opts;
+            dlg.GetOptions(out opts);
+            dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+            if (!string.IsNullOrEmpty(title))
+            {
+                dlg.SetTitle(title);
+            }
+            int hr = dlg.Show(IntPtr.Zero);
+            if (hr != 0)
+            {
+                return null;
+            }
+            ILoreBoxShellItem item;
+            dlg.GetResult(out item);
+            if (item == null)
+            {
+                return null;
+            }
+            string path;
+            item.GetDisplayName(SIGDN_FILESYSPATH, out path);
+            return path;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(dlg);
+        }
+    }
+}
+'@
+        Add-Type -TypeDefinition $cs -Language CSharp -ErrorAction Stop | Out-Null
+    }
+}
+
 function Write-Line {
     param([string]$Message, [string]$Color = "Gray", [switch]$NoNewline)
     if ($NoNewline) {
@@ -71,7 +537,7 @@ function Write-Line {
 
 function Write-Banner {
     param([string]$BannerTitle, [string]$BannerSub)
-    $sep = "============================================================"
+    $sep = "=" * 72
     Write-Host ""
     Write-Line $sep "Cyan"
     Write-Line ("  " + $BannerTitle) "White"
@@ -104,6 +570,428 @@ function Write-Msg {
             Write-Line ("  " + $MsgText) "Gray"
         }
     }
+}
+
+function Write-PadLine {
+    param(
+        [string]$Text,
+        [int]$Width = 72,
+        [ConsoleColor]$ForegroundColor = [ConsoleColor]::Gray,
+        [ConsoleColor]$BackgroundColor = [ConsoleColor]::Black,
+        [switch]$UseBg
+    )
+    $out = Format-PadRightWidth -Text $Text -Width $Width
+    if ($UseBg) {
+        Write-Host $out -ForegroundColor $ForegroundColor -BackgroundColor $BackgroundColor
+    } else {
+        Write-Host $out -ForegroundColor $ForegroundColor
+    }
+}
+
+function Clear-TuiBlock {
+    param([int]$AnchorY, [int]$LineCount, [int]$Width = 72)
+    $blank = " " * $Width
+    for ($i = 0; $i -lt $LineCount; $i++) {
+        [LoreBoxConsole]::SetCursorPos(0, $AnchorY + $i)
+        Write-Host $blank -NoNewline
+    }
+    [LoreBoxConsole]::SetCursorPos(0, $AnchorY)
+}
+
+function Invoke-TuiConfirm {
+    param(
+        [string]$Prompt,
+        [string]$YesText = "是，立即继续",
+        [string]$NoText = "否，跳过",
+        [switch]$DefaultToNo
+    )
+    $canTui = $false
+    try {
+        Initialize-LoreBoxNative
+        $canTui = [LoreBoxConsole]::IsInteractive()
+    } catch {
+        $canTui = $false
+    }
+
+    if (-not $canTui) {
+        $hint = if ($DefaultToNo) { "[y/N] (直接回车=否)" } else { "[Y/n] (直接回车=是)" }
+        $ans = Read-Host ($Prompt + " " + $hint)
+        if (-not $ans -or -not $ans.Trim()) { return (-not $DefaultToNo) }
+        $low = $ans.Trim().ToLower()
+        return ($low -in @("y", "yes"))
+    }
+
+    $selectedYes = -not $DefaultToNo
+    $yesBtn = "[ > " + $YesText + " (Y) ]"
+    $noBtn  = "[   " + $NoText + " (N) ]"
+    $lineWidth = 72
+    $menuHeight = 4
+    if ($Prompt) { $menuHeight = 5 }
+
+    for ($k = 0; $k -lt $menuHeight; $k++) { Write-Host "" }
+    $anchorY = [LoreBoxConsole]::GetCursorTop() - $menuHeight
+    if ($anchorY -lt 0) { $anchorY = 0 }
+
+    $btnRowOffset = if ($Prompt) { 1 } else { 0 }
+    $result = -not $DefaultToNo
+
+    if (-not [LoreBoxConsole]::BeginTui()) {
+        $ans = Read-Host ($Prompt + " [Y/n]")
+        if (-not $ans -or -not $ans.Trim()) { return (-not $DefaultToNo) }
+        return ($ans.Trim().ToLower() -in @("y", "yes"))
+    }
+    try {
+        while ($true) {
+            [LoreBoxConsole]::SetCursorPos(0, $anchorY)
+            $yLabel = if ($selectedYes) { "[ > " + $YesText + " (Y) ]" } else { "[   " + $YesText + " (Y) ]" }
+            $nLabel = if (-not $selectedYes) { "[ > " + $NoText + " (N) ]" } else { "[   " + $NoText + " (N) ]" }
+            $yW = Get-DisplayWidth $yLabel
+            $nW = Get-DisplayWidth $nLabel
+            $gap = 4
+            $prefix = "  "
+            $yesX1 = 2
+            $yesX2 = $yesX1 + $yW - 1
+            $noX1 = $yesX2 + 1 + $gap
+            $noX2 = $noX1 + $nW - 1
+
+            if ($Prompt) {
+                Write-PadLine -Text ("  " + $Prompt) -Width $lineWidth -ForegroundColor White
+            }
+            Write-Host $prefix -NoNewline
+            if ($selectedYes) {
+                Write-Host $yLabel -ForegroundColor Black -BackgroundColor Cyan -NoNewline
+            } else {
+                Write-Host $yLabel -ForegroundColor Gray -NoNewline
+            }
+            Write-Host (" " * $gap) -NoNewline
+            if (-not $selectedYes) {
+                Write-Host $nLabel -ForegroundColor Black -BackgroundColor Yellow -NoNewline
+            } else {
+                Write-Host $nLabel -ForegroundColor Gray -NoNewline
+            }
+            $used = 2 + $yW + $gap + $nW
+            if ($used -lt $lineWidth) { Write-Host (" " * ($lineWidth - $used)) } else { Write-Host "" }
+
+            Write-PadLine -Text "" -Width $lineWidth -ForegroundColor DarkGray
+            Write-PadLine -Text "  操作: 左右/上下切换  |  回车/左键 确认  |  Y/N 快捷选择  |  Esc 取消" -Width $lineWidth -ForegroundColor DarkGray
+
+            $ev = [LoreBoxConsole]::ReadEvent()
+            if ($ev.Kind -eq "Key") {
+                if ($ev.Ctrl -and ($ev.Vk -eq 67)) {
+                    $result = $false
+                    break
+                }
+                if ($ev.Vk -in @(37, 39, 38, 40, 9)) {
+                    $selectedYes = -not $selectedYes
+                } elseif ($ev.Vk -eq 13) {
+                    $result = $selectedYes
+                    break
+                } elseif ($ev.Vk -eq 27) {
+                    $result = $false
+                    break
+                } elseif ($ev.Ch -eq 'y' -or $ev.Ch -eq 'Y') {
+                    $result = $true
+                    break
+                } elseif ($ev.Ch -eq 'n' -or $ev.Ch -eq 'N') {
+                    $result = $false
+                    break
+                }
+            } elseif ($ev.Kind -eq "MouseClick" -or $ev.Kind -eq "MouseDoubleClick") {
+                if ($ev.Y -eq ($anchorY + $btnRowOffset)) {
+                    if ($ev.X -ge $yesX1 -and $ev.X -le $yesX2) {
+                        $result = $true
+                        break
+                    } elseif ($ev.X -ge $noX1 -and $ev.X -le $noX2) {
+                        $result = $false
+                        break
+                    }
+                }
+            }
+        }
+    } finally {
+        [LoreBoxConsole]::EndTui()
+    }
+
+    Clear-TuiBlock -AnchorY $anchorY -LineCount $menuHeight -Width $lineWidth
+    if ($Prompt) {
+        $chosenText = if ($result) { $YesText } else { $NoText }
+        $chosenColor = if ($result) { "Green" } else { "Yellow" }
+        Write-Host ("  " + $Prompt + " ") -ForegroundColor DarkGray -NoNewline
+        Write-Host ("[" + $chosenText + "]") -ForegroundColor $chosenColor
+    }
+    return $result
+}
+
+function Invoke-TuiSelect {
+    param(
+        [string]$Title = "",
+        [string]$SubTitle = "",
+        [array]$Headers = @(),
+        [array]$Items = @(),
+        [int]$DefaultIndex = 0,
+        [string]$ConfirmLabel = "确认选择",
+        [string]$CancelLabel = ""
+    )
+    if (-not $Items -or $Items.Count -eq 0) { return -1 }
+
+    $canTui = $false
+    try {
+        Initialize-LoreBoxNative
+        $canTui = [LoreBoxConsole]::IsInteractive()
+    } catch {
+        $canTui = $false
+    }
+
+    $lineWidth = 78
+    $sep = "-" * 72
+    $hasHeaders = ($Headers -and $Headers.Count -gt 0)
+
+    # 非交互环境回退：使用对齐表格 + Read-Host
+    if (-not $canTui) {
+        Write-Host ""
+        if ($Title) { Write-Line ("  " + $Title) "White" }
+        if ($SubTitle) { Write-Line ("  " + $SubTitle) "DarkGray" }
+        Write-Line $sep "Cyan"
+        if ($hasHeaders) {
+            $hdr = "  " + (Format-PadRightWidth "编号" 6)
+            foreach ($h in $Headers) {
+                $cell = if ($h.Align -eq "right") { Format-PadLeftWidth $h.Label $h.Width } else { Format-PadRightWidth $h.Label $h.Width }
+                $hdr += $cell + "  "
+            }
+            Write-Line $hdr "DarkGray"
+        }
+        for ($i = 0; $i -lt $Items.Count; $i++) {
+            $it = $Items[$i]
+            $numTag = Format-PadRightWidth ("[" + ($i + 1) + "]") 6
+            $row = "  " + $numTag
+            if ($hasHeaders) {
+                for ($c = 0; $c -lt $Headers.Count; $c++) {
+                    $h = $Headers[$c]
+                    $val = if ($it.Cells -and $c -lt $it.Cells.Count) { [string]$it.Cells[$c] } else { "" }
+                    $cell = if ($h.Align -eq "right") { Format-PadLeftWidth $val $h.Width } else { Format-PadRightWidth $val $h.Width }
+                    $row += $cell + "  "
+                }
+            } else {
+                $row += [string]$it.Label
+            }
+            if ($it.Badge) { $row += " " + $it.Badge }
+            $col = if ($it.Color) { $it.Color } else { "White" }
+            Write-Line $row $col
+            if ($it.Note) { Write-Line ("        " + $it.Note) "DarkGray" }
+        }
+        Write-Line $sep "Cyan"
+        $pickRaw = Read-Host ("请输入编号 [直接回车默认选 " + ($DefaultIndex + 1) + "]")
+        $pickIdx = $DefaultIndex
+        $parsed = 0
+        if ($pickRaw -and [int]::TryParse($pickRaw.Trim(), [ref]$parsed)) {
+            if ($parsed -ge 1 -and $parsed -le $Items.Count) { $pickIdx = $parsed - 1 }
+        }
+        return $pickIdx
+    }
+
+    # 计算固定行数（每行坐标与 hitbox 严格一致）
+    $lines = 0
+    $headerLines = 0
+    if ($Title) { $headerLines++ }
+    if ($SubTitle) { $headerLines++ }
+    $headerLines++ # 顶部分割线
+    if ($hasHeaders) { $headerLines++ }
+    $lines += $headerLines
+
+    $itemRowStart = New-Object int[] $Items.Count
+    $itemRowEnd = New-Object int[] $Items.Count
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $itemRowStart[$i] = $lines
+        $lines++
+        if ($Items[$i].Note) { $lines++ }
+        $itemRowEnd[$i] = $lines - 1
+    }
+
+    $footerSepOffset = $lines
+    $lines++ # 底部分割线
+    $btnRowOffset = $lines
+    $lines++ # 按钮栏
+    $hintRowOffset = $lines
+    $lines++ # 提示栏
+
+    $sel = [math]::Max(0, [math]::Min($Items.Count - 1, $DefaultIndex))
+    $focusBtn = -1 # -1=列表, 0=确认按钮, 1=取消按钮
+
+    for ($k = 0; $k -lt $lines; $k++) { Write-Host "" }
+    $anchorY = [LoreBoxConsole]::GetCursorTop() - $lines
+    if ($anchorY -lt 0) { $anchorY = 0 }
+
+    $confBtnText = "[ " + $ConfirmLabel + " (Enter) ]"
+    $cancBtnText = if ($CancelLabel) { "[ " + $CancelLabel + " (Esc) ]" } else { "" }
+    $confW = Get-DisplayWidth $confBtnText
+    $cancW = Get-DisplayWidth $cancBtnText
+    $confX1 = 2
+    $confX2 = $confX1 + $confW - 1
+    $gap = 4
+    $cancX1 = $confX2 + 1 + $gap
+    $cancX2 = $cancX1 + $cancW - 1
+
+    $result = -1
+    if (-not [LoreBoxConsole]::BeginTui()) {
+        return $DefaultIndex
+    }
+    try {
+        while ($true) {
+            [LoreBoxConsole]::SetCursorPos(0, $anchorY)
+            if ($Title) { Write-PadLine -Text ("  " + $Title) -Width $lineWidth -ForegroundColor White }
+            if ($SubTitle) { Write-PadLine -Text ("  " + $SubTitle) -Width $lineWidth -ForegroundColor DarkGray }
+            Write-PadLine -Text $sep -Width $lineWidth -ForegroundColor Cyan
+
+            if ($hasHeaders) {
+                $hdr = "  " + (Format-PadRightWidth "选择" 6)
+                foreach ($h in $Headers) {
+                    $cell = if ($h.Align -eq "right") { Format-PadLeftWidth $h.Label $h.Width } else { Format-PadRightWidth $h.Label $h.Width }
+                    $hdr += $cell + "  "
+                }
+                Write-PadLine -Text $hdr -Width $lineWidth -ForegroundColor DarkGray
+            }
+
+            for ($i = 0; $i -lt $Items.Count; $i++) {
+                $it = $Items[$i]
+                $isActive = ($focusBtn -eq -1 -and $i -eq $sel)
+                $marker = if ($i -eq $sel) { "> (*) " } else { "  ( ) " }
+                $body = ""
+                if ($hasHeaders) {
+                    for ($c = 0; $c -lt $Headers.Count; $c++) {
+                        $h = $Headers[$c]
+                        $val = if ($it.Cells -and $c -lt $it.Cells.Count) { [string]$it.Cells[$c] } else { "" }
+                        $cell = if ($h.Align -eq "right") { Format-PadLeftWidth $val $h.Width } else { Format-PadRightWidth $val $h.Width }
+                        $body += $cell + "  "
+                    }
+                } else {
+                    $body = [string]$it.Label
+                }
+                $badgeStr = if ($it.Badge) { " " + $it.Badge } else { "" }
+                $full = "  " + $marker + $body + $badgeStr
+
+                if ($isActive) {
+                    Write-PadLine -Text $full -Width $lineWidth -ForegroundColor Black -BackgroundColor Cyan -UseBg
+                } else {
+                    $fg = if ($i -eq $sel) { [ConsoleColor]::Green } elseif ($it.Disabled) { [ConsoleColor]::Yellow } elseif ($it.Color) { [ConsoleColor]$it.Color } else { [ConsoleColor]::White }
+                    Write-PadLine -Text $full -Width $lineWidth -ForegroundColor $fg
+                }
+
+                if ($it.Note) {
+                    Write-PadLine -Text ("        " + $it.Note) -Width $lineWidth -ForegroundColor DarkGray
+                }
+            }
+
+            Write-PadLine -Text $sep -Width $lineWidth -ForegroundColor Cyan
+
+            Write-Host "  " -NoNewline
+            if ($focusBtn -eq 0) {
+                Write-Host $confBtnText -ForegroundColor Black -BackgroundColor Green -NoNewline
+            } else {
+                Write-Host $confBtnText -ForegroundColor Green -NoNewline
+            }
+            $used = 2 + $confW
+            if ($cancBtnText) {
+                Write-Host (" " * $gap) -NoNewline
+                if ($focusBtn -eq 1) {
+                    Write-Host $cancBtnText -ForegroundColor Black -BackgroundColor Yellow -NoNewline
+                } else {
+                    Write-Host $cancBtnText -ForegroundColor Gray -NoNewline
+                }
+                $used += $gap + $cancW
+            }
+            if ($used -lt $lineWidth) { Write-Host (" " * ($lineWidth - $used)) } else { Write-Host "" }
+
+            $hintTxt = if ($cancBtnText) {
+                "  操作: 上下/滚轮 切换  |  左键选中  |  双击/回车 确认  |  Esc 取消"
+            } else {
+                "  操作: 上下/滚轮 切换  |  左键选中  |  双击/回车 确认  |  1-" + $Items.Count + " 直达"
+            }
+            Write-PadLine -Text $hintTxt -Width $lineWidth -ForegroundColor DarkGray
+
+            $ev = [LoreBoxConsole]::ReadEvent()
+            if ($ev.Kind -eq "Key") {
+                if ($ev.Ctrl -and $ev.Vk -eq 67) {
+                    $result = -1
+                    break
+                }
+                if ($ev.Vk -eq 38 -or $ev.Ch -eq 'w' -or $ev.Ch -eq 'W') {
+                    if ($focusBtn -ne -1) {
+                        $focusBtn = -1
+                    } else {
+                        $sel = ($sel - 1 + $Items.Count) % $Items.Count
+                    }
+                } elseif ($ev.Vk -eq 40 -or $ev.Ch -eq 's' -or $ev.Ch -eq 'S') {
+                    if ($focusBtn -eq -1) {
+                        $sel = ($sel + 1) % $Items.Count
+                    }
+                } elseif ($ev.Vk -eq 9) {
+                    if ($focusBtn -eq -1) { $focusBtn = 0 }
+                    elseif ($focusBtn -eq 0 -and $cancBtnText) { $focusBtn = 1 }
+                    else { $focusBtn = -1 }
+                } elseif ($ev.Vk -eq 37) {
+                    if ($focusBtn -eq 1) { $focusBtn = 0 }
+                } elseif ($ev.Vk -eq 39) {
+                    if ($focusBtn -eq 0 -and $cancBtnText) { $focusBtn = 1 }
+                } elseif ($ev.Vk -eq 13) {
+                    if ($focusBtn -eq 1) { $result = -1 } else { $result = $sel }
+                    break
+                } elseif ($ev.Vk -eq 27) {
+                    $result = -1
+                    break
+                } elseif ($ev.Ch -ge '1' -and $ev.Ch -le '9') {
+                    $idxNum = ([int][char]$ev.Ch - [int][char]'1')
+                    if ($idxNum -ge 0 -and $idxNum -lt $Items.Count) {
+                        $sel = $idxNum
+                        $focusBtn = -1
+                    }
+                }
+            } elseif ($ev.Kind -eq "MouseWheel") {
+                $focusBtn = -1
+                if ($ev.WheelDelta -gt 0) {
+                    $sel = ($sel - 1 + $Items.Count) % $Items.Count
+                } elseif ($ev.WheelDelta -lt 0) {
+                    $sel = ($sel + 1) % $Items.Count
+                }
+            } elseif ($ev.Kind -eq "MouseClick" -or $ev.Kind -eq "MouseDoubleClick") {
+                $relY = $ev.Y - $anchorY
+                if ($relY -eq $btnRowOffset) {
+                    if ($ev.X -ge $confX1 -and $ev.X -le $confX2) {
+                        $result = $sel
+                        break
+                    } elseif ($cancBtnText -and $ev.X -ge $cancX1 -and $ev.X -le $cancX2) {
+                        $result = -1
+                        break
+                    }
+                } else {
+                    for ($i = 0; $i -lt $Items.Count; $i++) {
+                        if ($relY -ge $itemRowStart[$i] -and $relY -le $itemRowEnd[$i]) {
+                            $sel = $i
+                            $focusBtn = -1
+                            if ($ev.Kind -eq "MouseDoubleClick") {
+                                $result = $sel
+                                break
+                            }
+                            break
+                        }
+                    }
+                    if ($ev.Kind -eq "MouseDoubleClick" -and $result -ge 0) { break }
+                }
+            }
+        }
+    } finally {
+        [LoreBoxConsole]::EndTui()
+    }
+
+    Clear-TuiBlock -AnchorY $anchorY -LineCount $lines -Width $lineWidth
+    if ($result -ge 0) {
+        $chosen = $Items[$result]
+        $chosenSummary = if ($chosen.Summary) { $chosen.Summary } elseif ($chosen.Label) { $chosen.Label } elseif ($chosen.Cells) { $chosen.Cells[0] } else { "选项 $($result + 1)" }
+        Write-Host "  已选择：" -ForegroundColor DarkGray -NoNewline
+        Write-Host $chosenSummary -ForegroundColor Green
+    } else {
+        Write-Host "  已取消选择。" -ForegroundColor Yellow
+    }
+    return $result
 }
 
 function Get-GbkEncoding {
@@ -470,8 +1358,8 @@ function Invoke-EnsureRuntime {
     }
 
     Write-Host ""
-    $ans = Read-Host "是否立即从官方上游（优先国内镜像）自动下载、校验并放好？[Y/n] (直接回车=是)"
-    if ($ans -and $ans.Trim().ToLower() -in @("n", "no")) {
+    $confirmed = Invoke-TuiConfirm -Prompt "是否立即从官方上游（优先国内镜像）自动下载、校验并放好？" -YesText "立即下载并校验" -NoText "稍后手动下载"
+    if (-not $confirmed) {
         Write-Host ""
         Write-Msg "info" "你可以手动从官方上游下载并放到对应目录（校验值见 docs\CHECKSUMS.md）："
         if ($needLlama) {
@@ -780,40 +1668,55 @@ function Invoke-SelectOrDownloadModel {
         }
         if (-not $foundRec) { $recIdx = 0 }
 
-        Write-Host ""
-        Write-Line "------------------------------------------------------------" "Cyan"
-        Write-Line "  检测到多个本地模型，已按当前电脑配置标出推荐项：" "White"
-        if ($gpu.DevLabel) {
+        $subInfo = if ($gpu.DevLabel) {
             $tierTxt = if ($gpu.DevTier -eq 2) { "独显" } else { "核显/其他" }
             $vTxt = if ($gpu.Vram -gt 0) { "$($gpu.Vram) MB" } else { "显存未知" }
-            Write-Line ("  本机配置：$($gpu.DevLabel) [$tierTxt · $vTxt]  |  内存 $ramGb GB") "DarkGray"
+            "本机配置：$($gpu.DevLabel) [$tierTxt · $vTxt]  |  内存 $ramGb GB"
         } else {
-            Write-Line ("  本机配置：未检测到独显（纯 CPU 模式）  |  内存 $ramGb GB") "DarkGray"
+            "本机配置：未检测到独显（纯 CPU 模式）  |  内存 $ramGb GB"
         }
-        Write-Line "------------------------------------------------------------" "Cyan"
-        Write-Line ("  {0,-4} {1,-36} {2,10}  {3}" -f "编号", "模型名称", "总大小", "格式") "DarkGray"
+        $headers = @(
+            @{ Label = "模型名称"; Width = 34; Align = "left" },
+            @{ Label = "总大小"; Width = 10; Align = "right" },
+            @{ Label = "格式"; Width = 9; Align = "left" }
+        )
+        $menuItems = @()
         for ($i = 0; $i -lt $entries.Count; $i++) {
             $e = $entries[$i]
-            $numTag = "[" + ($i + 1) + "]"
-            $shortName = $e.DisplayName
-            if ($shortName.Length -gt 34) { $shortName = $shortName.Substring(0, 31) + "..." }
-            $recTag = if ($i -eq $recIdx -and $e.MissingShards.Count -eq 0) { " [★ 适配本机]" } else { "" }
-            $warnTag = if ($e.MissingShards.Count -gt 0) { " [缺分卷!]" } else { "" }
-            $color = if ($e.MissingShards.Count -gt 0) { "Yellow" } elseif ($i -eq $recIdx) { "Green" } else { "White" }
-            Write-Line ("  {0,-4} {1,-36} {2,10}  {3}{4}{5}" -f $numTag, $shortName, $e.Size, $e.Kind, $recTag, $warnTag) $color
+            $badge = if ($e.MissingShards.Count -gt 0) { "[缺分卷!]" } elseif ($i -eq $recIdx) { "[推荐]" } else { "" }
+            $col = if ($e.MissingShards.Count -gt 0) { "Yellow" } elseif ($i -eq $recIdx) { "Green" } else { "White" }
+            $menuItems += @{
+                Cells = @($e.DisplayName, $e.Size, $e.Kind)
+                Badge = $badge
+                Disabled = ($e.MissingShards.Count -gt 0)
+                Color = $col
+                Summary = "$($e.DisplayName) ($($e.Size) · $($e.Kind))"
+            }
         }
-        Write-Line "------------------------------------------------------------" "Cyan"
         if ($IsDryRun) {
+            Write-Host ""
+            Write-Line ("  检测到多个本地模型，已按当前电脑配置标出推荐项：") "White"
+            Write-Line ("  " + $subInfo) "DarkGray"
+            Write-Line ("-" * 72) "Cyan"
+            $hdr = "  " + (Format-PadRightWidth "选择" 6)
+            foreach ($h in $headers) {
+                $hdr += $(if ($h.Align -eq "right") { Format-PadLeftWidth $h.Label $h.Width } else { Format-PadRightWidth $h.Label $h.Width }) + "  "
+            }
+            Write-Line $hdr "DarkGray"
+            for ($i = 0; $i -lt $menuItems.Count; $i++) {
+                $mi = $menuItems[$i]
+                $mk = if ($i -eq $recIdx) { "> (*) " } else { "  ( ) " }
+                $row = "  " + $mk + (Format-PadRightWidth $mi.Cells[0] 34) + "  " + (Format-PadLeftWidth $mi.Cells[1] 10) + "  " + (Format-PadRightWidth $mi.Cells[2] 9) + "  " + $mi.Badge
+                Write-Line $row $mi.Color
+            }
+            Write-Line ("-" * 72) "Cyan"
             Write-Line ("  [DryRun] 默认推荐第 " + ($recIdx + 1) + " 项：" + $entries[$recIdx].DisplayName) "DarkGray"
             exit 0
         }
-        $pickRaw = Read-Host ("已根据当前电脑配置默认选中推荐项，请输入编号 [直接回车默认选 " + ($recIdx + 1) + "]")
-        $pickIdx = $recIdx
-        $parsed = 0
-        if ($pickRaw -and [int]::TryParse($pickRaw.Trim(), [ref]$parsed)) {
-            if ($parsed -ge 1 -and $parsed -le $entries.Count) {
-                $pickIdx = $parsed - 1
-            }
+        $pickIdx = Invoke-TuiSelect -Title "检测到多个本地模型，请选择本次启动使用的模型：" -SubTitle $subInfo -Headers $headers -Items $menuItems -DefaultIndex $recIdx -ConfirmLabel "使用所选模型" -CancelLabel "取消启动"
+        if ($pickIdx -lt 0) {
+            Write-Msg "warn" "已取消启动。"
+            exit 1
         }
         $sel = $entries[$pickIdx]
         if ($sel.MissingShards.Count -gt 0) {
@@ -836,7 +1739,7 @@ function Invoke-SelectOrDownloadModel {
     }
 
     Write-Host ""
-    Write-Line "------------------------------------------------------------" "Yellow"
+    Write-Line ("-" * 72) "Yellow"
     Write-Msg "warn" "models\ 目录里还没有本地大模型（.gguf），为你检测了电脑配置："
     if ($gpu.DevLabel) {
         $tierTxt = if ($gpu.DevTier -eq 2) { "独显" } else { "核显/其他" }
@@ -853,23 +1756,55 @@ function Invoke-SelectOrDownloadModel {
     if ($ramGb -gt 0) {
         Write-Line ("    内存：" + $ramGb + " GB") "White"
     }
-    Write-Line "------------------------------------------------------------" "Cyan"
-    Write-Line "  请选择要下载的模型（优先走国内魔搭直连，支持断点续传）：" "White"
-    Write-Host ""
-
-    $tag7b = if ($recChoice -eq 1) { " [★ 推荐]" } else { "" }
-    $tag15b = if ($recChoice -eq 2) { " [★ 推荐]" } else { "" }
-    Write-Line ("  [1] Qwen2.5-7B-Instruct (Q4_K_M · 约 4.4 GB · 2 分卷)" + $tag7b) $(if ($recChoice -eq 1) { "Green" } else { "White" })
-    Write-Line "      回答质量更高，适合 8G 显存 / 16G 内存及以上的电脑" "DarkGray"
-    Write-Line ("  [2] Qwen2.5-1.5B-Instruct (Q4_K_M · 约 1.0 GB · 单文件)" + $tag15b) $(if ($recChoice -eq 2) { "Green" } else { "White" })
-    Write-Line "      体积小、启动快，适合核显 / 轻薄本 / 低配置电脑" "DarkGray"
-    Write-Line "  [3] 同时下载 7B + 1.5B（共约 5.4 GB）" "White"
-    Write-Line "      同时保留标准版与轻量版，方便在不同配置的电脑上切换使用" "DarkGray"
-    Write-Line "  [4] 打开魔搭网页手动下载（下载后放到 models\ 目录）" "White"
-    Write-Line "  [0] 退出" "DarkGray"
-    Write-Line "------------------------------------------------------------" "Cyan"
+    $dlItems = @(
+        @{
+            Label = "Qwen2.5-7B-Instruct (Q4_K_M · 约 4.4 GB · 2 分卷)"
+            Badge = if ($recChoice -eq 1) { "[推荐]" } else { "" }
+            Note = "回答质量更高，适合 8G 显存 / 16G 内存及以上的电脑"
+            Color = if ($recChoice -eq 1) { "Green" } else { "White" }
+            Choice = "1"
+        },
+        @{
+            Label = "Qwen2.5-1.5B-Instruct (Q4_K_M · 约 1.0 GB · 单文件)"
+            Badge = if ($recChoice -eq 2) { "[推荐]" } else { "" }
+            Note = "体积小、启动快，适合核显 / 轻薄本 / 低配置电脑"
+            Color = if ($recChoice -eq 2) { "Green" } else { "White" }
+            Choice = "2"
+        },
+        @{
+            Label = "同时下载 7B + 1.5B（共约 5.4 GB）"
+            Badge = ""
+            Note = "同时保留标准版与轻量版，方便在不同配置的电脑上切换使用"
+            Color = "White"
+            Choice = "3"
+        },
+        @{
+            Label = "打开魔搭网页手动下载（下载后放到 models\ 目录）"
+            Badge = ""
+            Note = ""
+            Color = "White"
+            Choice = "4"
+        },
+        @{
+            Label = "退出启动"
+            Badge = ""
+            Note = ""
+            Color = "DarkGray"
+            Choice = "0"
+        }
+    )
 
     if ($IsDryRun) {
+        Write-Line ("-" * 72) "Cyan"
+        Write-Line "  请选择要下载的模型（优先走国内魔搭直连，支持断点续传）：" "White"
+        for ($i = 0; $i -lt $dlItems.Count; $i++) {
+            $di = $dlItems[$i]
+            $tag = if ($di.Badge) { " " + $di.Badge } else { "" }
+            $mk = if (($i + 1) -eq $recChoice) { "> (*) " } else { "  ( ) " }
+            Write-Line ("  " + $mk + $di.Label + $tag) $di.Color
+            if ($di.Note) { Write-Line ("        " + $di.Note) "DarkGray" }
+        }
+        Write-Line ("-" * 72) "Cyan"
         Write-Msg "info" ("推荐选项：[$recChoice]")
         Write-Line "  [DryRun] 7B 国内直连源：https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/master/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" "DarkGray"
         Write-Line ("  [DryRun] 7B 分卷 1/2 SHA-256：" + $MODEL_SHA256_MAP["qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"]) "DarkGray"
@@ -879,8 +1814,8 @@ function Invoke-SelectOrDownloadModel {
         exit 0
     }
 
-    $ans = Read-Host ("请输入序号 [直接回车下载推荐项 " + $recChoice + "]")
-    $choice = if (-not $ans -or -not $ans.Trim()) { [string]$recChoice } else { $ans.Trim() }
+    $selIdx = Invoke-TuiSelect -Title "请选择要下载的模型（优先走国内魔搭直连，支持断点续传）：" -Items $dlItems -DefaultIndex ($recChoice - 1) -ConfirmLabel "确认选择" -CancelLabel "退出"
+    $choice = if ($selIdx -lt 0) { "0" } else { $dlItems[$selIdx].Choice }
 
     if ($choice -eq "0") {
         Write-Msg "info" "已取消启动。"
@@ -1000,8 +1935,96 @@ function Invoke-SelectOrDownloadModel {
     exit 0
 }
 
+function Invoke-PickSource {
+    param([string]$OutCfg)
+    $items = @(
+        @{
+            Label = "选择文档文件夹（批量导入目录内全部文档）"
+            Note = "支持自动递归扫描 .md / .txt / .docx / .pdf / .html"
+            Color = "Green"
+            Mode = "folder"
+        },
+        @{
+            Label = "选择单个文档文件"
+            Note = "支持 .md / .markdown / .txt / .docx / .pdf / .html / .htm"
+            Color = "White"
+            Mode = "file"
+        },
+        @{
+            Label = "取消导入"
+            Note = ""
+            Color = "DarkGray"
+            Mode = "cancel"
+        }
+    )
+    $idx = Invoke-TuiSelect -Title "请选择导入方式（也可直接将文件/文件夹拖放到本脚本图标上）：" -Items $items -DefaultIndex 0 -ConfirmLabel "确认" -CancelLabel "取消"
+    if ($idx -lt 0 -or $items[$idx].Mode -eq "cancel") {
+        exit 2
+    }
+    $picked = $null
+    $mode = $items[$idx].Mode
+    if ($mode -eq "folder") {
+        try {
+            Initialize-LoreBoxNative
+            $picked = [LoreBoxFolderDialog]::PickFolder("选择要导入为知匣知识库的文档文件夹")
+        } catch {
+            Add-Type -AssemblyName System.Windows.Forms
+            $f = New-Object System.Windows.Forms.Form
+            $f.TopMost = $true
+            $d = New-Object System.Windows.Forms.FolderBrowserDialog
+            $d.Description = "选择要导入为知匣知识库的文档文件夹 (.md/.txt/.docx/.pdf/.html)"
+            if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {
+                $picked = $d.SelectedPath
+            }
+            $f.Dispose()
+        }
+    } else {
+        Add-Type -AssemblyName System.Windows.Forms
+        $f = New-Object System.Windows.Forms.Form
+        $f.TopMost = $true
+        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+        $dlg.Title = "选择要导入为知匣知识库的文档文件"
+        $dlg.Filter = "支持文档 (*.md;*.markdown;*.txt;*.docx;*.pdf;*.html;*.htm)|*.md;*.markdown;*.txt;*.docx;*.pdf;*.html;*.htm|所有文件 (*.*)|*.*"
+        if ($dlg.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) {
+            $picked = $dlg.FileName
+        }
+        $f.Dispose()
+    }
+    if (-not $picked) {
+        exit 2
+    }
+    if ($OutCfg) {
+        [System.IO.File]::WriteAllLines($OutCfg, @("TARGET=" + $picked), (Get-GbkEncoding))
+    } else {
+        Write-Output ("TARGET=" + $picked)
+    }
+    exit 0
+}
+
+function Invoke-PromptName {
+    param([string]$DefName, [string]$SrcPath, [string]$OutCfg)
+    $sep = "-" * 72
+    Write-Host ""
+    Write-Line $sep "Cyan"
+    if ($SrcPath) {
+        Write-Host ("  " + (Format-PadRightWidth "已选来源：" 12)) -ForegroundColor DarkGray -NoNewline
+        Write-Host $SrcPath -ForegroundColor White
+    }
+    Write-Host ("  " + (Format-PadRightWidth "默认名称：" 12)) -ForegroundColor DarkGray -NoNewline
+    Write-Host $DefName -ForegroundColor Green
+    Write-Line $sep "Cyan"
+    $raw = Read-Host "  请输入知识库名称 [直接回车使用默认名]"
+    $finalName = if ($raw -and $raw.Trim()) { $raw.Trim() } else { $DefName }
+    if ($OutCfg) {
+        [System.IO.File]::WriteAllLines($OutCfg, @("PACK_NAME=" + $finalName), (Get-GbkEncoding))
+    } else {
+        Write-Output ("PACK_NAME=" + $finalName)
+    }
+    exit 0
+}
+
 function Invoke-ShowSummary {
-    $sep = "------------------------------------------------------------"
+    $sep = "-" * 72
     $tierTag = ""
     if ($DevTier -eq "2") { $tierTag = "[独显] " }
     elseif ($DevTier -eq "1") { $tierTag = "[核显/其他] " }
@@ -1021,18 +2044,21 @@ function Invoke-ShowSummary {
         "纯 CPU 模式"
     }
 
+    Write-Host ""
+    Write-Line $sep "Cyan"
+    Write-Line "  启动配置摘要" "White"
     Write-Line $sep "DarkGray"
-    Write-Host "  模型：" -ForegroundColor DarkGray -NoNewline
+    Write-Host ("  " + (Format-PadRightWidth "模型：" 8)) -ForegroundColor DarkGray -NoNewline
     Write-Host $modelLine -ForegroundColor White
-    Write-Host "  选卡：" -ForegroundColor DarkGray -NoNewline
+    Write-Host ("  " + (Format-PadRightWidth "选卡：" 8)) -ForegroundColor DarkGray -NoNewline
     Write-Host $gpuLine -ForegroundColor White
-    Write-Host "  加速：" -ForegroundColor DarkGray -NoNewline
+    Write-Host ("  " + (Format-PadRightWidth "加速：" 8)) -ForegroundColor DarkGray -NoNewline
     Write-Host $GpuDesc -ForegroundColor Cyan
-    Write-Host "  参数：" -ForegroundColor DarkGray -NoNewline
+    Write-Host ("  " + (Format-PadRightWidth "参数：" 8)) -ForegroundColor DarkGray -NoNewline
     Write-Host ("-ngl $Ngl  -c $Ctx  -np 1  -ctk q8_0  -ctv q8_0  -fa auto " + $DevArg).Trim() -ForegroundColor DarkGray
-    Write-Host "  地址：" -ForegroundColor DarkGray -NoNewline
+    Write-Host ("  " + (Format-PadRightWidth "地址：" 8)) -ForegroundColor DarkGray -NoNewline
     Write-Host "$Url  [纯离线本机回环]" -ForegroundColor Green
-    Write-Line $sep "DarkGray"
+    Write-Line $sep "Cyan"
 }
 
 switch ($Action.ToLower()) {
@@ -1043,6 +2069,12 @@ switch ($Action.ToLower()) {
     "detect-hw" { Invoke-DetectHw -BaseRoot $Root -BinPath $Bin -MPath $ModelPath -OutCfg $OutFile }
     "select-or-download-model" { Invoke-SelectOrDownloadModel -BaseRoot $Root -BinPath $Bin -OutCfg $OutFile -IsDryRun:$DryRun }
     "show-summary" { Invoke-ShowSummary }
+    "confirm" {
+        $ok = Invoke-TuiConfirm -Prompt $Title -YesText $YesLabel -NoText $NoLabel -DefaultToNo:$DefaultNo
+        if ($ok) { exit 0 } else { exit 1 }
+    }
+    "pick-source" { Invoke-PickSource -OutCfg $OutFile }
+    "prompt-name" { Invoke-PromptName -DefName $DefaultName -SrcPath $SourcePath -OutCfg $OutFile }
     default {
         Write-Msg "err" ("未知操作：" + $Action)
         exit 1

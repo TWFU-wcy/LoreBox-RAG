@@ -1,17 +1,21 @@
 # -*- coding: utf-8 -*-
 r"""
 LoreBox RAG — 离线便携包一键打包工具
-交互式选择要带走的本地模型 (.gguf) 和知识库 (knowledges/*)，
+交互式向导选择要带走的本地模型 (.gguf) 和知识库 (knowledges/*)，
+支持鼠标左键点击、滚轮、方向键、空格、全选/不选操作栏，
 自动生成开箱即用的离线便携 ZIP 压缩包（默认输出到 dist\），
 解压到目标电脑后无需 Python 环境即可直接双击 LoreBox_启动.bat 运行。
 """
 import argparse
+import ctypes
+from ctypes import wintypes
 import datetime
 import json
 import os
 import re
 import subprocess
 import sys
+import unicodedata
 import zipfile
 from pathlib import Path
 
@@ -22,6 +26,86 @@ DIST_DIR = BASE_DIR / "dist"
 
 # 二进制大文件（已高度压缩/量化）使用存储模式以实现秒级打包
 STORE_EXTS = {".gguf", ".bin", ".onnx", ".zip", ".7z", ".png", ".jpg", ".jpeg", ".webp"}
+LINE_WIDTH = 72
+CANVAS_WIDTH = 78
+SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+
+# 启动时尽量放宽输出编码错误处理，避免 CP936 下遇到生僻字/Emoji 崩溃
+for _stream in (sys.stdout, sys.stderr):
+    if _stream is not None and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(errors="replace")
+        except Exception:
+            pass
+
+
+def _use_color():
+    if not sys.stdout.isatty():
+        return False
+    if os.name == "nt":
+        try:
+            os.system("")
+        except Exception:
+            return False
+    return True
+
+
+_COLOR_ON = _use_color()
+
+
+def c(text, code):
+    return f"\033[{code}m{text}\033[0m" if _COLOR_ON else text
+
+
+def display_width(text):
+    """计算字符串在等宽终端中的显示列宽（CJK/全角占 2 列，ASCII 占 1 列）。"""
+    if not text:
+        return 0
+    w = 0
+    for ch in text:
+        code = ord(ch)
+        if code < 0x20:
+            continue
+        if code in (0x2014, 0x2026) or (0x2018 <= code <= 0x201F):
+            w += 2
+            continue
+        ea = unicodedata.east_asian_width(ch)
+        if ea in ("W", "F"):
+            w += 2
+        else:
+            w += 1
+    return w
+
+
+def truncate_width(text, max_width):
+    if not text:
+        return ""
+    if display_width(text) <= max_width:
+        return text
+    if max_width <= 3:
+        return "." * max(0, max_width)
+    limit = max_width - 3
+    out = []
+    w = 0
+    for ch in text:
+        cw = display_width(ch)
+        if w + cw > limit:
+            break
+        out.append(ch)
+        w += cw
+    return "".join(out) + "..."
+
+
+def pad_right(text, width):
+    t = truncate_width(text, width)
+    pad = width - display_width(t)
+    return t + (" " * pad if pad > 0 else "")
+
+
+def pad_left(text, width):
+    t = truncate_width(text, width)
+    pad = width - display_width(t)
+    return (" " * pad if pad > 0 else "") + t
 
 
 def fmt_size(num_bytes):
@@ -45,56 +129,60 @@ def dir_size(path):
     return total
 
 
-def group_model_sizes(model_list):
-    """按逻辑模型分组求和（避免把 7B 分卷中的 1.1 GB 分卷误判成独立轻量模型）。"""
-    groups = {}
-    for m in model_list:
-        match = re.match(r"^(.*)-\d{5}-of-\d{5}\.gguf$", m["name"], re.IGNORECASE)
-        key = match.group(1).lower() if match else m["name"].lower()
-        groups[key] = groups.get(key, 0) + m["size"]
-    return groups
-
-
-def download_lightweight_model():
-    """通过国内魔搭优先线路下载 Qwen2.5-1.5B-Instruct (Q4_K_M) 并返回模型条目。"""
-    MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    fname = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
-    dest_final = MODELS_DIR / fname
-    dest_part = MODELS_DIR / (fname + ".part")
-    urls = [
-        f"https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/{fname}",
-        f"https://hf-mirror.com/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/{fname}",
-        f"https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/{fname}",
-    ]
-    for u in urls:
-        print(c(f"\n  正在下载轻量模型：{fname}", "36"))
-        print(c(f"  线路：{u}", "90"))
-        try:
-            rc = subprocess.call([
-                "curl.exe", "-fL", "--progress-bar", "-C", "-",
-                "--connect-timeout", "15", "--retry", "2", "--retry-delay", "2",
-                "-o", str(dest_part), u,
-            ])
-        except FileNotFoundError:
-            print(c("[错误] 未找到 curl.exe，请手动下载后放入 models\\ 目录。", "31"))
-            return None
-        if rc == 0 and dest_part.exists() and dest_part.stat().st_size >= 100 * 1024 * 1024:
-            dest_part.replace(dest_final)
-            print(c(f"[完成] 已就绪：{fname}", "32"))
-            return {"name": fname, "path": dest_final, "size": dest_final.stat().st_size}
-        print(c("[提示] 当前线路下载失败或中断，正在切换下一条线路...", "33"))
-    print(c(f"[错误] 下载失败，已保留断点文件：{dest_part}", "31"))
-    print(c(f"  国内手动直链：{urls[0]}", "36"))
-    return None
-
-
 def scan_models():
+    """扫描 models/*.gguf，自动将分卷模型合并为一条逻辑模型记录。"""
     if not MODELS_DIR.exists():
         return []
+    files = [p for p in sorted(MODELS_DIR.glob("*.gguf")) if p.is_file()]
+    shard_groups = {}
+    singles = []
+
+    for p in files:
+        match = SHARD_RE.match(p.name)
+        if match:
+            prefix = match.group(1)
+            idx = int(match.group(2))
+            total = int(match.group(3))
+            key = (prefix.lower(), total)
+            if key not in shard_groups:
+                shard_groups[key] = {
+                    "prefix": prefix,
+                    "total": total,
+                    "shards": {},
+                }
+            shard_groups[key]["shards"][idx] = p
+        else:
+            singles.append({
+                "name": p.name,
+                "files": [p],
+                "path": p,
+                "size": p.stat().st_size,
+                "kind": "单文件",
+                "missing_shards": [],
+            })
+
     out = []
-    for p in sorted(MODELS_DIR.glob("*.gguf")):
-        if p.is_file():
-            out.append({"name": p.name, "path": p, "size": p.stat().st_size})
+    for key in sorted(shard_groups.keys()):
+        g = shard_groups[key]
+        prefix = g["prefix"]
+        total = g["total"]
+        shards = g["shards"]
+        present_files = [shards[i] for i in sorted(shards.keys())]
+        missing = []
+        for i in range(1, total + 1):
+            if i not in shards:
+                missing.append(f"{prefix}-{i:05d}-of-{total:05d}.gguf")
+        out.append({
+            "name": f"{prefix}.gguf",
+            "files": present_files,
+            "path": present_files[0],
+            "size": sum(fp.stat().st_size for fp in present_files),
+            "kind": f"分卷 {total} 卷",
+            "missing_shards": missing,
+        })
+
+    out.extend(singles)
+    out.sort(key=lambda item: item["name"].lower())
     return out
 
 
@@ -126,6 +214,46 @@ def scan_knowledges():
             "size": dir_size(sub),
         })
     return out
+
+
+def download_lightweight_model():
+    """通过国内魔搭优先线路下载 Qwen2.5-1.5B-Instruct (Q4_K_M) 并返回逻辑模型条目。"""
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+    fname = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
+    dest_final = MODELS_DIR / fname
+    dest_part = MODELS_DIR / (fname + ".part")
+    urls = [
+        f"https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/{fname}",
+        f"https://hf-mirror.com/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/{fname}",
+        f"https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/{fname}",
+    ]
+    for u in urls:
+        print(c(f"\n  正在下载轻量模型：{fname}", "36"))
+        print(c(f"  线路：{u}", "90"))
+        try:
+            rc = subprocess.call([
+                "curl.exe", "-fL", "--progress-bar", "-C", "-",
+                "--connect-timeout", "15", "--retry", "2", "--retry-delay", "2",
+                "-o", str(dest_part), u,
+            ])
+        except FileNotFoundError:
+            print(c("[错误] 未找到 curl.exe，请手动下载后放入 models\\ 目录。", "31"))
+            return None
+        if rc == 0 and dest_part.exists() and dest_part.stat().st_size >= 100 * 1024 * 1024:
+            dest_part.replace(dest_final)
+            print(c(f"[完成] 已就绪：{fname}", "32"))
+            return {
+                "name": fname,
+                "files": [dest_final],
+                "path": dest_final,
+                "size": dest_final.stat().st_size,
+                "kind": "单文件",
+                "missing_shards": [],
+            }
+        print(c("[提示] 当前线路下载失败或中断，正在切换下一条线路...", "33"))
+    print(c(f"[错误] 下载失败，已保留断点文件：{dest_part}", "31"))
+    print(c(f"  国内手动直链：{urls[0]}", "36"))
+    return None
 
 
 def parse_selection(raw, total, default_all=True):
@@ -189,7 +317,6 @@ def add_dir_to_zip(zf, abs_dir, arc_prefix, skip_rel=None):
     for root, dirs, files in os.walk(abs_dir):
         dirs[:] = [d for d in dirs if d != "__pycache__" and not d.startswith(".")]
         rel_root = Path(root).relative_to(abs_dir)
-        # 跳过指定子目录
         rel_posix = rel_root.as_posix()
         if rel_posix in skip_rel:
             dirs[:] = []
@@ -205,22 +332,641 @@ def add_dir_to_zip(zf, abs_dir, arc_prefix, skip_rel=None):
             add_file_to_zip(zf, fp, arc)
 
 
-def _use_color():
-    if not sys.stdout.isatty():
-        return False
-    if os.name == "nt":
+# ============================================================
+# Win32 原生控制台 TUI 引擎（仅依赖 Python 标准库 ctypes）
+# ============================================================
+if os.name == "nt":
+    class _COORD(ctypes.Structure):
+        _fields_ = [("X", ctypes.c_short), ("Y", ctypes.c_short)]
+
+    class _SMALL_RECT(ctypes.Structure):
+        _fields_ = [
+            ("Left", ctypes.c_short),
+            ("Top", ctypes.c_short),
+            ("Right", ctypes.c_short),
+            ("Bottom", ctypes.c_short),
+        ]
+
+    class _CONSOLE_SCREEN_BUFFER_INFO(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", _COORD),
+            ("dwCursorPosition", _COORD),
+            ("wAttributes", wintypes.WORD),
+            ("srWindow", _SMALL_RECT),
+            ("dwMaximumWindowSize", _COORD),
+        ]
+
+    class _CONSOLE_CURSOR_INFO(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("bVisible", wintypes.BOOL)]
+
+    class _CHAR_UNION(ctypes.Union):
+        _fields_ = [("UnicodeChar", wintypes.WCHAR), ("AsciiChar", ctypes.c_char)]
+
+    class _KEY_EVENT_RECORD(ctypes.Structure):
+        _fields_ = [
+            ("bKeyDown", wintypes.BOOL),
+            ("wRepeatCount", wintypes.WORD),
+            ("wVirtualKeyCode", wintypes.WORD),
+            ("wVirtualScanCode", wintypes.WORD),
+            ("uChar", _CHAR_UNION),
+            ("dwControlKeyState", wintypes.DWORD),
+        ]
+
+    class _MOUSE_EVENT_RECORD(ctypes.Structure):
+        _fields_ = [
+            ("dwMousePosition", _COORD),
+            ("dwButtonState", wintypes.DWORD),
+            ("dwControlKeyState", wintypes.DWORD),
+            ("dwEventFlags", wintypes.DWORD),
+        ]
+
+    class _WINDOW_BUFFER_SIZE_RECORD(ctypes.Structure):
+        _fields_ = [("dwSize", _COORD)]
+
+    class _EVENT_UNION(ctypes.Union):
+        _fields_ = [
+            ("KeyEvent", _KEY_EVENT_RECORD),
+            ("MouseEvent", _MOUSE_EVENT_RECORD),
+            ("WindowBufferSizeEvent", _WINDOW_BUFFER_SIZE_RECORD),
+        ]
+
+    class _INPUT_RECORD(ctypes.Structure):
+        _fields_ = [("EventType", wintypes.WORD), ("Event", _EVENT_UNION)]
+
+
+class WinConsoleTui:
+    STD_INPUT_HANDLE = -10
+    STD_OUTPUT_HANDLE = -11
+    ENABLE_ECHO_INPUT = 0x0004
+    ENABLE_LINE_INPUT = 0x0002
+    ENABLE_MOUSE_INPUT = 0x0010
+    ENABLE_WINDOW_INPUT = 0x0008
+    ENABLE_QUICK_EDIT_MODE = 0x0040
+    ENABLE_EXTENDED_FLAGS = 0x0080
+    ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004
+    KEY_EVENT = 0x0001
+    MOUSE_EVENT = 0x0002
+    WINDOW_BUFFER_SIZE_EVENT = 0x0004
+    FROM_LEFT_1ST_BUTTON_PRESSED = 0x0001
+    DOUBLE_CLICK = 0x0002
+    MOUSE_WHEELED = 0x0004
+    LEFT_CTRL_PRESSED = 0x0008
+    RIGHT_CTRL_PRESSED = 0x0004
+
+    def __init__(self):
+        self.k32 = ctypes.windll.kernel32 if os.name == "nt" else None
+        self.h_in = None
+        self.h_out = None
+        self.saved_in_mode = None
+        self.saved_out_mode = None
+        self.saved_cursor = None
+        self.prev_left_down = False
+        self.vt_enabled = False
+
+    @classmethod
+    def is_interactive(cls):
+        if os.name != "nt":
+            return False
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            return False
         try:
-            os.system("")
+            k32 = ctypes.windll.kernel32
+            h_in = k32.GetStdHandle(cls.STD_INPUT_HANDLE)
+            h_out = k32.GetStdHandle(cls.STD_OUTPUT_HANDLE)
+            m_in = wintypes.DWORD()
+            m_out = wintypes.DWORD()
+            return bool(k32.GetConsoleMode(h_in, ctypes.byref(m_in)) and k32.GetConsoleMode(h_out, ctypes.byref(m_out)))
         except Exception:
             return False
-    return True
+
+    def __enter__(self):
+        self.h_in = self.k32.GetStdHandle(self.STD_INPUT_HANDLE)
+        self.h_out = self.k32.GetStdHandle(self.STD_OUTPUT_HANDLE)
+
+        in_mode = wintypes.DWORD()
+        if self.k32.GetConsoleMode(self.h_in, ctypes.byref(in_mode)):
+            self.saved_in_mode = in_mode.value
+            new_in = in_mode.value
+            new_in &= ~self.ENABLE_QUICK_EDIT_MODE
+            new_in &= ~self.ENABLE_LINE_INPUT
+            new_in &= ~self.ENABLE_ECHO_INPUT
+            new_in |= self.ENABLE_EXTENDED_FLAGS | self.ENABLE_MOUSE_INPUT | self.ENABLE_WINDOW_INPUT
+            self.k32.SetConsoleMode(self.h_in, new_in)
+            self.k32.FlushConsoleInputBuffer(self.h_in)
+
+        out_mode = wintypes.DWORD()
+        if self.k32.GetConsoleMode(self.h_out, ctypes.byref(out_mode)):
+            self.saved_out_mode = out_mode.value
+            if self.k32.SetConsoleMode(self.h_out, out_mode.value | self.ENABLE_VIRTUAL_TERMINAL_PROCESSING):
+                self.vt_enabled = True
+
+        cur = _CONSOLE_CURSOR_INFO()
+        if self.k32.GetConsoleCursorInfo(self.h_out, ctypes.byref(cur)):
+            self.saved_cursor = (cur.dwSize, cur.bVisible)
+            hidden = _CONSOLE_CURSOR_INFO(cur.dwSize, False)
+            self.k32.SetConsoleCursorInfo(self.h_out, ctypes.byref(hidden))
+
+        self.prev_left_down = False
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if self.saved_in_mode is not None:
+            self.k32.SetConsoleMode(self.h_in, self.saved_in_mode)
+            self.saved_in_mode = None
+        if self.saved_out_mode is not None:
+            self.k32.SetConsoleMode(self.h_out, self.saved_out_mode)
+            self.saved_out_mode = None
+        if self.saved_cursor is not None:
+            cur = _CONSOLE_CURSOR_INFO(self.saved_cursor[0], self.saved_cursor[1])
+            self.k32.SetConsoleCursorInfo(self.h_out, ctypes.byref(cur))
+            self.saved_cursor = None
+        self.prev_left_down = False
+
+    def set_cursor_pos(self, x, y):
+        self.k32.SetConsoleCursorPosition(self.h_out, _COORD(max(0, x), max(0, y)))
+
+    def clear_screen(self):
+        if self.vt_enabled:
+            sys.stdout.write("\x1b[2J\x1b[H")
+            sys.stdout.flush()
+        self.set_cursor_pos(0, 0)
+
+    def write_frame(self, lines):
+        self.set_cursor_pos(0, 0)
+        buf = "\r\n".join(lines) + "\r\n"
+        if self.vt_enabled:
+            sys.stdout.write(buf)
+        else:
+            sys.stdout.write(re.sub(r"\x1b\[[0-9;]*m", "", buf))
+        sys.stdout.flush()
+
+    def read_event(self):
+        rec = _INPUT_RECORD()
+        read = wintypes.DWORD()
+        while True:
+            ok = self.k32.ReadConsoleInputW(self.h_in, ctypes.byref(rec), 1, ctypes.byref(read))
+            if not ok or read.value == 0:
+                return {"kind": "cancel"}
+            etype = rec.EventType
+            if etype == self.KEY_EVENT:
+                ke = rec.Event.KeyEvent
+                if ke.bKeyDown:
+                    ctrl = bool(ke.dwControlKeyState & (self.LEFT_CTRL_PRESSED | self.RIGHT_CTRL_PRESSED))
+                    vk = int(ke.wVirtualKeyCode)
+                    ch = ke.uChar.UnicodeChar or ""
+                    if ctrl and vk == 67:
+                        return {"kind": "cancel"}
+                    return {"kind": "key", "vk": vk, "ch": ch, "ctrl": ctrl}
+            elif etype == self.MOUSE_EVENT:
+                me = rec.Event.MouseEvent
+                flags = int(me.dwEventFlags)
+                btn = int(me.dwButtonState)
+                left_down = bool(btn & self.FROM_LEFT_1ST_BUTTON_PRESSED)
+                x = int(me.dwMousePosition.X)
+                y = int(me.dwMousePosition.Y)
+                if flags == self.MOUSE_WHEELED:
+                    raw_delta = (btn >> 16) & 0xFFFF
+                    if raw_delta >= 0x8000:
+                        raw_delta -= 0x10000
+                    return {"kind": "wheel", "delta": raw_delta, "x": x, "y": y}
+                if flags == self.DOUBLE_CLICK and left_down:
+                    self.prev_left_down = left_down
+                    return {"kind": "click", "x": x, "y": y, "double": True}
+                if flags == 0:
+                    rising = left_down and not self.prev_left_down
+                    self.prev_left_down = left_down
+                    if rising:
+                        return {"kind": "click", "x": x, "y": y, "double": False}
+            elif etype == self.WINDOW_BUFFER_SIZE_EVENT:
+                return {"kind": "resize"}
 
 
-_COLOR_ON = _use_color()
+def _ansi(text, code):
+    return f"\033[{code}m{text}\033[0m"
 
 
-def c(text, code):
-    return f"\033[{code}m{text}\033[0m" if _COLOR_ON else text
+def _pad_styled(plain, ansi_str, width=CANVAS_WIDTH):
+    pad = width - display_width(plain)
+    return ansi_str + (" " * pad if pad > 0 else "")
+
+
+def render_multiselect_frame(
+    step_tag,
+    title,
+    subtitle,
+    headers,
+    items,
+    selected_set,
+    cursor_idx,
+    focus_btn,
+    buttons,
+    summary_text,
+    hint_text,
+    prev_summary="",
+):
+    """纯渲染函数：返回 (ansi_lines, row_hitboxes, button_hitboxes)。"""
+    lines = []
+    row_hits = {}
+    btn_hits = {}
+
+    sep_eq = "=" * LINE_WIDTH
+    sep_dash = "-" * LINE_WIDTH
+
+    lines.append(_pad_styled(sep_eq, _ansi(sep_eq, "36")))
+    left_title = f"  知匣 LoreBox RAG  ·  离线便携包打包向导"
+    right_tag = f"[{step_tag}]"
+    gap_t = max(2, LINE_WIDTH - display_width(left_title) - display_width(right_tag) - 2)
+    t_plain = f"{left_title}{' ' * gap_t}{right_tag}"
+    t_ansi = _ansi(left_title, "1;37") + (" " * gap_t) + _ansi(right_tag, "1;36")
+    lines.append(_pad_styled(t_plain, t_ansi))
+    if subtitle:
+        sub_plain = f"  {subtitle}"
+        lines.append(_pad_styled(sub_plain, _ansi(sub_plain, "90")))
+    lines.append(_pad_styled(sep_eq, _ansi(sep_eq, "36")))
+
+    if prev_summary:
+        ps = truncate_width(f"  {prev_summary}", CANVAS_WIDTH)
+        lines.append(_pad_styled(ps, _ansi(ps, "90")))
+
+    lines.append(_pad_styled("", ""))
+
+    # 可点击操作栏
+    btn_row_y = len(lines)
+    bar_plain = "  "
+    bar_ansi = "  "
+    cur_x = 2
+    for bi, btn in enumerate(buttons):
+        lbl = f"[ {btn['label']} ]"
+        lw = display_width(lbl)
+        x1 = cur_x
+        x2 = cur_x + lw - 1
+        btn_hits[btn["id"]] = (btn_row_y, x1, x2)
+        if focus_btn == bi:
+            bar_ansi += _ansi(lbl, btn.get("active_code", "30;46"))
+        else:
+            bar_ansi += _ansi(lbl, btn.get("code", "37"))
+        bar_plain += lbl
+        cur_x += lw
+        if bi < len(buttons) - 1:
+            bar_plain += "   "
+            bar_ansi += "   "
+            cur_x += 3
+    lines.append(_pad_styled(bar_plain, bar_ansi))
+    lines.append(_pad_styled("", ""))
+
+    # 标题与表头
+    if title:
+        tl = f"  {title}"
+        lines.append(_pad_styled(tl, _ansi(tl, "1;36")))
+
+    hdr_plain = "  " + pad_right("选择", 6)
+    for h in headers:
+        cell = pad_left(h["label"], h["width"]) if h.get("align") == "right" else pad_right(h["label"], h["width"])
+        hdr_plain += cell + "  "
+    lines.append(_pad_styled(hdr_plain, _ansi(hdr_plain, "90")))
+    lines.append(_pad_styled(sep_dash, _ansi(sep_dash, "90")))
+
+    # 数据行
+    if not items:
+        empty_plain = "  (未检测到可选项，可直接点击「下一步」继续)"
+        lines.append(_pad_styled(empty_plain, _ansi(empty_plain, "90")))
+    else:
+        for i, it in enumerate(items):
+            y = len(lines)
+            row_hits[i] = y
+            checked = i in selected_set
+            is_cur = (focus_btn == -1 and i == cursor_idx)
+            marker = ("> " if is_cur else "  ") + ("[x] " if checked else "[ ] ")
+            body = ""
+            for col_idx, h in enumerate(headers):
+                val = it["cells"][col_idx] if col_idx < len(it["cells"]) else ""
+                cell = pad_left(val, h["width"]) if h.get("align") == "right" else pad_right(val, h["width"])
+                body += cell + "  "
+            badge = f" {it['badge']}" if it.get("badge") else ""
+            row_plain = f"  {marker}{body}{badge}"
+            if is_cur:
+                lines.append(_pad_styled(row_plain, _ansi(truncate_width(row_plain, CANVAS_WIDTH), "30;46")))
+            elif it.get("disabled"):
+                lines.append(_pad_styled(row_plain, _ansi(row_plain, "33")))
+            elif checked:
+                mk_ansi = _ansi("  [x] ", "1;32")
+                bd_ansi = _ansi(body, "37") + (_ansi(badge, "33") if badge else "")
+                lines.append(_pad_styled(row_plain, "  " + mk_ansi + bd_ansi))
+            else:
+                lines.append(_pad_styled(row_plain, _ansi(row_plain, "90")))
+
+    lines.append(_pad_styled(sep_dash, _ansi(sep_dash, "90")))
+    if summary_text:
+        sm = truncate_width(f"  {summary_text}", CANVAS_WIDTH)
+        lines.append(_pad_styled(sm, _ansi(sm, "37")))
+    if hint_text:
+        ht = truncate_width(f"  {hint_text}", CANVAS_WIDTH)
+        lines.append(_pad_styled(ht, _ansi(ht, "33")))
+    lines.append(_pad_styled("", ""))
+    kb_help = "  操作: 上下/滚轮 移动 | 空格/左键 勾选 | A 全选 | N 不选 | Enter 确认"
+    lines.append(_pad_styled(kb_help, _ansi(kb_help, "90")))
+    return lines, row_hits, btn_hits
+
+
+def render_confirm_frame(step_tag, title, subtitle, info_lines, buttons, focus_btn, note=""):
+    """纯渲染函数：确认/提示对话框，返回 (ansi_lines, button_hitboxes)。"""
+    lines = []
+    btn_hits = {}
+    sep_eq = "=" * LINE_WIDTH
+    sep_dash = "-" * LINE_WIDTH
+
+    lines.append(_pad_styled(sep_eq, _ansi(sep_eq, "36")))
+    left_title = "  知匣 LoreBox RAG  ·  离线便携包打包向导"
+    right_tag = f"[{step_tag}]"
+    gap_t = max(2, LINE_WIDTH - display_width(left_title) - display_width(right_tag) - 2)
+    t_plain = f"{left_title}{' ' * gap_t}{right_tag}"
+    t_ansi = _ansi(left_title, "1;37") + (" " * gap_t) + _ansi(right_tag, "1;36")
+    lines.append(_pad_styled(t_plain, t_ansi))
+    if subtitle:
+        sp = f"  {subtitle}"
+        lines.append(_pad_styled(sp, _ansi(sp, "90")))
+    lines.append(_pad_styled(sep_eq, _ansi(sep_eq, "36")))
+    lines.append(_pad_styled("", ""))
+
+    if title:
+        tl = f"  {title}"
+        lines.append(_pad_styled(tl, _ansi(tl, "1;37")))
+    lines.append(_pad_styled(sep_dash, _ansi(sep_dash, "90")))
+
+    for entry in info_lines:
+        if isinstance(entry, tuple):
+            plain, code = entry
+        else:
+            plain, code = entry, "37"
+        p_tr = truncate_width(f"  {plain}", CANVAS_WIDTH)
+        lines.append(_pad_styled(p_tr, _ansi(p_tr, code)))
+
+    lines.append(_pad_styled(sep_dash, _ansi(sep_dash, "90")))
+    if note:
+        nt = truncate_width(f"  {note}", CANVAS_WIDTH)
+        lines.append(_pad_styled(nt, _ansi(nt, "33")))
+    lines.append(_pad_styled("", ""))
+
+    btn_row_y = len(lines)
+    bar_plain = "  "
+    bar_ansi = "  "
+    cur_x = 2
+    for bi, btn in enumerate(buttons):
+        lbl = f"[ {btn['label']} ]"
+        lw = display_width(lbl)
+        x1 = cur_x
+        x2 = cur_x + lw - 1
+        btn_hits[btn["id"]] = (btn_row_y, x1, x2)
+        if focus_btn == bi:
+            bar_ansi += _ansi(lbl, btn.get("active_code", "30;42"))
+        else:
+            bar_ansi += _ansi(lbl, btn.get("code", "37"))
+        bar_plain += lbl
+        cur_x += lw
+        if bi < len(buttons) - 1:
+            bar_plain += "   "
+            bar_ansi += "   "
+            cur_x += 3
+    lines.append(_pad_styled(bar_plain, bar_ansi))
+    lines.append(_pad_styled("", ""))
+    kb = "  操作: 左右/Tab 切换按钮  |  Enter/左键 点击执行  |  Esc 返回或取消"
+    lines.append(_pad_styled(kb, _ansi(kb, "90")))
+    return lines, btn_hits
+
+
+def tui_multiselect(
+    tui,
+    step_tag,
+    title,
+    subtitle,
+    headers,
+    items,
+    initial_selected,
+    buttons,
+    summary_fn,
+    hint_text="",
+    prev_summary="",
+    esc_action="cancel",
+):
+    selected = set(initial_selected)
+    cursor_idx = 0
+    focus_btn = -1 if items else 0
+    tui.clear_screen()
+
+    while True:
+        summary_text = summary_fn(selected)
+        lines, row_hits, btn_hits = render_multiselect_frame(
+            step_tag=step_tag,
+            title=title,
+            subtitle=subtitle,
+            headers=headers,
+            items=items,
+            selected_set=selected,
+            cursor_idx=cursor_idx,
+            focus_btn=focus_btn,
+            buttons=buttons,
+            summary_text=summary_text,
+            hint_text=hint_text,
+            prev_summary=prev_summary,
+        )
+        tui.write_frame(lines)
+        ev = tui.read_event()
+        kind = ev["kind"]
+
+        if kind == "cancel":
+            return "cancel", sorted(selected)
+        if kind == "resize":
+            tui.clear_screen()
+            continue
+
+        if kind == "wheel":
+            if items:
+                focus_btn = -1
+                if ev["delta"] > 0:
+                    cursor_idx = (cursor_idx - 1) % len(items)
+                elif ev["delta"] < 0:
+                    cursor_idx = (cursor_idx + 1) % len(items)
+            continue
+
+        if kind == "click":
+            x, y = ev["x"], ev["y"]
+            hit_btn = None
+            for bid, (by, bx1, bx2) in btn_hits.items():
+                if y == by and bx1 <= x <= bx2:
+                    hit_btn = bid
+                    break
+            if hit_btn == "all":
+                selected = {i for i, it in enumerate(items) if not it.get("disabled")}
+                continue
+            if hit_btn == "none":
+                selected = set()
+                continue
+            if hit_btn in ("next", "back", "cancel"):
+                return hit_btn, sorted(selected)
+            for idx, ry in row_hits.items():
+                if y == ry:
+                    cursor_idx = idx
+                    focus_btn = -1
+                    if idx in selected:
+                        selected.remove(idx)
+                    else:
+                        selected.add(idx)
+                    break
+            continue
+
+        if kind == "key":
+            vk = ev["vk"]
+            ch = (ev["ch"] or "").lower()
+            if vk == 27:  # Esc
+                return esc_action, sorted(selected)
+            if ch == "a":
+                selected = {i for i, it in enumerate(items) if not it.get("disabled")}
+                continue
+            if ch == "n":
+                selected = set()
+                continue
+            if vk == 9:  # Tab
+                if focus_btn == -1:
+                    focus_btn = 0
+                elif items:
+                    focus_btn = -1
+                else:
+                    focus_btn = (focus_btn + 1) % len(buttons)
+                continue
+            if vk in (38,) or ch == "w":  # Up
+                if focus_btn != -1 and items:
+                    focus_btn = -1
+                    cursor_idx = len(items) - 1
+                elif items:
+                    if cursor_idx == 0:
+                        focus_btn = 0
+                    else:
+                        cursor_idx -= 1
+                continue
+            if vk in (40,) or ch == "s":  # Down
+                if focus_btn != -1 and items:
+                    focus_btn = -1
+                    cursor_idx = 0
+                elif items:
+                    if cursor_idx == len(items) - 1:
+                        focus_btn = 0
+                    else:
+                        cursor_idx += 1
+                continue
+            if vk == 37:  # Left
+                if focus_btn != -1:
+                    focus_btn = (focus_btn - 1) % len(buttons)
+                continue
+            if vk == 39:  # Right
+                if focus_btn != -1:
+                    focus_btn = (focus_btn + 1) % len(buttons)
+                continue
+            if vk == 32:  # Space
+                if focus_btn == -1 and items:
+                    if cursor_idx in selected:
+                        selected.remove(cursor_idx)
+                    else:
+                        selected.add(cursor_idx)
+                elif focus_btn != -1:
+                    bid = buttons[focus_btn]["id"]
+                    if bid == "all":
+                        selected = {i for i, it in enumerate(items) if not it.get("disabled")}
+                    elif bid == "none":
+                        selected = set()
+                    elif bid in ("next", "back", "cancel"):
+                        return bid, sorted(selected)
+                continue
+            if vk == 13:  # Enter
+                if focus_btn != -1:
+                    bid = buttons[focus_btn]["id"]
+                    if bid == "all":
+                        selected = {i for i, it in enumerate(items) if not it.get("disabled")}
+                        continue
+                    if bid == "none":
+                        selected = set()
+                        continue
+                    return bid, sorted(selected)
+                return "next", sorted(selected)
+
+
+def tui_confirm(tui, step_tag, title, subtitle, info_lines, buttons, default_btn=0, note="", esc_action="cancel"):
+    focus_btn = max(0, min(len(buttons) - 1, default_btn))
+    tui.clear_screen()
+
+    while True:
+        lines, btn_hits = render_confirm_frame(
+            step_tag=step_tag,
+            title=title,
+            subtitle=subtitle,
+            info_lines=info_lines,
+            buttons=buttons,
+            focus_btn=focus_btn,
+            note=note,
+        )
+        tui.write_frame(lines)
+        ev = tui.read_event()
+        kind = ev["kind"]
+
+        if kind == "cancel":
+            return "cancel"
+        if kind == "resize":
+            tui.clear_screen()
+            continue
+        if kind == "click":
+            x, y = ev["x"], ev["y"]
+            for bid, (by, bx1, bx2) in btn_hits.items():
+                if y == by and bx1 <= x <= bx2:
+                    return bid
+            continue
+        if kind == "key":
+            vk = ev["vk"]
+            ch = (ev["ch"] or "").lower()
+            if vk == 27:
+                return esc_action
+            if vk in (37, 38):  # Left / Up
+                focus_btn = (focus_btn - 1) % len(buttons)
+            elif vk in (39, 40, 9):  # Right / Down / Tab
+                focus_btn = (focus_btn + 1) % len(buttons)
+            elif vk == 13:
+                return buttons[focus_btn]["id"]
+            else:
+                for btn in buttons:
+                    hk = (btn.get("hotkey") or "").lower()
+                    if hk and ch == hk:
+                        return btn["id"]
+
+
+def print_static_overview(models, kbs):
+    print()
+    print(c("=" * LINE_WIDTH, "36"))
+    print(c("  知匣 LoreBox RAG  离线便携包打包工具", "1"))
+    print(c("  自由勾选要带走的模型与知识库  ·  目标电脑解压即用", "90"))
+    print(c("=" * LINE_WIDTH, "36"))
+
+    print()
+    print(c(f"[本地模型] 共 {len(models)} 个 (models/):", "36;1"))
+    if models:
+        hdr = f"  {pad_right('编号', 6)}{pad_right('模型名称', 36)}  {pad_right('格式', 10)}  {pad_left('大小', 10)}"
+        print(c(hdr, "90"))
+        for i, m in enumerate(models, 1):
+            badge = " [缺分卷!]" if m["missing_shards"] else ""
+            row = f"  {pad_right(f'[{i}]', 6)}{pad_right(m['name'], 36)}  {pad_right(m['kind'], 10)}  {pad_left(fmt_size(m['size']), 10)}{badge}"
+            print(c(row, "33") if badge else row)
+        print(c("  提示：若目标电脑已有相同模型（如增量更新），选择不带模型可跳过大文件。", "33"))
+    else:
+        print(c("  (未检测到 .gguf 模型，将生成不含模型的轻量包)", "90"))
+
+    print()
+    print(c(f"[本地知识库] 共 {len(kbs)} 个 (knowledges/):", "36;1"))
+    if kbs:
+        hdr = f"  {pad_right('编号', 6)}{pad_right('知识库名称', 26)}  {pad_right('规模', 18)}  {pad_left('大小', 10)}"
+        print(c(hdr, "90"))
+        for i, k in enumerate(kbs, 1):
+            scale = f"{k['modules']} 模块 / {k['items']} 条"
+            row = f"  {pad_right(f'[{i}]', 6)}{pad_right(k['name'], 26)}  {pad_right(scale, 18)}  {pad_left(fmt_size(k['size']), 10)}"
+            print(row)
+    else:
+        print(c("  (未检测到知识库)", "90"))
 
 
 def export_portable_zip(selected_models, selected_kbs, out_path):
@@ -229,29 +975,25 @@ def export_portable_zip(selected_models, selected_kbs, out_path):
     root_name = "LoreBox_RAG"
 
     print()
-    print(c("------------------------------------------------------------", "36"))
+    print(c("-" * LINE_WIDTH, "36"))
     print(c("[开始打包] ", "36;1") + str(out_path))
     print(c("提示：模型与向量采用直写模式，大文件也会很快完成...", "90"))
-    print(c("------------------------------------------------------------", "36"))
+    print(c("-" * LINE_WIDTH, "36"))
 
     with zipfile.ZipFile(str(out_path), "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
-        # 1. 启动器与说明（直接从根目录打包 使用前请看.txt，改一处两边同步）
         for fn in ["LoreBox_启动.bat", "LoreBox_停止.bat", "LoreBox_导入知识库.bat", "使用前请看.txt", "README.md", "requirements.txt", "LICENSE", "THIRD_PARTY_NOTICES.md"]:
             fp = BASE_DIR / fn
             if fp.exists():
                 add_file_to_zip(zf, fp, f"{root_name}/{fn}")
 
-        # 2. 推理引擎 bin/
         if (BASE_DIR / "bin").exists():
             print("  - 打包推理引擎 bin/ ...")
             add_dir_to_zip(zf, BASE_DIR / "bin", f"{root_name}/bin")
 
-        # 3. 工具脚本 tools/
         if (BASE_DIR / "tools").exists():
             print("  - 打包工具脚本 tools/ ...")
             add_dir_to_zip(zf, BASE_DIR / "tools", f"{root_name}/tools")
 
-        # 4. 前端 web/（跳过旧 web/knowledges 与本机索引，按勾选重建）
         if (BASE_DIR / "web").exists():
             print("  - 打包离线前端 web/ ...")
             add_dir_to_zip(
@@ -261,7 +1003,6 @@ def export_portable_zip(selected_models, selected_kbs, out_path):
                 skip_rel={"knowledges", "knowledges_index.json", "knowledges_index.local.json"},
             )
 
-        # 5. 写入仅含所选知识库的 web/knowledges_index.json
         idx_obj = build_knowledges_index(selected_kbs)
         zf.writestr(
             f"{root_name}/web/knowledges_index.json",
@@ -269,7 +1010,6 @@ def export_portable_zip(selected_models, selected_kbs, out_path):
             compress_type=zipfile.ZIP_DEFLATED,
         )
 
-        # 6. 写入所选知识库（同步写入 knowledges/ 和 web/knowledges/，目标电脑免 Python 也能直接跑）
         if selected_kbs:
             for k in selected_kbs:
                 print(f"  - 打包知识库：{k['name']} ({k['items']} 条, {fmt_size(k['size'])}) ...")
@@ -279,26 +1019,214 @@ def export_portable_zip(selected_models, selected_kbs, out_path):
             zf.writestr(f"{root_name}/knowledges/.keep", "")
             zf.writestr(f"{root_name}/web/knowledges/.keep", "")
 
-        # 7. 写入所选模型
         if selected_models:
             for m in selected_models:
-                print(f"  - 打包模型：{m['name']} ({fmt_size(m['size'])}) ...")
-                add_file_to_zip(zf, m["path"], f"{root_name}/models/{m['name']}")
+                print(f"  - 打包模型：{m['name']} ({m['kind']}, {fmt_size(m['size'])}) ...")
+                for fp in m["files"]:
+                    add_file_to_zip(zf, fp, f"{root_name}/models/{fp.name}")
         else:
             zf.writestr(f"{root_name}/models/.keep", "")
 
     final_size = out_path.stat().st_size
     print()
-    print(c("============================================================", "32"))
+    print(c("=" * LINE_WIDTH, "32"))
     print(c("  [完成] 便携包已生成！", "32;1"))
     print(f"  文件位置：{out_path}")
     print(f"  压缩体积：{fmt_size(final_size)}")
     print(c("  下一步：拷给目标电脑 -> 完整解压 -> 双击 LoreBox_启动.bat（免 Python）", "90"))
-    print(c("============================================================", "32"))
+    print(c("=" * LINE_WIDTH, "32"))
     return out_path
 
 
+def run_interactive_wizard(models, kbs, out_path):
+    """运行 3 步交互式终端向导，返回 (sel_models, sel_kbs) 或 None（用户取消）。"""
+    model_headers = [
+        {"label": "模型名称", "width": 34, "align": "left"},
+        {"label": "格式", "width": 9, "align": "left"},
+        {"label": "大小", "width": 10, "align": "right"},
+    ]
+    model_items = [
+        {
+            "cells": [m["name"], m["kind"], fmt_size(m["size"])],
+            "badge": "[缺分卷!]" if m["missing_shards"] else "",
+            "disabled": bool(m["missing_shards"]),
+        }
+        for m in models
+    ]
+    model_sel = [i for i, m in enumerate(models) if not m["missing_shards"]]
+
+    kb_headers = [
+        {"label": "知识库名称", "width": 26, "align": "left"},
+        {"label": "规模", "width": 18, "align": "left"},
+        {"label": "大小", "width": 10, "align": "right"},
+    ]
+    kb_items = [
+        {
+            "cells": [k["name"], f"{k['modules']} 模块 / {k['items']} 条", fmt_size(k["size"])],
+            "badge": "",
+            "disabled": False,
+        }
+        for k in kbs
+    ]
+    kb_sel = list(range(len(kbs)))
+
+    step = 1
+    extra_light_choice_asked = False
+
+    while True:
+        if step == 1:
+            model_buttons = [
+                {"id": "all", "label": "全选 (A)", "code": "37", "active_code": "30;47"},
+                {"id": "none", "label": "不选/跳过 (N)", "code": "33", "active_code": "30;43"},
+                {"id": "next", "label": "下一步 (Enter)", "code": "1;32", "active_code": "30;42"},
+                {"id": "cancel", "label": "取消 (Esc)", "code": "90", "active_code": "30;47"},
+            ]
+            action, model_sel = tui_multiselect(
+                tui=_ACTIVE_TUI,
+                step_tag="步骤 1/3",
+                title=f"本地模型（共 {len(models)} 个，models/）",
+                subtitle="勾选要一起打包的本地模型；分卷模型已自动合并",
+                headers=model_headers,
+                items=model_items,
+                initial_selected=model_sel,
+                buttons=model_buttons,
+                summary_fn=lambda s: f"已选：{len(s)} 个模型（约 {fmt_size(sum(models[i]['size'] for i in s))}）" if s else "已选：0 个模型（将生成不含模型的轻量更新包）",
+                hint_text="提示：若目标电脑已有相同模型，点击「不选/跳过」可只打轻量更新包。",
+                esc_action="cancel",
+            )
+            if action == "cancel":
+                return None
+
+            # 检查是否仅勾选大体积模型且无轻量模型
+            chosen_models = [models[i] for i in model_sel]
+            has_large = any(m["size"] >= int(2.5 * 1024 ** 3) for m in chosen_models)
+            has_light = any(m["size"] <= int(1.6 * 1024 ** 3) and not m["missing_shards"] for m in chosen_models)
+            if has_large and not has_light and not extra_light_choice_asked:
+                extra_light_choice_asked = True
+                unselected_light_idx = next(
+                    (
+                        i for i, m in enumerate(models)
+                        if i not in model_sel
+                        and not m["missing_shards"]
+                        and m["size"] <= int(1.6 * 1024 ** 3)
+                    ),
+                    None,
+                )
+                if unselected_light_idx is not None:
+                    cand = models[unselected_light_idx]
+                    ans = tui_confirm(
+                        tui=_ACTIVE_TUI,
+                        step_tag="步骤 1/3",
+                        title="是否顺便附带轻量模型？",
+                        subtitle="兼容低配置电脑 / 无独显笔记本",
+                        info_lines=[
+                            ("本次仅勾选了较大体积模型，在无独显或内存较小的电脑上运行可能偏慢。", "33"),
+                            (f"检测到本地已有轻量模型：{cand['name']}（{fmt_size(cand['size'])}）", "37"),
+                        ],
+                        buttons=[
+                            {"id": "yes", "label": "一并打包 (Y)", "code": "1;32", "active_code": "30;42", "hotkey": "y"},
+                            {"id": "no", "label": "不用，继续 (N)", "code": "37", "active_code": "30;47", "hotkey": "n"},
+                        ],
+                        default_btn=1,
+                        esc_action="no",
+                    )
+                    if ans == "cancel":
+                        return None
+                    if ans == "yes":
+                        model_sel = sorted(set(model_sel) | {unselected_light_idx})
+                else:
+                    ans = tui_confirm(
+                        tui=_ACTIVE_TUI,
+                        step_tag="步骤 1/3",
+                        title="是否顺便下载并附带轻量模型？",
+                        subtitle="兼容低配置电脑 / 无独显笔记本",
+                        info_lines=[
+                            ("本次仅勾选了较大体积模型，在无独显或内存较小的电脑上运行可能偏慢。", "33"),
+                            ("可现在通过国内魔搭下载 Qwen2.5-1.5B-Instruct（约 1.0 GB）一并打包。", "37"),
+                        ],
+                        buttons=[
+                            {"id": "yes", "label": "下载并附带 (Y)", "code": "1;32", "active_code": "30;42", "hotkey": "y"},
+                            {"id": "no", "label": "跳过，继续 (N)", "code": "37", "active_code": "30;47", "hotkey": "n"},
+                        ],
+                        default_btn=1,
+                        esc_action="no",
+                    )
+                    if ans == "cancel":
+                        return None
+                    if ans == "yes":
+                        return ("DOWNLOAD_LIGHT", model_sel, kb_sel)
+
+            step = 2
+
+        elif step == 2:
+            sel_m = [models[i] for i in model_sel]
+            prev_m = (
+                f"上一步已选模型：{len(sel_m)} 个（{fmt_size(sum(m['size'] for m in sel_m))}）"
+                if sel_m else "上一步已选模型：不带模型（轻量更新包）"
+            )
+            kb_buttons = [
+                {"id": "all", "label": "全选 (A)", "code": "37", "active_code": "30;47"},
+                {"id": "none", "label": "不选/跳过 (N)", "code": "33", "active_code": "30;43"},
+                {"id": "back", "label": "上一步 (Esc)", "code": "90", "active_code": "30;47"},
+                {"id": "next", "label": "下一步 (Enter)", "code": "1;32", "active_code": "30;42"},
+            ]
+            action, kb_sel = tui_multiselect(
+                tui=_ACTIVE_TUI,
+                step_tag="步骤 2/3",
+                title=f"本地知识库（共 {len(kbs)} 个，knowledges/）",
+                subtitle="勾选要一起打包的知识库；目标电脑免 Python 即可直接检索",
+                headers=kb_headers,
+                items=kb_items,
+                initial_selected=kb_sel,
+                buttons=kb_buttons,
+                summary_fn=lambda s: f"已选：{len(s)} 个知识库（约 {fmt_size(sum(kbs[i]['size'] for i in s))}）" if s else "已选：0 个知识库",
+                prev_summary=prev_m,
+                esc_action="back",
+            )
+            if action == "cancel":
+                return None
+            if action == "back":
+                step = 1
+                continue
+            step = 3
+
+        elif step == 3:
+            sel_m = [models[i] for i in model_sel]
+            sel_k = [kbs[i] for i in kb_sel]
+            est_total = sum(m["size"] for m in sel_m) + sum(k["size"] for k in sel_k) * 2
+            info_lines = [
+                (f"已选模型  ：{', '.join(m['name'] for m in sel_m) if sel_m else '（不带模型 · 轻量更新包）'}", "32" if sel_m else "33"),
+                (f"已选知识库：{', '.join(k['name'] for k in sel_k) if sel_k else '（无）'}", "32" if sel_k else "90"),
+                (f"预计体积  ：约 {fmt_size(est_total)}（未含基础运行环境与前端）", "37"),
+                (f"输出文件  ：{out_path}", "36"),
+            ]
+            action = tui_confirm(
+                tui=_ACTIVE_TUI,
+                step_tag="步骤 3/3",
+                title="确认打包清单",
+                subtitle="核对无误后点击「开始打包」，或返回上一步调整",
+                info_lines=info_lines,
+                buttons=[
+                    {"id": "start", "label": "开始打包 (Enter)", "code": "1;32", "active_code": "30;42", "hotkey": "y"},
+                    {"id": "back", "label": "返回上一步 (Esc)", "code": "37", "active_code": "30;47", "hotkey": "b"},
+                    {"id": "cancel", "label": "取消 (Q)", "code": "33", "active_code": "30;43", "hotkey": "q"},
+                ],
+                default_btn=0,
+                esc_action="back",
+            )
+            if action == "back":
+                step = 2
+                continue
+            if action == "cancel":
+                return None
+            return sel_m, sel_k
+
+
+_ACTIVE_TUI = None
+
+
 def main():
+    global _ACTIVE_TUI
     parser = argparse.ArgumentParser(description="LoreBox RAG 离线便携包打包工具")
     parser.add_argument("--models", help="非交互指定模型编号（如 1,2 / all / none）")
     parser.add_argument("--kbs", help="非交互指定知识库编号（如 1,2 / all / none）")
@@ -309,94 +1237,156 @@ def main():
     models = scan_models()
     kbs = scan_knowledges()
 
-    print()
-    print(c("============================================================", "36"))
-    print(c("  知匣 LoreBox RAG  离线便携包打包工具", "1"))
-    print(c("  自由勾选要带走的模型与知识库  ·  目标电脑解压即用", "90"))
-    print(c("============================================================", "36"))
-
-    print()
-    print(c(f"[本地模型] 共 {len(models)} 个 (models/):", "36;1"))
-    if models:
-        print(c(f"  {'编号':<4} {'文件名':<40} {'大小':>10}", "90"))
-        for i, m in enumerate(models, 1):
-            nm = m["name"] if len(m["name"]) <= 38 else (m["name"][:35] + "...")
-            print(f"  [{i}]  {nm:<40} {fmt_size(m['size']):>10}")
-        print(c("  提示：若目标电脑已有相同模型（如增量更新），输入 none 可跳过大文件，只打轻量更新包。", "33"))
-    else:
-        print(c("  (未检测到 .gguf 模型，将生成不含模型的轻量包)", "90"))
-
-    print()
-    print(c(f"[本地知识库] 共 {len(kbs)} 个 (knowledges/):", "36;1"))
-    if kbs:
-        print(c(f"  {'编号':<4} {'知识库名称':<22} {'规模':<18} {'大小':>10}", "90"))
-        for i, k in enumerate(kbs, 1):
-            scale = f"{k['modules']} 模块 / {k['items']} 条"
-            print(f"  [{i}]  {k['name']:<22} {scale:<18} {fmt_size(k['size']):>10}")
-    else:
-        print(c("  (未检测到知识库)", "90"))
-
     if args.list:
+        print_static_overview(models, kbs)
         return
-
-    if args.models is not None:
-        m_indices = parse_selection(args.models, len(models), default_all=True)
-    else:
-        print("\n选择模型（如 1 / 1,2 / all 全选 / none 不带模型；直接回车=全选）：")
-        m_raw = input("模型选择 [默认 all]: ")
-        m_indices = parse_selection(m_raw, len(models), default_all=True)
-
-    sel_models = [models[i] for i in m_indices]
-
-    # 仅勾选大体积模型时，温和提示可顺便附带轻量版以兼容低配置电脑
-    if args.models is None and sel_models:
-        sel_groups = group_model_sizes(sel_models)
-        has_large = any(sz >= int(2.5 * 1024 ** 3) for sz in sel_groups.values())
-        has_light = any(sz <= int(1.6 * 1024 ** 3) for sz in sel_groups.values())
-        if has_large and not has_light:
-            all_groups = group_model_sizes(models)
-            sel_names = {m["name"] for m in sel_models}
-            unselected_light = [
-                m for m in models
-                if m["name"] not in sel_names
-                and not re.match(r"^.*-\d{5}-of-\d{5}\.gguf$", m["name"], re.IGNORECASE)
-                and all_groups.get(m["name"].lower(), m["size"]) <= int(1.6 * 1024 ** 3)
-            ]
-            print()
-            print(c("[提示] 本次仅勾选了较大体积模型，在无独显或内存较小的电脑上运行可能偏慢。", "33"))
-            if unselected_light:
-                cand = unselected_light[0]
-                ans = input(f"       检测到本地已有轻量模型 {cand['name']}（{fmt_size(cand['size'])}），是否一并打包？[y/N] (直接回车=跳过): ").strip().lower()
-                if ans in ("y", "yes"):
-                    sel_models.append(cand)
-            else:
-                print(c("       如需兼容轻薄本或低配置电脑，可顺便附带一个轻量的 Qwen2.5-1.5B（约 1.0 GB）。", "33"))
-                ans = input("是否现在通过国内魔搭下载 Qwen2.5-1.5B 并一并打包？[y/N] (直接回车=跳过): ").strip().lower()
-                if ans in ("y", "yes"):
-                    dl = download_lightweight_model()
-                    if dl:
-                        sel_models.append(dl)
-
-    if args.kbs is not None:
-        k_indices = parse_selection(args.kbs, len(kbs), default_all=True)
-    else:
-        print("\n选择知识库（如 1 / 1,2 / all 全选 / none 不带知识库；直接回车=全选）：")
-        k_raw = input("知识库选择 [默认 all]: ")
-        k_indices = parse_selection(k_raw, len(kbs), default_all=True)
-
-    sel_kbs = [kbs[i] for i in k_indices]
-
-    print()
-    print(c("------------------------------------------------------------", "90"))
-    print("  已选模型  : " + (c(", ".join(m["name"] for m in sel_models), "32") if sel_models else c("（不带模型 · 轻量更新包）", "33")))
-    print("  已选知识库: " + (c(", ".join(k["name"] for k in sel_kbs), "32") if sel_kbs else c("（无）", "90")))
-    print(c("------------------------------------------------------------", "90"))
 
     if args.out:
         out_path = Path(args.out)
     else:
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M")
         out_path = DIST_DIR / f"LoreBox_便携包_{ts}.zip"
+
+    # 交互式 TUI 向导模式
+    if args.models is None and args.kbs is None and WinConsoleTui.is_interactive():
+        try:
+            with WinConsoleTui() as tui:
+                _ACTIVE_TUI = tui
+                res = run_interactive_wizard(models, kbs, out_path)
+            _ACTIVE_TUI = None
+
+            # 若用户选择顺便下载轻量模型，退出 TUI 后让 curl 进度条正常显示，再继续剩余步骤
+            if isinstance(res, tuple) and len(res) == 3 and res[0] == "DOWNLOAD_LIGHT":
+                _, saved_m_sel, saved_k_sel = res
+                dl = download_lightweight_model()
+                models = scan_models()
+                if dl:
+                    new_idx = next((i for i, m in enumerate(models) if m["name"].lower() == dl["name"].lower()), None)
+                    if new_idx is not None and new_idx not in saved_m_sel:
+                        saved_m_sel.append(new_idx)
+                with WinConsoleTui() as tui:
+                    _ACTIVE_TUI = tui
+                    # 续接知识库选择与确认步骤
+                    kb_headers = [
+                        {"label": "知识库名称", "width": 26, "align": "left"},
+                        {"label": "规模", "width": 18, "align": "left"},
+                        {"label": "大小", "width": 10, "align": "right"},
+                    ]
+                    kb_items = [
+                        {
+                            "cells": [k["name"], f"{k['modules']} 模块 / {k['items']} 条", fmt_size(k["size"])],
+                            "badge": "",
+                            "disabled": False,
+                        }
+                        for k in kbs
+                    ]
+                    sel_m = [models[i] for i in saved_m_sel if i < len(models)]
+                    kb_buttons = [
+                        {"id": "all", "label": "全选 (A)", "code": "37", "active_code": "30;47"},
+                        {"id": "none", "label": "不选/跳过 (N)", "code": "33", "active_code": "30;43"},
+                        {"id": "next", "label": "下一步 (Enter)", "code": "1;32", "active_code": "30;42"},
+                        {"id": "cancel", "label": "取消 (Esc)", "code": "90", "active_code": "30;47"},
+                    ]
+                    act, kb_sel = tui_multiselect(
+                        tui=tui,
+                        step_tag="步骤 2/3",
+                        title=f"本地知识库（共 {len(kbs)} 个，knowledges/）",
+                        subtitle="勾选要一起打包的知识库；目标电脑免 Python 即可直接检索",
+                        headers=kb_headers,
+                        items=kb_items,
+                        initial_selected=saved_k_sel,
+                        buttons=kb_buttons,
+                        summary_fn=lambda s: f"已选：{len(s)} 个知识库（约 {fmt_size(sum(kbs[i]['size'] for i in s))}）" if s else "已选：0 个知识库",
+                        prev_summary=f"已选模型：{len(sel_m)} 个（{fmt_size(sum(m['size'] for m in sel_m))}）",
+                        esc_action="cancel",
+                    )
+                    if act == "cancel":
+                        res = None
+                    else:
+                        sel_k = [kbs[i] for i in kb_sel]
+                        est_total = sum(m["size"] for m in sel_m) + sum(k["size"] for k in sel_k) * 2
+                        act2 = tui_confirm(
+                            tui=tui,
+                            step_tag="步骤 3/3",
+                            title="确认打包清单",
+                            subtitle="核对无误后点击「开始打包」，或返回取消",
+                            info_lines=[
+                                (f"已选模型  ：{', '.join(m['name'] for m in sel_m) if sel_m else '（不带模型 · 轻量更新包）'}", "32" if sel_m else "33"),
+                                (f"已选知识库：{', '.join(k['name'] for k in sel_k) if sel_k else '（无）'}", "32" if sel_k else "90"),
+                                (f"预计体积  ：约 {fmt_size(est_total)}（未含基础运行环境与前端）", "37"),
+                                (f"输出文件  ：{out_path}", "36"),
+                            ],
+                            buttons=[
+                                {"id": "start", "label": "开始打包 (Enter)", "code": "1;32", "active_code": "30;42", "hotkey": "y"},
+                                {"id": "cancel", "label": "取消 (Esc)", "code": "33", "active_code": "30;43", "hotkey": "q"},
+                            ],
+                            default_btn=0,
+                            esc_action="cancel",
+                        )
+                        res = (sel_m, sel_k) if act2 == "start" else None
+                _ACTIVE_TUI = None
+
+            if res is None:
+                print()
+                print(c("[提示] 已取消打包。", "33"))
+                sys.exit(2)
+
+            sel_models, sel_kbs = res
+        except KeyboardInterrupt:
+            _ACTIVE_TUI = None
+            print()
+            print(c("[提示] 已取消打包。", "33"))
+            sys.exit(2)
+    else:
+        # 非交互参数模式 / 非标准终端回退模式
+        print_static_overview(models, kbs)
+        if args.models is not None:
+            m_indices = parse_selection(args.models, len(models), default_all=True)
+        else:
+            print("\n选择模型（如 1 / 1,2 / all 全选 / none 不带模型；直接回车=全选）：")
+            m_raw = input("模型选择 [默认 all]: ")
+            m_indices = parse_selection(m_raw, len(models), default_all=True)
+        sel_models = [models[i] for i in m_indices]
+
+        if args.models is None and sel_models:
+            has_large = any(m["size"] >= int(2.5 * 1024 ** 3) for m in sel_models)
+            has_light = any(m["size"] <= int(1.6 * 1024 ** 3) and not m["missing_shards"] for m in sel_models)
+            if has_large and not has_light:
+                sel_names = {m["name"] for m in sel_models}
+                unselected_light = [
+                    m for m in models
+                    if m["name"] not in sel_names
+                    and not m["missing_shards"]
+                    and m["size"] <= int(1.6 * 1024 ** 3)
+                ]
+                print()
+                print(c("[提示] 本次仅勾选了较大体积模型，在无独显或内存较小的电脑上运行可能偏慢。", "33"))
+                if unselected_light:
+                    cand = unselected_light[0]
+                    ans = input(f"       检测到本地已有轻量模型 {cand['name']}（{fmt_size(cand['size'])}），是否一并打包？[y/N] (直接回车=跳过): ").strip().lower()
+                    if ans in ("y", "yes"):
+                        sel_models.append(cand)
+                else:
+                    print(c("       如需兼容轻薄本或低配置电脑，可顺便附带一个轻量的 Qwen2.5-1.5B（约 1.0 GB）。", "33"))
+                    ans = input("是否现在通过国内魔搭下载 Qwen2.5-1.5B 并一并打包？[y/N] (直接回车=跳过): ").strip().lower()
+                    if ans in ("y", "yes"):
+                        dl = download_lightweight_model()
+                        if dl:
+                            sel_models.append(dl)
+
+        if args.kbs is not None:
+            k_indices = parse_selection(args.kbs, len(kbs), default_all=True)
+        else:
+            print("\n选择知识库（如 1 / 1,2 / all 全选 / none 不带知识库；直接回车=全选）：")
+            k_raw = input("知识库选择 [默认 all]: ")
+            k_indices = parse_selection(k_raw, len(kbs), default_all=True)
+        sel_kbs = [kbs[i] for i in k_indices]
+
+    print()
+    print(c("-" * LINE_WIDTH, "90"))
+    print("  已选模型  : " + (c(", ".join(m["name"] for m in sel_models), "32") if sel_models else c("（不带模型 · 轻量更新包）", "33")))
+    print("  已选知识库: " + (c(", ".join(k["name"] for k in sel_kbs), "32") if sel_kbs else c("（无）", "90")))
+    print(c("-" * LINE_WIDTH, "90"))
 
     export_portable_zip(sel_models, sel_kbs, out_path)
 

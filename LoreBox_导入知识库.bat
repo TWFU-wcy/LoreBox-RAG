@@ -42,13 +42,23 @@ if defined MISS_PKGS (
     ) else (
         echo [提示] 缺少核心依赖包：!MISS_PKGS!
     )
-    set "DO_INSTALL="
-    set /p "DO_INSTALL=是否立即通过国内清华镜像自动安装全部依赖？[Y/n] (直接回车=是): "
-    if /i "!DO_INSTALL!"=="n" (
-        echo.
-        echo 你可以稍后手动执行：pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
-        pause
-        exit /b 1
+    if exist "%HELPER%" (
+        powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" confirm -Title "是否立即通过国内清华镜像自动安装全部依赖？" -YesLabel "立即自动安装" -NoLabel "取消并稍后手动安装"
+        if errorlevel 1 (
+            echo.
+            echo 你可以稍后手动执行：pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+            pause
+            exit /b 1
+        )
+    ) else (
+        set "DO_INSTALL="
+        set /p "DO_INSTALL=是否立即通过国内清华镜像自动安装全部依赖？[Y/n] (直接回车=是): "
+        if /i "!DO_INSTALL!"=="n" (
+            echo.
+            echo 你可以稍后手动执行：pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+            pause
+            exit /b 1
+        )
     )
     echo.
     python -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
@@ -81,12 +91,25 @@ rem [2/3] 选择目标文件或文件夹
 set "TARGET=%~1"
 if defined TARGET goto :check_target
 if exist "%HELPER%" (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind step -Text "[2/3] 请选择文档文件夹（也可直接拖放到本脚本图标上）..."
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind step -Text "[2/3] 请选择文档文件夹或单个文档（也可直接拖放到本脚本图标上）..."
+    set "LB_SRC_OUT=%TEMP%\lorebox_import_src.txt"
+    if exist "!LB_SRC_OUT!" del "!LB_SRC_OUT!" >nul 2>nul
+    powershell -NoProfile -STA -ExecutionPolicy Bypass -File "%HELPER%" pick-source -OutFile "!LB_SRC_OUT!"
+    if errorlevel 2 (
+        powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind warn -Text "已取消，未选择任何文档。"
+        timeout /t 2 >nul
+        exit /b 0
+    )
+    if exist "!LB_SRC_OUT!" (
+        for /f "usebackq tokens=1* delims==" %%a in ("!LB_SRC_OUT!") do set "%%a=%%b"
+        del "!LB_SRC_OUT!" >nul 2>nul
+    )
+) else (
+    for /f "usebackq delims=" %%I in (`powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.TopMost = $true; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择要导入为知匣知识库的文档文件夹 (.md/.txt/.docx/.pdf/.html)'; if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath }"`) do set "TARGET=%%I"
 )
-for /f "usebackq delims=" %%I in (`powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form; $f.TopMost = $true; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = '选择要导入为知匣知识库的文档文件夹 (.md/.txt/.docx/.pdf/.html)'; if ($d.ShowDialog($f) -eq 'OK') { $d.SelectedPath }"`) do set "TARGET=%%I"
 if not defined TARGET (
     if exist "%HELPER%" (
-        powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind warn -Text "已取消，未选择任何文件夹。"
+        powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind warn -Text "已取消，未选择任何文档。"
     ) else (
         echo [提示] 已取消，未选择任何文件夹。
     )
@@ -102,10 +125,20 @@ if not exist "%TARGET%" (
 )
 
 for %%F in ("%TARGET%") do set "DEFAULT_NAME=%%~nF"
-echo   已选中：%TARGET%
-echo.
 set "PACK_NAME="
-set /p "PACK_NAME=请输入知识库名称 [直接回车默认用 %DEFAULT_NAME%]: "
+if exist "%HELPER%" (
+    set "LB_NAME_OUT=%TEMP%\lorebox_import_name.txt"
+    if exist "!LB_NAME_OUT!" del "!LB_NAME_OUT!" >nul 2>nul
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" prompt-name -DefaultName "%DEFAULT_NAME%" -SourcePath "%TARGET%" -OutFile "!LB_NAME_OUT!"
+    if exist "!LB_NAME_OUT!" (
+        for /f "usebackq tokens=1* delims==" %%a in ("!LB_NAME_OUT!") do set "%%a=%%b"
+        del "!LB_NAME_OUT!" >nul 2>nul
+    )
+) else (
+    echo   已选中：%TARGET%
+    echo.
+    set /p "PACK_NAME=请输入知识库名称 [直接回车默认用 %DEFAULT_NAME%]: "
+)
 if not defined PACK_NAME set "PACK_NAME=%DEFAULT_NAME%"
 
 rem [3/3] 切片并离线编码
