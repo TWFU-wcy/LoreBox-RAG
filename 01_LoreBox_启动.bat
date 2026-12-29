@@ -188,10 +188,10 @@ for /l %%i in (1,1,60) do (
         if exist "%HELPER%" (
             powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" show-ready -Root "%ROOT%" -Model "!MODEL!" -RunMode "!LB_RUN_MODE!" -Port "!PORT!" -Url "!URL!"
             powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind ok -Text "LoreBox RAG 已就绪，正在打开浏览器：!URL!"
-            powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "关闭方式：双击「LoreBox_停止.bat」，或直接关掉任务栏最小化的黑色模型窗口（仅关浏览器标签页不会停止模型）。"
+            powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "关闭方式：双击「02_LoreBox_停止.bat」，或直接关掉任务栏最小化的黑色模型窗口（仅关浏览器标签页不会停止模型）。"
         ) else (
             echo [完成] LoreBox RAG 已就绪，正在打开浏览器：!URL!
-            echo        关闭方式：双击「LoreBox_停止.bat」或关掉任务栏最小化的黑色模型窗口。
+            echo        关闭方式：双击「02_LoreBox_停止.bat」或关掉任务栏最小化的黑色模型窗口。
         )
         start "" "%URL%"
         if exist "%HELPER%" powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" check-update 2>nul
@@ -222,7 +222,7 @@ for /l %%i in (1,1,60) do (
         if exist "%HELPER%" (
             powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" show-ready -Root "%ROOT%" -Model "!MODEL!" -RunMode "CPU" -Port "!PORT!" -Url "!URL!"
             powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind ok -Text "已以纯 CPU 模式启动：!URL!（速度较慢，属正常现象）"
-            powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "关闭方式：双击「LoreBox_停止.bat」，或直接关掉任务栏最小化的黑色模型窗口。"
+            powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "关闭方式：双击「02_LoreBox_停止.bat」，或直接关掉任务栏最小化的黑色模型窗口。"
         ) else (
             echo [完成] 已以纯 CPU 模式启动：!URL!
         )

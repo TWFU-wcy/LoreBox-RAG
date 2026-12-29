@@ -11,7 +11,7 @@ LoreBox RAG — 通用一键生成知识库工具链 (lorebox-pack)
 自动索引写入 web/knowledges_index.json，保持 knowledges/ 根目录零散落文件。
 
 最简用法：
-  直接拖放文件夹到 LoreBox_导入知识库.bat，或运行：
+  直接拖放文件夹到 03_LoreBox_导入知识库.bat，或运行：
   python tools/lorebox_pack.py <你的文档目录>
 """
 import argparse
@@ -1529,7 +1529,7 @@ def main():
 
     input_path = (args.input or args.source or "").strip().strip('"')
     if not input_path:
-        print(_c("[错误] 请提供源文档或文件夹路径，或直接拖放到 LoreBox_导入知识库.bat", "31"))
+        print(_c("[错误] 请提供源文档或文件夹路径，或直接拖放到 03_LoreBox_导入知识库.bat", "31"))
         sys.exit(1)
 
     base_label = os.path.splitext(os.path.basename(os.path.normpath(input_path)))[0] or "未命名知识库"

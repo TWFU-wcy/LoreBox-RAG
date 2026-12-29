@@ -268,7 +268,7 @@
     if (err.name === "TimeoutError") return err.message || "请求超时，模型长时间未响应，请重试或缩短问题。";
     var raw = String(err && err.message ? err.message : err).trim();
     if (/failed to fetch|networkerror|load failed/i.test(raw)) {
-      return "无法连接本地服务，请确认 LoreBox_启动.bat 窗口仍在运行。";
+      return "无法连接本地服务，请确认 01_LoreBox_启动.bat 窗口仍在运行。";
     }
     if (/http\s+503/i.test(raw)) return "本地模型正在加载或繁忙，请稍候几秒再试。";
     if (/http\s+404/i.test(raw)) return "所需文件或接口不存在（404），请检查知识库或刷新列表。";

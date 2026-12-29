@@ -2071,7 +2071,7 @@ function Invoke-DownloadPlanFiles {
             if (Test-Path -LiteralPath $destPart) {
                 Write-Line ("  下载中断，已下载进度保留在 " + $destPart + "，重新双击启动可断点续传。") "Yellow"
             } else {
-                Write-Line "  校验失败的临时文件已删除，请重新双击 LoreBox_启动.bat 重新下载，或手动下载后放入 models\ 目录。" "Yellow"
+                Write-Line "  校验失败的临时文件已删除，请重新双击 01_LoreBox_启动.bat 重新下载，或手动下载后放入 models\ 目录。" "Yellow"
             }
             Write-Line ("  国内手动直链：" + $manualUrl) "Cyan"
             return $false
@@ -3257,7 +3257,7 @@ function Invoke-SelectOrDownloadModel {
         }
         Write-Msg "info" ("正在打开浏览器：" + $pageUrl)
         Write-Line "  请下载所有 q4_k_m 对应的 .gguf 文件（分卷模型需把全部分卷一起放入），" "Gray"
-        Write-Line ("  放进 " + $modelsDir + " 后再重新双击 LoreBox_启动.bat。") "Gray"
+        Write-Line ("  放进 " + $modelsDir + " 后再重新双击 01_LoreBox_启动.bat。") "Gray"
         Start-Process $pageUrl | Out-Null
         exit 1
     }
