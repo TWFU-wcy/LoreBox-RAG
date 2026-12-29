@@ -11,6 +11,7 @@
       '<symbol id="ico-sidebar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>' +
       '<symbol id="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></symbol>' +
       '<symbol id="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></symbol>' +
+      '<symbol id="ico-monitor" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>' +
       '<symbol id="ico-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>' +
       '<symbol id="ico-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></symbol>' +
       '<symbol id="ico-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>' +
@@ -58,6 +59,8 @@
   var modeBanner = document.getElementById("modeBanner");
   var modeBannerText = document.getElementById("modeBannerText");
   var modeBannerAction = document.getElementById("modeBannerAction");
+  var degradeBanner = document.getElementById("degradeBanner");
+  var degradeBannerText = document.getElementById("degradeBannerText");
   var optionBar = document.getElementById("optionBar");
   var composerNotice = document.getElementById("composerNotice");
   var promptInput = document.getElementById("promptInput");
@@ -65,6 +68,7 @@
   var workModeSearchBtn = document.getElementById("workModeSearchBtn");
   var modeSelect = document.getElementById("modeSelect");
   var retrievalModeBtn = document.getElementById("retrievalModeBtn");
+  var fontSizeBtn = document.getElementById("fontSizeBtn");
   var clearChatBtn = document.getElementById("clearChatBtn");
   var stopBtn = document.getElementById("stopBtn");
   var sendBtn = document.getElementById("sendBtn");
@@ -181,17 +185,39 @@
     if (retrievalModeBtn) {
       if (!neuralMode) {
         retrievalModeBtn.classList.remove("active");
+        retrievalModeBtn.setAttribute("data-state", "off");
         retrievalModeBtn.textContent = "纯词法";
       } else if (neuralEngineState === "loading") {
         retrievalModeBtn.classList.add("active");
+        retrievalModeBtn.setAttribute("data-state", "loading");
         retrievalModeBtn.textContent = "混合语义(加载中)";
       } else if (neuralEngineState === "fallback" || packVectorDegraded || (currentPackId && !neural.isReady())) {
         retrievalModeBtn.classList.remove("active");
+        retrievalModeBtn.setAttribute("data-state", "warn");
         retrievalModeBtn.textContent = "混合语义(已降级词法)";
       } else {
         retrievalModeBtn.classList.add("active");
+        retrievalModeBtn.setAttribute("data-state", "ready");
         retrievalModeBtn.textContent = "混合语义";
       }
+    }
+    if (degradeBanner && degradeBannerText) {
+      var showDegrade = false;
+      var degReason = "";
+      if (currentPackId && neuralMode) {
+        if (neuralEngineState === "fallback") {
+          showDegrade = true;
+          degReason = "语义引擎不可用，当前已降级为纯词法检索（关键词命中仍正常可用）。";
+        } else if (packVectorDegraded || (neuralEngineState !== "loading" && !neural.isReady())) {
+          var hasEmbPkg = !!(currentManifest && currentManifest.files && currentManifest.files.embeddings);
+          showDegrade = true;
+          degReason = hasEmbPkg
+            ? "当前知识库语义向量加载失败或与条目不匹配，已降级为纯词法检索。"
+            : "当前知识库未包含语义向量，使用纯词法检索（关键词命中仍正常可用）。";
+        }
+      }
+      degradeBanner.hidden = !showDegrade;
+      if (showDegrade) degradeBannerText.textContent = degReason;
     }
   }
 
@@ -447,37 +473,106 @@
     }
   }
 
-  // 主题管理（明确双态按钮，垃圾值统一回退为浅色，与 index.html 内联脚本一致）
-  function applyTheme(theme) {
-    var next = theme === "dark" ? "dark" : "light";
+  // 主题管理（三态：跟随系统 / 浅色 / 深色；非法值统一规范为跟随系统）
+  var THEME_STORAGE_KEY = "lorebox_theme";
+  var FONT_SIZE_STORAGE_KEY = "lorebox_font_size";
+  var themePref = "system";
+  var sysThemeMql = null;
+  try {
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      sysThemeMql = window.matchMedia("(prefers-color-scheme: dark)");
+    }
+  } catch (e) {}
+
+  function resolveEffectiveTheme(pref) {
+    if (pref === "dark" || pref === "light") return pref;
+    return (sysThemeMql && sysThemeMql.matches) ? "dark" : "light";
+  }
+
+  function applyTheme(pref, persist) {
+    themePref = (pref === "dark" || pref === "light" || pref === "system") ? pref : "system";
+    var next = resolveEffectiveTheme(themePref);
     document.documentElement.setAttribute("data-theme", next);
     if (document.documentElement.style) {
       document.documentElement.style.colorScheme = next;
       document.documentElement.style.backgroundColor = "";
     }
+    try {
+      var meta = typeof document.querySelector === "function" ? document.querySelector('meta[name="color-scheme"]') : null;
+      if (meta) meta.content = themePref === "system" ? "light dark" : themePref;
+    } catch (e) {}
     for (var i = 0; i < themeOptBtns.length; i++) {
-      var isAct = themeOptBtns[i].getAttribute("data-theme-set") === next;
+      var isAct = themeOptBtns[i].getAttribute("data-theme-set") === themePref;
       themeOptBtns[i].classList.toggle("active", isAct);
       themeOptBtns[i].setAttribute("aria-pressed", isAct ? "true" : "false");
     }
-    try { localStorage.setItem("lorebox_theme", next); } catch (e) {}
+    if (persist !== false) {
+      try {
+        if (themePref === "system" && typeof localStorage.removeItem === "function") {
+          localStorage.removeItem(THEME_STORAGE_KEY);
+        } else {
+          localStorage.setItem(THEME_STORAGE_KEY, themePref);
+        }
+      } catch (e) {}
+    }
   }
 
-  (function initTheme() {
-    var saved = "light";
-    try { saved = localStorage.getItem("lorebox_theme") || "light"; } catch (e) {}
-    applyTheme(saved);
+  function applyFontSize(size, persist) {
+    var nextFs = size === "large" ? "large" : "normal";
+    document.documentElement.setAttribute("data-font-size", nextFs);
+    if (fontSizeBtn) {
+      var isLarge = nextFs === "large";
+      fontSizeBtn.classList.toggle("active", isLarge);
+      fontSizeBtn.setAttribute("aria-pressed", isLarge ? "true" : "false");
+      fontSizeBtn.textContent = isLarge ? "大字·开" : "大字";
+    }
+    if (persist !== false) {
+      try { localStorage.setItem(FONT_SIZE_STORAGE_KEY, nextFs); } catch (e) {}
+    }
+  }
+
+  (function initThemeAndFont() {
+    var saved = "system";
+    try { saved = localStorage.getItem(THEME_STORAGE_KEY) || "system"; } catch (e) {}
+    applyTheme(saved, false);
+    var savedFs = "normal";
+    try { savedFs = localStorage.getItem(FONT_SIZE_STORAGE_KEY) || "normal"; } catch (e) {}
+    applyFontSize(savedFs, false);
   })();
 
-  for (var ti = 0; ti < themeOptBtns.length; ti++) {
-    themeOptBtns[ti].addEventListener("click", function () {
-      applyTheme(this.getAttribute("data-theme-set"));
+  if (sysThemeMql) {
+    var onSysThemeChange = function () {
+      if (themePref === "system") applyTheme("system", false);
+    };
+    if (typeof sysThemeMql.addEventListener === "function") {
+      sysThemeMql.addEventListener("change", onSysThemeChange);
+    } else if (typeof sysThemeMql.addListener === "function") {
+      sysThemeMql.addListener(onSysThemeChange);
+    }
+  }
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("storage", function (e) {
+      if (!e) return;
+      if (e.key === THEME_STORAGE_KEY) {
+        applyTheme(e.newValue || "system", false);
+      } else if (e.key === FONT_SIZE_STORAGE_KEY) {
+        applyFontSize(e.newValue || "normal", false);
+      }
     });
   }
 
-  function toggleTheme() {
-    var cur = document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
-    applyTheme(cur === "dark" ? "light" : "dark");
+  for (var ti = 0; ti < themeOptBtns.length; ti++) {
+    themeOptBtns[ti].addEventListener("click", function () {
+      applyTheme(this.getAttribute("data-theme-set"), true);
+    });
+  }
+
+  if (fontSizeBtn) {
+    fontSizeBtn.addEventListener("click", function () {
+      var cur = document.documentElement.getAttribute("data-font-size") === "large" ? "large" : "normal";
+      applyFontSize(cur === "large" ? "normal" : "large", true);
+    });
   }
 
   // 同步「问模型 / 只搜原文」界面状态

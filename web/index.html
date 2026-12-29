@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <title>知匣 LoreBox RAG · 本地离线知识库工作台</title>
-<script>(function(){var next="light";try{var t=localStorage.getItem("lorebox_theme");if(t==="dark")next="dark";}catch(e){}document.documentElement.setAttribute("data-theme",next);document.documentElement.style.colorScheme=next;document.documentElement.style.backgroundColor=next==="dark"?"#111111":"#fafaf9";})();</script>
-<link rel="stylesheet" href="./css/app.css?v=9">
+<script>(function(){var pref="system",fs="normal";try{var t=localStorage.getItem("lorebox_theme");if(t==="dark"||t==="light"||t==="system")pref=t;var f=localStorage.getItem("lorebox_font_size");if(f==="large")fs="large";}catch(e){}var sysDark=false;try{sysDark=!!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);}catch(e){}var next=pref==="system"?(sysDark?"dark":"light"):pref;var meta=document.querySelector('meta[name="color-scheme"]');if(meta)meta.content=pref==="system"?"light dark":pref;document.documentElement.setAttribute("data-theme",next);document.documentElement.setAttribute("data-font-size",fs);document.documentElement.style.colorScheme=next;document.documentElement.style.backgroundColor=next==="dark"?"#111111":"#fafaf9";})();</script>
+<link rel="stylesheet" href="./css/app.css?v=10">
 </head>
 <body>
 <div class="app-shell">
@@ -34,21 +34,21 @@
         <span class="status-dot" aria-hidden="true"></span>
         <span class="status-text">检测模型</span>
       </div>
-      <div id="neuralStatus" class="status-item" data-state="loading" title="本地浏览器端 BGE 语义检索状态">
-        <span class="status-dot" aria-hidden="true"></span>
-        <span class="status-text">加载语义引擎</span>
-      </div>
       <span class="topbar-sep" aria-hidden="true"></span>
       <button type="button" id="drawerToggleBtn" class="topbar-btn" title="展开或收起右侧证据栏" aria-label="切换右侧证据栏">
         <svg class="ico"><use href="#ico-sidebar"></use></svg>
         <span>证据栏</span>
       </button>
       <div class="theme-switch" role="group" aria-label="界面主题">
-        <button type="button" class="theme-opt" data-theme-set="light" title="切换为浅色主题">
+        <button type="button" class="theme-opt" data-theme-set="system" title="跟随系统主题">
+          <svg class="ico"><use href="#ico-monitor"></use></svg>
+          <span>系统</span>
+        </button>
+        <button type="button" class="theme-opt" data-theme-set="light" title="浅色主题">
           <svg class="ico"><use href="#ico-sun"></use></svg>
           <span>浅色</span>
         </button>
-        <button type="button" class="theme-opt" data-theme-set="dark" title="切换为深色主题">
+        <button type="button" class="theme-opt" data-theme-set="dark" title="深色主题">
           <svg class="ico"><use href="#ico-moon"></use></svg>
           <span>深色</span>
         </button>
@@ -63,6 +63,11 @@
       <span id="modeBannerText">输入关键词直接检索知识库原文。</span>
     </div>
     <button type="button" id="modeBannerAction" class="text-btn" hidden>切回模型问答</button>
+  </div>
+
+  <div id="degradeBanner" class="degrade-banner" role="status" hidden>
+    <span class="status-dot" aria-hidden="true"></span>
+    <span id="degradeBannerText">语义检索不可用，当前已降级为纯词法检索。</span>
   </div>
 
   <div class="workspace" id="workspace">
@@ -109,7 +114,8 @@
                   <option value="error">报错排错</option>
                   <option value="essay">分点长问</option>
                 </select>
-                <button type="button" id="retrievalModeBtn" class="tool-btn active" title="开启时融合词法精确匹配与本地 BGE 语义向量重排；关闭时仅用词法匹配，速度更快">混合语义</button>
+                <button type="button" id="retrievalModeBtn" class="tool-btn active" data-state="loading" title="开启时融合词法精确匹配与本地 BGE 语义向量重排；关闭时仅用词法匹配，速度更快">混合语义</button>
+                <button type="button" id="fontSizeBtn" class="tool-btn" title="切换标准字号 / 大字阅读模式" aria-pressed="false">大字</button>
                 <button type="button" id="clearChatBtn" class="tool-btn" title="清空当前会话并开启新对话">
                   <svg class="ico"><use href="#ico-plus"></use></svg>
                   <span>新对话</span>
@@ -154,6 +160,12 @@
         <div class="drawer-search-row">
           <svg class="ico search-ico"><use href="#ico-search"></use></svg>
           <input type="text" id="quickSearchInput" class="drawer-search" placeholder="搜原文，不经过模型" aria-label="直搜当前知识库原文">
+        </div>
+        <div class="drawer-status-row">
+          <div id="neuralStatus" class="status-item" data-state="loading" title="本地浏览器端 BGE 语义检索状态">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span class="status-text">加载语义引擎</span>
+          </div>
         </div>
         <div id="evMetaBar" class="drawer-meta" hidden></div>
         <div id="evList" class="drawer-list">
@@ -205,6 +217,6 @@
 <script src="./js/lexical_engine.js?v=2"></script>
 <script src="./js/neural_client.js?v=2"></script>
 <script src="./js/rag_solver.js?v=12"></script>
-<script src="./js/app.js?v=14"></script>
+<script src="./js/app.js?v=15"></script>
 </body>
 </html>
