@@ -1055,7 +1055,25 @@ function Get-GpuInfo {
     }
     $rawLines = @()
     try {
-        $rawLines = & $BinPath --list-devices 2>$null
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $BinPath
+        $psi.Arguments = "--list-devices"
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+        $p = [System.Diagnostics.Process]::Start($psi)
+        if ($p) {
+            $errTask = $p.StandardError.ReadToEndAsync()
+            $outText = $p.StandardOutput.ReadToEnd()
+            $p.WaitForExit()
+            if ($errTask) { try { [void]$errTask.Wait(1000) } catch {} }
+            $p.Dispose()
+            if ($outText) {
+                $rawLines = $outText -split "`r?`n"
+            }
+        }
     } catch {
         $rawLines = @()
     }
