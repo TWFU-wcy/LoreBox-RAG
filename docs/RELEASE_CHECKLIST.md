@@ -21,11 +21,11 @@
   - `docs/CHECKSUMS.md` 中的精确字节数、SHA-256 与来源。
   - `README.md`「运行组件与推荐模型（官方上游手动参考）」与「配置要求」中的下载体积。
   - `THIRD_PARTY_NOTICES.md` 中的版本号与官方链接。
-- [ ] 若界面有明显改动，重拍并替换 `docs/workbench-demo.png`（务必使用示例知识库截图）。
+- [ ] 若界面有明显改动，重拍并替换 `docs/ScreenShot_2026-12-29_235513_420.png`（建议优先使用示例知识库截图）。
 
 ## 3. 自动化与本地自检
 
-- [ ] 运行 `node tests\test_lorebox_v2.js`，确认 `[ALL 12 LOREBOX TESTS PASSED]`。
+- [ ] 运行 `node tests\test_lorebox_v2.js`（确认 `[ALL 41 LOREBOX TESTS PASSED]`）、`python tests\test_export_download.py` 与 `python tests\test_pack_chunking.py`。
 - [ ] 运行 `python tools\inspect_pack.py`，确认示例知识库校验通过。
 - [ ] 对空临时目录执行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\lorebox_helper.ps1 ensure-runtime -Root <临时目录> -DryRun`，确认 3 个官方上游地址与 SHA-256 输出正确。
 - [ ] （升级上游后必测）在空临时目录真实走一遍 `ensure-runtime` 下载、校验与解压流程。
