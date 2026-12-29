@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>知匣 LoreBox RAG · 本地离线知识库工作台</title>
 <script>(function(){var pref="system",fs="normal";try{var t=localStorage.getItem("lorebox_theme");if(t==="dark"||t==="light"||t==="system")pref=t;var f=localStorage.getItem("lorebox_font_size");if(f==="large")fs="large";}catch(e){}var sysDark=false;try{sysDark=!!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);}catch(e){}var next=pref==="system"?(sysDark?"dark":"light"):pref;var meta=document.querySelector('meta[name="color-scheme"]');if(meta)meta.content=pref==="system"?"light dark":pref;document.documentElement.setAttribute("data-theme",next);document.documentElement.setAttribute("data-font-size",fs);document.documentElement.style.colorScheme=next;document.documentElement.style.backgroundColor=next==="dark"?"#111111":"#fafaf9";})();</script>
-<link rel="stylesheet" href="./css/app.css?v=12">
+<link rel="stylesheet" href="./css/app.css?v=13">
 </head>
 <body>
 <div class="app-shell">
@@ -35,18 +35,9 @@
         <span class="status-text">检测模型</span>
       </div>
       <div class="theme-switch" role="group" aria-label="界面主题">
-        <button type="button" class="theme-opt" data-theme-set="system" title="跟随系统主题">
-          <svg class="ico"><use href="#ico-monitor"></use></svg>
-          <span>系统</span>
-        </button>
-        <button type="button" class="theme-opt" data-theme-set="light" title="浅色主题">
-          <svg class="ico"><use href="#ico-sun"></use></svg>
-          <span>浅色</span>
-        </button>
-        <button type="button" class="theme-opt" data-theme-set="dark" title="深色主题">
-          <svg class="ico"><use href="#ico-moon"></use></svg>
-          <span>深色</span>
-        </button>
+        <button type="button" class="theme-opt" data-theme-set="system" title="跟随系统"><svg class="ico"><use href="#ico-monitor"></use></svg><span>系统</span></button>
+        <button type="button" class="theme-opt" data-theme-set="light" title="浅色"><svg class="ico"><use href="#ico-sun"></use></svg><span>浅色</span></button>
+        <button type="button" class="theme-opt" data-theme-set="dark" title="深色"><svg class="ico"><use href="#ico-moon"></use></svg><span>深色</span></button>
       </div>
       <button type="button" id="aboutBtn" class="topbar-link-btn" title="关于知匣">关于</button>
     </div>
@@ -101,10 +92,10 @@
             <div class="composer-toolbar">
               <div class="toolbar-left">
                 <div class="mode-toggle" role="group" aria-label="工作模式">
-                  <button type="button" id="workModeQaBtn" class="mode-toggle-btn active" title="先命中原文，再由本地模型结合原文作答">问模型</button>
-                  <button type="button" id="workModeSearchBtn" class="mode-toggle-btn" title="不调用模型，毫秒级直接检索知识库原文">只搜原文</button>
+                  <button type="button" id="workModeQaBtn" class="mode-toggle-btn active" title="结合原文由模型作答">问模型</button>
+                  <button type="button" id="workModeSearchBtn" class="mode-toggle-btn" title="直接检索知识库原文">只搜原文</button>
                 </div>
-                <select id="modeSelect" class="mini-select" title="回答方式：自动识别会根据提问内容自动匹配通用问答、选项辨析、报错排错或分点长问">
+                <select id="modeSelect" class="mini-select" title="回答方式">
                   <option value="auto">模式：自动识别</option>
                   <option value="qa">通用问答</option>
                   <option value="choice">选项辨析</option>
@@ -113,8 +104,13 @@
                   <option value="error">报错排错</option>
                   <option value="essay">分点长问</option>
                 </select>
-                <button type="button" id="retrievalModeBtn" class="tool-btn active" data-state="loading" title="开启时融合词法精确匹配与本地 BGE 语义向量重排；关闭时仅用词法匹配，速度更快">混合语义</button>
-                <button type="button" id="fontSizeBtn" class="tool-btn" title="切换标准字号 / 大字阅读模式" aria-pressed="false">大字</button>
+                <select id="styleSelect" class="mini-select" title="回答风格">
+                  <option value="full">完整版</option>
+                  <option value="exam">考场版</option>
+                  <option value="brief">极简版</option>
+                </select>
+                <button type="button" id="retrievalModeBtn" class="tool-btn active" data-state="loading" title="融合词法与本地语义检索">混合语义</button>
+                <button type="button" id="fontSizeBtn" class="tool-btn" title="切换大字模式" aria-pressed="false">大字</button>
                 <button type="button" id="clearChatBtn" class="tool-btn" title="清空当前会话并开启新对话">
                   <svg class="ico"><use href="#ico-plus"></use></svg>
                   <span>新对话</span>
@@ -218,9 +214,7 @@
   <div class="modal-panel about-panel">
     <div class="modal-head">
       <h2 id="aboutModalTitle" class="modal-title">关于知匣 LoreBox</h2>
-      <button type="button" id="aboutCloseBtn" class="ghost-icon-btn" aria-label="关闭">
-        <svg class="ico"><use href="#ico-close"></use></svg>
-      </button>
+      <button type="button" id="aboutCloseBtn" class="ghost-icon-btn" aria-label="关闭"><svg class="ico"><use href="#ico-close"></use></svg></button>
     </div>
     <div class="about-body">
       <div class="about-hero">
@@ -258,7 +252,7 @@
 
 <script src="./js/lexical_engine.js?v=2"></script>
 <script src="./js/neural_client.js?v=2"></script>
-<script src="./js/rag_solver.js?v=13"></script>
-<script src="./js/app.js?v=17"></script>
+<script src="./js/rag_solver.js?v=14"></script>
+<script src="./js/app.js?v=18"></script>
 </body>
 </html>

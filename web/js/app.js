@@ -71,6 +71,7 @@
   var workModeQaBtn = document.getElementById("workModeQaBtn");
   var workModeSearchBtn = document.getElementById("workModeSearchBtn");
   var modeSelect = document.getElementById("modeSelect");
+  var styleSelect = document.getElementById("styleSelect");
   var retrievalModeBtn = document.getElementById("retrievalModeBtn");
   var fontSizeBtn = document.getElementById("fontSizeBtn");
   var clearChatBtn = document.getElementById("clearChatBtn");
@@ -106,6 +107,31 @@
   var DISCLAIMER_VERSION = "1.0";
   var disclaimerAccepted = false;
   var disclaimerMandatory = false;
+
+  var ANSWER_STYLE_STORAGE_KEY = "lorebox_answer_style";
+  var ANSWER_STYLE_ORDER = ["full", "exam", "brief"];
+  var ANSWER_STYLE_LABELS = { full: "完整版", exam: "考场版", brief: "极简版" };
+  function getActiveAnswerStyle() {
+    var v = styleSelect ? styleSelect.value : "full";
+    return (v === "exam" || v === "brief") ? v : "full";
+  }
+  function getNextAnswerStyle(cur) {
+    var idx = ANSWER_STYLE_ORDER.indexOf(cur);
+    return ANSWER_STYLE_ORDER[(idx + 1) % ANSWER_STYLE_ORDER.length];
+  }
+  (function initAnswerStyle() {
+    if (!styleSelect) return;
+    var savedStyle = "full";
+    try {
+      var sv = localStorage.getItem(ANSWER_STYLE_STORAGE_KEY);
+      if (sv === "exam" || sv === "brief" || sv === "full") savedStyle = sv;
+    } catch (e) {}
+    styleSelect.value = savedStyle;
+    styleSelect.addEventListener("change", function () {
+      var nextS = getActiveAnswerStyle();
+      try { localStorage.setItem(ANSWER_STYLE_STORAGE_KEY, nextS); } catch (e) {}
+    });
+  })();
 
   var PROMPT_HISTORY_KEY = "lorebox_prompt_history";
   var MAX_PROMPT_HISTORY = 30;
@@ -593,6 +619,7 @@
     workModeSearchBtn.classList.toggle("active", searchOnly);
 
     modeSelect.disabled = locked || searchOnly;
+    if (styleSelect) styleSelect.disabled = locked || searchOnly;
     retrievalModeBtn.disabled = locked;
     clearChatBtn.disabled = locked;
     promptInput.disabled = locked;
@@ -2000,10 +2027,230 @@
     }
   }
 
-  // 主区卡片点击事件委托（复制代码、复制原文、展开全文、点击角标定位所属回合证据并防止跨包串台）
+  function renderAnswerHtml(mdText, maxEvNum, streaming, turnState) {
+    var html = solver.renderMarkdownSafe(mdText, { maxEvidenceNum: maxEvNum });
+    var tmp = document.createElement("div");
+    tmp.innerHTML = html;
+    enhanceRenderedBody(tmp, streaming);
+    return tmp.innerHTML;
+  }
+
+  function upsertTurnVersion(turnState, style, text, meta) {
+    if (!turnState) return;
+    var label = ANSWER_STYLE_LABELS[style] || "完整版";
+    var foundIdx = -1;
+    for (var i = 0; i < turnState.versions.length; i++) {
+      if (turnState.versions[i].style === style) { foundIdx = i; break; }
+    }
+    if (foundIdx !== -1) {
+      turnState.versions[foundIdx] = { style: style, label: label, text: text, meta: meta };
+      turnState.activeVerIdx = foundIdx;
+    } else {
+      turnState.versions.push({ style: style, label: label, text: text, meta: meta });
+      turnState.activeVerIdx = turnState.versions.length - 1;
+    }
+  }
+
+  function syncTurnVersionUi(turnEl) {
+    if (!turnEl || !turnEl._turnState) return;
+    var state = turnEl._turnState;
+    var verBar = turnEl.querySelector ? turnEl.querySelector(".version-bar") : null;
+    if (!verBar) return;
+    if (!state.versions || state.versions.length < 2) {
+      verBar.hidden = true;
+      verBar.innerHTML = "";
+      return;
+    }
+    var tabsHtml = [];
+    for (var i = 0; i < state.versions.length; i++) {
+      var v = state.versions[i];
+      var isAct = !state.compareMode && i === state.activeVerIdx;
+      tabsHtml.push(
+        '<button type="button" class="version-tab' + (isAct ? " active" : "") + '" data-ver-idx="' + i + '">' +
+          esc(v.label) +
+        '</button>'
+      );
+    }
+    verBar.innerHTML =
+      '<div class="version-tabs" role="tablist" aria-label="答案版本">' + tabsHtml.join("") + '</div>' +
+      '<button type="button" class="text-btn act-compare">' + (state.compareMode ? "单版视图" : "并排对比") + '</button>';
+    verBar.hidden = false;
+  }
+
+  function renderTurnVersionsBody(turnEl, bodyEl, metaEl) {
+    var state = turnEl && turnEl._turnState;
+    if (!state || !state.versions.length) return;
+    if (state.compareMode && state.versions.length >= 2) {
+      var pair = state.versions.slice(-2);
+      var cols = [];
+      for (var i = 0; i < pair.length; i++) {
+        var pv = pair[i];
+        cols.push(
+          '<div class="compare-col">' +
+            '<div class="compare-col-head">' +
+              '<span class="compare-col-title">' + esc(pv.label) + '</span>' +
+              '<button type="button" class="inline-btn act-copy-ver" data-ver-style="' + esc(pv.style) + '">' + ico("copy") + '<span>复制</span></button>' +
+            '</div>' +
+            '<div class="compare-col-body answer-body">' +
+              renderAnswerHtml(pv.text, state.maxEvNum, false, state) +
+            '</div>' +
+          '</div>'
+        );
+      }
+      bodyEl.innerHTML = '<div class="answer-compare-grid">' + cols.join("") + '</div>';
+      if (metaEl) metaEl.textContent = "已并排对比：" + pair[0].label + " / " + pair[1].label;
+      return;
+    }
+    var cur = state.versions[state.activeVerIdx] || state.versions[state.versions.length - 1];
+    bodyEl.innerHTML = renderAnswerHtml(cur.text, state.maxEvNum, false, state);
+    if (metaEl && cur.meta) metaEl.textContent = cur.meta;
+  }
+
+  async function rewriteTurn(turnEl) {
+    if (!turnEl || !turnEl._turnState || !disclaimerAccepted || isMountingPack) return;
+    if (isGenerating) {
+      showComposerNotice("正在生成回答，请等待完成后再点击「换个写法」");
+      return;
+    }
+    var state = turnEl._turnState;
+    if (!llmOnline) {
+      showComposerNotice("本地模型未连接，暂时无法换个写法");
+      return;
+    }
+    var curVer = state.versions[state.activeVerIdx];
+    var curStyle = curVer ? curVer.style : state.initialStyle || "full";
+    var nextStyle = getNextAnswerStyle(curStyle);
+    var nextLabel = ANSWER_STYLE_LABELS[nextStyle] || "完整版";
+    var metaEl = turnEl.querySelector(".answer-meta");
+    var bodyEl = turnEl.querySelector(".answer-body");
+    var slowTipEl = turnEl.querySelector(".slow-tip");
+    if (!bodyEl || !metaEl) return;
+
+    var mySeq = ++activeRunSeq;
+    var runCtrl = new AbortController();
+    activeRunAbort = runCtrl;
+    activeTurnMetaEl = metaEl;
+    activeTurnBodyEl = bodyEl;
+    isGenerating = true;
+    stopBtn.hidden = false;
+    sendBtn.disabled = true;
+    state.compareMode = false;
+
+    var rewriteHint = "本次为「" + nextLabel + "」改写：请基于相同的参考证据换一种清晰准确的组织方式作答，不要遗漏关键术语、命令或数值。";
+    var outText = "";
+
+    activeTurnCleanup = function (statusLabel) {
+      if (outText) {
+        upsertTurnVersion(state, nextStyle, outText, statusLabel || ("已完成改写（" + nextLabel + "）"));
+        syncTurnVersionUi(turnEl);
+        renderTurnVersionsBody(turnEl, bodyEl, metaEl);
+      } else if (state.versions.length) {
+        renderTurnVersionsBody(turnEl, bodyEl, metaEl);
+      }
+      if (statusLabel && metaEl) metaEl.textContent = statusLabel;
+    };
+
+    try {
+      metaEl.textContent = "换个写法（" + nextLabel + "）· 生成中…";
+      var done;
+      if (state.isStepByStep && state.ragRes) {
+        done = await solver.solveEssayStepByStep({
+          ragResult: state.ragRes,
+          profile: state.profile,
+          answerStyle: nextStyle,
+          rewriteHint: rewriteHint,
+          temperature: 0.25,
+          signal: runCtrl.signal,
+          isStale: function () { return mySeq !== activeRunSeq; },
+          onDelta: function (txt, ttft, sec, cur, total) {
+            if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
+            outText = txt;
+            bodyEl.innerHTML = renderAnswerHtml(txt, state.maxEvNum, true, state);
+            metaEl.textContent = nextLabel + " · 第 " + cur + "/" + total + " 问 · " + sec.toFixed(1) + "s";
+          }
+        });
+      } else {
+        var rwMsgs = solver.buildMessages(state.raw, state.qType, state.ragRes, state.profile, {
+          answerStyle: nextStyle,
+          rewriteHint: rewriteHint
+        });
+        done = await solver.streamSolve({
+          qType: state.qType,
+          messages: rwMsgs,
+          temperature: 0.25,
+          signal: runCtrl.signal,
+          isStale: function () { return mySeq !== activeRunSeq; },
+          onDelta: function (txt, ttft, sec) {
+            if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
+            outText = txt;
+            bodyEl.innerHTML = renderAnswerHtml(txt, state.maxEvNum, true, state);
+            metaEl.textContent = nextLabel + " · 首字 " + ttft.toFixed(1) + "s · " + sec.toFixed(1) + "s";
+          }
+        });
+      }
+      if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
+      outText = done.text || "（未返回内容）";
+      var rwMeta = "完成 · " + nextLabel + "（复用同一批证据）· 总计 " + done.totalSec.toFixed(1) + "s";
+      upsertTurnVersion(state, nextStyle, outText, rwMeta);
+      syncTurnVersionUi(turnEl);
+      renderTurnVersionsBody(turnEl, bodyEl, metaEl);
+    } catch (err) {
+      if (mySeq !== activeRunSeq) return;
+      if (err && err.name === "AbortError") {
+        if (outText) {
+          upsertTurnVersion(state, nextStyle, outText, "已停止改写（" + nextLabel + "）");
+          syncTurnVersionUi(turnEl);
+        }
+        renderTurnVersionsBody(turnEl, bodyEl, metaEl);
+        metaEl.textContent = "已停止改写";
+      } else {
+        if (state.versions.length) renderTurnVersionsBody(turnEl, bodyEl, metaEl);
+        metaEl.textContent = "改写失败：" + humanizeError(err);
+      }
+    } finally {
+      if (mySeq === activeRunSeq) {
+        activeRunAbort = null;
+        activeTurnCleanup = null;
+        activeTurnMetaEl = null;
+        activeTurnBodyEl = null;
+        isGenerating = false;
+        if (slowTipEl) slowTipEl.hidden = true;
+        stopBtn.hidden = true;
+        sendBtn.disabled = !disclaimerAccepted || isMountingPack;
+        focusPromptInput(true);
+      }
+    }
+  }
+
+  // 主区卡片点击事件委托（复制代码、复制原文、版本切换/对比、展开全文、点击角标定位所属回合证据并防止跨包串台）
   function handleTurnClick(e) {
     var ownerTurn = e.currentTarget;
     var snap = ownerTurn && ownerTurn._evidenceSnapshot;
+    var verTab = e.target.closest(".version-tab[data-ver-idx]");
+    if (verTab && ownerTurn && ownerTurn._turnState) {
+      var vIdx = parseInt(verTab.getAttribute("data-ver-idx"), 10);
+      if (!isNaN(vIdx) && ownerTurn._turnState.versions[vIdx]) {
+        ownerTurn._turnState.compareMode = false;
+        ownerTurn._turnState.activeVerIdx = vIdx;
+        syncTurnVersionUi(ownerTurn);
+        renderTurnVersionsBody(ownerTurn, ownerTurn.querySelector(".answer-body"), ownerTurn.querySelector(".answer-meta"));
+      }
+      return;
+    }
+    var cmpBtn = e.target.closest(".act-compare");
+    if (cmpBtn && ownerTurn && ownerTurn._turnState && ownerTurn._turnState.versions.length >= 2) {
+      ownerTurn._turnState.compareMode = !ownerTurn._turnState.compareMode;
+      syncTurnVersionUi(ownerTurn);
+      renderTurnVersionsBody(ownerTurn, ownerTurn.querySelector(".answer-body"), ownerTurn.querySelector(".answer-meta"));
+      return;
+    }
+    var copyVerBtn = e.target.closest(".act-copy-ver[data-ver-style]");
+    if (copyVerBtn && ownerTurn && ownerTurn._turnState) {
+      var targetStyle = copyVerBtn.getAttribute("data-ver-style");
+      var foundVer = ownerTurn._turnState.versions.find(function (v) { return v.style === targetStyle; });
+      if (foundVer) doCopy(foundVer.text, copyVerBtn);
+      return;
+    }
     var expBtn = e.target.closest(".ev-expand-btn");
     if (expBtn) {
       toggleExpandTextBtn(expBtn);
@@ -2113,7 +2360,23 @@
     var turnEl = document.createElement("article");
     turnEl.className = "turn-block";
     var turnPackId = currentPackId;
+    var runStyle = getActiveAnswerStyle();
+    var runStyleLabel = ANSWER_STYLE_LABELS[runStyle] || "完整版";
     turnEl._packId = turnPackId;
+    var turnState = {
+      raw: raw,
+      qType: "qa",
+      ragRes: null,
+      profile: currentProfile,
+      isStepByStep: false,
+      initialStyle: runStyle,
+      packId: turnPackId,
+      maxEvNum: 0,
+      versions: [],
+      activeVerIdx: 0,
+      compareMode: false
+    };
+    turnEl._turnState = turnState;
     turnEl.innerHTML =
       '<h2 class="turn-question">' + esc(raw) + '</h2>' +
       '<section class="turn-hits" hidden></section>' +
@@ -2121,10 +2384,12 @@
         '<div class="answer-head">' +
           '<span class="answer-meta">正在检索知识库…</span>' +
           '<div class="answer-actions">' +
+            '<button type="button" class="inline-btn act-rewrite" title="保留同一批证据，切换写作风格重新生成">换个写法</button>' +
             '<button type="button" class="inline-btn act-retry">重试</button>' +
             '<button type="button" class="inline-btn act-copy">' + ico("copy") + '<span>复制回答</span></button>' +
           '</div>' +
         '</div>' +
+        '<div class="version-bar" hidden></div>' +
         '<div class="neg-alert" hidden>检测到否定或反向问法，请重点核对「错误 / 禁止 / 不正确」项。</div>' +
         '<div class="slow-tip" hidden>' +
           '<span>模型首字响应较慢，上方命中的原文已可直接查看。</span>' +
@@ -2142,6 +2407,7 @@
     var bodyEl = turnEl.querySelector(".answer-body");
     var copyBtn = turnEl.querySelector(".act-copy");
     var retryBtn = turnEl.querySelector(".act-retry");
+    var rewriteBtn = turnEl.querySelector(".act-rewrite");
     var switchSearchBtn = turnEl.querySelector(".act-switch-search");
     var finalText = "";
     var turnMaxEvNum = 0;
@@ -2149,8 +2415,15 @@
     var slowTimer = null;
 
     turnEl.addEventListener("click", handleTurnClick);
-    copyBtn.addEventListener("click", function () { if (finalText) doCopy(finalText, copyBtn); });
+    copyBtn.addEventListener("click", function () {
+      var curV = turnState.versions[turnState.activeVerIdx];
+      var copyTxt = curV ? curV.text : finalText;
+      if (copyTxt) doCopy(copyTxt, copyBtn);
+    });
     retryBtn.addEventListener("click", function () { sendMessage(raw, { allowCancel: true }); });
+    if (rewriteBtn) {
+      rewriteBtn.addEventListener("click", function () { rewriteTurn(turnEl); });
+    }
     switchSearchBtn.addEventListener("click", function () {
       cancelActiveRun("已切换为只搜原文");
       manualSearchOnly = true;
@@ -2192,8 +2465,7 @@
 
     function renderNow(mdText, streaming) {
       var shouldStick = isNearBottom(120);
-      bodyEl.innerHTML = solver.renderMarkdownSafe(mdText, { maxEvidenceNum: turnMaxEvNum });
-      enhanceRenderedBody(bodyEl, streaming);
+      bodyEl.innerHTML = renderAnswerHtml(mdText, turnMaxEvNum, streaming, turnState);
       if (shouldStick) {
         chatScroll.scrollTop = chatScroll.scrollHeight;
       }
@@ -2277,9 +2549,9 @@
 
       // 分支 A：无知识库纯本地模型对话（单轮）
       if (!lexicalEngine) {
-        metaEl.textContent = "纯本地模型对话 · 生成中…";
+        metaEl.textContent = "纯本地模型对话 · " + runStyleLabel + " · 生成中…";
         armSlowWatcher();
-        var msgsPure = solver.buildMessages(raw, "qa", null, null);
+        var msgsPure = solver.buildMessages(raw, "qa", null, null, { answerStyle: runStyle });
         var donePure = await solver.streamSolve({
           qType: "qa",
           messages: msgsPure,
@@ -2297,12 +2569,16 @@
         var pureTags = "";
         if (msgsPure && msgsPure._truncated) pureTags += "（问题过长已压缩）";
         if (donePure.finishReason === "length") pureTags += "（已达长度上限，内容可能未完）";
-        metaEl.textContent = "完成（纯本地对话）" + pureTags + fmtTps(donePure.tps) + " · 首字 " + donePure.ttft.toFixed(1) + "s · 总计 " + donePure.totalSec.toFixed(1) + "s";
+        var pureMetaText = "完成（纯本地对话 · " + runStyleLabel + "）" + pureTags + fmtTps(donePure.tps) + " · 首字 " + donePure.ttft.toFixed(1) + "s · 总计 " + donePure.totalSec.toFixed(1) + "s";
+        metaEl.textContent = pureMetaText;
+        upsertTurnVersion(turnState, runStyle, donePure.text || "（未返回内容）", pureMetaText);
+        syncTurnVersionUi(turnEl);
         return;
       }
 
       // 分支 B：已挂载知识库 — 判断是否走大题按小问拆路
       var qType = solver.detectQuestionType(raw, modeSelect.value, currentProfile);
+      turnState.qType = qType;
       var parsedEssay = (qType === "essay") ? solver.parseEssaySubQuestions(raw) : null;
 
       if (parsedEssay && parsedEssay.subQuestions && parsedEssay.subQuestions.length >= 2) {
@@ -2322,6 +2598,9 @@
         var subDegradeNote = (neuralMode && (subRag.neuralDegraded || packVectorDegraded || !neural.isReady())) ? "（语义已降级词法）" : "";
         var subMeta = "按小问拆路" + subDegradeNote + " · " + subN + " 问 / " + subRag.evidence.length + " 条原文";
         turnMaxEvNum = subRag.evidence.length;
+        turnState.isStepByStep = true;
+        turnState.ragRes = subRag;
+        turnState.maxEvNum = turnMaxEvNum;
         turnEl._evidenceSnapshot = { packId: turnPackId, evidence: subRag.evidence, meta: subMeta, terms: terms };
         renderInlineHits(hitsEl, subRag.evidence, terms, 5, subMeta, true);
         renderEvidencePanel(subRag.evidence, subMeta, terms, turnEl, { collapsed: true });
@@ -2331,11 +2610,12 @@
         var doneSub = await solver.solveEssayStepByStep({
           ragResult: subRag,
           profile: currentProfile,
+          answerStyle: runStyle,
           signal: runCtrl.signal,
           isStale: function () { return mySeq !== activeRunSeq; },
           onSubStart: function (cur, total) {
             if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
-            metaEl.textContent = "分步作答 · 第 " + cur + "/" + total + " 问…";
+            metaEl.textContent = "分步作答（" + runStyleLabel + "）· 第 " + cur + "/" + total + " 问…";
           },
           onDelta: function (txt, ttft, sec, cur, total, tps) {
             if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
@@ -2351,7 +2631,10 @@
         if (doneSub.finishReason === "length" && doneSub.truncatedSubs && doneSub.truncatedSubs.length) {
           subTags += "（第 " + doneSub.truncatedSubs.join("、") + " 问已达长度上限，内容可能未完）";
         }
-        metaEl.textContent = "完成（" + doneSub.subCount + " 小问分步）" + subTags + fmtTps(doneSub.tps) + " · 首字 " + doneSub.ttft.toFixed(1) + "s · 总计 " + doneSub.totalSec.toFixed(1) + "s";
+        var subMetaDone = "完成（" + doneSub.subCount + " 小问 · " + runStyleLabel + "）" + subTags + fmtTps(doneSub.tps) + " · 首字 " + doneSub.ttft.toFixed(1) + "s · 总计 " + doneSub.totalSec.toFixed(1) + "s";
+        metaEl.textContent = subMetaDone;
+        upsertTurnVersion(turnState, runStyle, doneSub.text || "（未返回内容）", subMetaDone);
+        syncTurnVersionUi(turnEl);
         return;
       }
 
@@ -2373,15 +2656,18 @@
         : baseModeLabel;
       var evMetaText = pathDesc + " · 命中 " + ragRes.evidence.length + " 条";
       turnMaxEvNum = ragRes.evidence.length;
+      turnState.isStepByStep = false;
+      turnState.ragRes = ragRes;
+      turnState.maxEvNum = turnMaxEvNum;
       turnEl._evidenceSnapshot = { packId: turnPackId, evidence: ragRes.evidence, meta: evMetaText, terms: terms };
       renderInlineHits(hitsEl, ragRes.evidence, terms, 5, evMetaText, true);
       renderEvidencePanel(ragRes.evidence, evMetaText, terms, turnEl);
       if (ragRes.evidence.length) setDrawerOpen(true);
 
-      metaEl.textContent = pathDesc + " · 模型生成中…";
+      metaEl.textContent = pathDesc + " · " + runStyleLabel + " · 模型生成中…";
       armSlowWatcher();
 
-      var msgs = solver.buildMessages(raw, qType, ragRes, currentProfile);
+      var msgs = solver.buildMessages(raw, qType, ragRes, currentProfile, { answerStyle: runStyle });
       var done = await solver.streamSolve({
         qType: qType,
         messages: msgs,
@@ -2403,7 +2689,10 @@
       var ragTags = "";
       if (msgs && msgs._truncated) ragTags += "（问题过长已压缩）";
       if (done.finishReason === "length") ragTags += "（已达长度上限，内容可能未完）";
-      metaEl.textContent = "完成 · " + pathDesc + ragTags + fmtTps(done.tps) + " · 首字 " + done.ttft.toFixed(1) + "s · 总计 " + done.totalSec.toFixed(1) + "s";
+      var ragMetaDone = "完成 · " + pathDesc + " · " + runStyleLabel + ragTags + fmtTps(done.tps) + " · 首字 " + done.ttft.toFixed(1) + "s · 总计 " + done.totalSec.toFixed(1) + "s";
+      metaEl.textContent = ragMetaDone;
+      upsertTurnVersion(turnState, runStyle, done.text || "（未返回内容）", ragMetaDone);
+      syncTurnVersionUi(turnEl);
     } catch (err) {
       if (mySeq !== activeRunSeq) return;
       clearPendingRenders();
@@ -2953,6 +3242,7 @@
 
   enhanceSelect(packSelect, { variant: "pack", placement: "down" });
   enhanceSelect(modeSelect, { variant: "mini", placement: "up" });
+  enhanceSelect(styleSelect, { variant: "mini", placement: "up" });
   enhanceSelect(moduleSelect, { variant: "browse", placement: "down" });
 
   // 启动引导：知识库索引加载与 BGE 语义引擎初始化并行，互不阻塞

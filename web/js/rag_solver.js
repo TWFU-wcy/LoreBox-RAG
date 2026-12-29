@@ -20,6 +20,22 @@
     enableStudyPipeline: true
   };
 
+  var ANSWER_STYLE_LABELS = {
+    full: "完整版",
+    exam: "考场版",
+    brief: "极简版"
+  };
+
+  var ANSWER_STYLE_PROMPTS = {
+    full: "",
+    exam: "【作答风格：考场版】只留得分点，用简短自然的陈述句，略偏口语化、像临场手写答题；不搞排比句、不写空话铺垫和总结升华；所有专业术语、命令、参数、端口、路径、公式与数值必须准确完整、一个不能少；严禁故意加错别字；依据仍标注 `[证据k]`。",
+    brief: "【作答风格：极简版】只输出「核心关键词/结论 + 编号步骤/命令」，去掉解释性长句与过渡语；专业术语、命令、参数与数值必须准确无遗漏；关键依据标注 `[证据k]`。"
+  };
+
+  function resolveAnswerStyle(style) {
+    return (style === "exam" || style === "brief") ? style : "full";
+  }
+
   function createRagSolver(opts) {
     opts = opts || {};
     var baseUrl = opts.baseUrl || "";
@@ -758,10 +774,17 @@
       };
     }
 
-    function buildMessages(rawQuestion, qType, ragResult, profile) {
+    function buildMessages(rawQuestion, qType, ragResult, profile, opts) {
+      opts = opts || {};
+      var styleKey = resolveAnswerStyle(opts.answerStyle);
+      var styleInstruction = ANSWER_STYLE_PROMPTS[styleKey] || "";
+      var rewriteHint = (typeof opts.rewriteHint === "string" && opts.rewriteHint.trim()) ? opts.rewriteHint.trim() : "";
+
       // 无知识库纯对话模式（单轮，严格按上下文预算压缩）
       if (!ragResult) {
         var pureSys = "你是 LoreBox（知匣）离线本地 AI 助手。当前未挂载知识库，处于纯本地模型对话模式。请清晰、准确、简洁地用中文回答问题。";
+        if (styleInstruction) pureSys += "\n" + styleInstruction;
+        if (rewriteHint) pureSys += "\n" + rewriteHint;
         var pureMinOut = Math.min(512, Math.floor(contextWindow * 0.25));
         var pureQMax = contextWindow - estimateTokens(pureSys) - pureMinOut - 180;
         if (pureQMax < 64) {
@@ -781,6 +804,8 @@
 
       var prof = mergeProfile(profile);
       var sysLines = [prof.rolePrompt, "核心准则："].concat(prof.coreRules);
+      if (styleInstruction) sysLines.push(styleInstruction);
+      if (rewriteHint) sysLines.push(rewriteHint);
 
       if (qType === "choice") {
         var extraChoice = prof.choiceHint ? ("，" + prof.choiceHint) : "";
@@ -833,7 +858,11 @@
       return msgs;
     }
 
-    function buildSubQuestionMessages(background, subQ, subEvidence, subIndex, totalSubs, profile, isNegated) {
+    function buildSubQuestionMessages(background, subQ, subEvidence, subIndex, totalSubs, profile, isNegated, opts) {
+      opts = opts || {};
+      var styleKey = resolveAnswerStyle(opts.answerStyle);
+      var styleInstruction = ANSWER_STYLE_PROMPTS[styleKey] || "";
+      var rewriteHint = (typeof opts.rewriteHint === "string" && opts.rewriteHint.trim()) ? opts.rewriteHint.trim() : "";
       var prof = mergeProfile(profile);
       var sysLines = [
         prof.rolePrompt + " 当前正在逐小问分步作答第 " + subIndex + " / " + totalSubs + " 问。",
@@ -843,6 +872,8 @@
         "3. 若【本小问参考证据】未覆盖该考点，先在第一行写「⚠️ 知识库无直接原文，以下基于通用知识推理：」，再严谨作答。",
         "4. 严格审题：若题干或括号内明确指定了参数/格式要求（如「需体现 -l 与 -p」），必须在命令中真实写出该参数并解释其真实含义，不得用互斥参数替代或遗漏；涉及数量计算时必须先逐项列出「参与方 → 节点数」再求和，算出正确结果后严禁自我推翻；涉及日志故障须分清「日志直接现象/机制」与「底层根因」；涉及清理数据重启节点须写全「停节点 → 清数据 → 启节点 → 验日志」完整步骤与路径。"
       ].concat(prof.essayRules);
+      if (styleInstruction) sysLines.push(styleInstruction);
+      if (rewriteHint) sysLines.push(rewriteHint);
 
       var sysText = sysLines.join("\n");
       var hasSubEv = !!(subEvidence && subEvidence.length);
@@ -1348,11 +1379,15 @@
         if (params.onSubStart) params.onSubStart(i + 1, totalSubs, sq, completedSections.join("\n\n"));
 
         var subNeg = Array.isArray(ragRes.subNegated) ? !!ragRes.subNegated[i] : false;
-        var msgs = buildSubQuestionMessages(ragRes.background, sq, subEvs[i] || [], i + 1, totalSubs, params.profile, subNeg);
+        var msgs = buildSubQuestionMessages(ragRes.background, sq, subEvs[i] || [], i + 1, totalSubs, params.profile, subNeg, {
+          answerStyle: params.answerStyle,
+          rewriteHint: params.rewriteHint
+        });
         if (msgs && msgs._truncated) anyInputTruncated = true;
         var subRes = await streamSolve({
           qType: "essay_sub",
           maxTokens: params.maxTokensPerSub,
+          temperature: params.temperature,
           messages: msgs,
           signal: outerSignal,
           isStale: params.isStale,
@@ -1565,6 +1600,8 @@
     }
 
     return {
+      ANSWER_STYLE_LABELS: ANSWER_STYLE_LABELS,
+      resolveAnswerStyle: resolveAnswerStyle,
       parseEssaySubQuestions: parseEssaySubQuestions,
       detectQuestionType: detectQuestionType,
       collectRagEvidence: collectRagEvidence,
