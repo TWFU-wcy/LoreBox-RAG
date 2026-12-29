@@ -151,135 +151,735 @@ def encode_texts(session, vocab, texts, max_len=256):
     return np.stack(vecs, axis=0) if vecs else np.zeros((0, DIM), dtype=np.float32)
 
 
+def _escape_md_cell(text):
+    return re.sub(r"\s+", " ", (text or "").replace("|", r"\|")).strip()
+
+
+def _rows_to_markdown_table(rows):
+    """将二维单元格数组转为标准 Markdown 管道表格。"""
+    cleaned = []
+    max_cols = 0
+    for r in rows:
+        cells = [_escape_md_cell(c) for c in r]
+        if any(cells):
+            cleaned.append(cells)
+            if len(cells) > max_cols:
+                max_cols = len(cells)
+    if not cleaned or max_cols == 0:
+        return ""
+    norm = [r + [""] * (max_cols - len(r)) for r in cleaned]
+    header = "| " + " | ".join(norm[0]) + " |"
+    sep = "| " + " | ".join(["---"] * max_cols) + " |"
+    body = ["| " + " | ".join(r) + " |" for r in norm[1:]]
+    return "\n".join([header, sep] + body)
+
+
+def _html_to_markdown(html_text):
+    from bs4 import BeautifulSoup, NavigableString, Tag
+
+    soup = BeautifulSoup(html_text, "html.parser")
+    for bad in soup(["script", "style", "noscript"]):
+        bad.decompose()
+
+    blocks = []
+
+    def detect_code_lang(tag):
+        for target in (tag, tag.find("code")):
+            if not target or not isinstance(target, Tag):
+                continue
+            classes = target.get("class") or []
+            for cls in classes:
+                m = re.match(r"^(?:language|lang)-([a-zA-Z0-9_+-]+)$", str(cls))
+                if m:
+                    return m.group(1)
+        return ""
+
+    def table_to_md(tbl_tag):
+        rows = []
+        for tr in tbl_tag.find_all("tr"):
+            cells = [cell.get_text(" ", strip=True) for cell in tr.find_all(["th", "td"], recursive=False)]
+            if cells:
+                rows.append(cells)
+        return _rows_to_markdown_table(rows)
+
+    def walk(node):
+        for child in node.children:
+            if isinstance(child, NavigableString):
+                txt = re.sub(r"\s+", " ", str(child)).strip()
+                if txt:
+                    blocks.append(txt)
+                continue
+            if not isinstance(child, Tag):
+                continue
+            name = (child.name or "").lower()
+            if name in ("h1", "h2", "h3", "h4"):
+                lvl = int(name[1])
+                txt = re.sub(r"\s+", " ", child.get_text(" ", strip=True)).strip()
+                if txt:
+                    blocks.append(f"{'#' * lvl} {txt}")
+            elif name == "pre":
+                lang = detect_code_lang(child)
+                code_txt = child.get_text("\n").rstrip("\n")
+                if code_txt.strip():
+                    blocks.append(f"```{lang}\n{code_txt}\n```")
+            elif name == "table":
+                md_tbl = table_to_md(child)
+                if md_tbl:
+                    blocks.append(md_tbl)
+            elif name in ("ul", "ol"):
+                li_lines = []
+                for li in child.find_all("li", recursive=False):
+                    txt = re.sub(r"\s+", " ", li.get_text(" ", strip=True)).strip()
+                    if txt:
+                        li_lines.append(f"- {txt}")
+                if li_lines:
+                    blocks.append("\n".join(li_lines))
+            elif name in ("p", "blockquote"):
+                txt = child.get_text(" ", strip=True)
+                txt = re.sub(r"\s+", " ", txt).strip()
+                if txt:
+                    blocks.append(txt)
+            elif name in ("br", "hr"):
+                continue
+            else:
+                walk(child)
+
+    root = soup.body if soup.body else soup
+    walk(root)
+    return "\n\n".join(blocks)
+
+
+def _docx_heading_level(para):
+    style_name = ((para.style.name if para.style else "") or "").strip().lower()
+    if style_name == "title":
+        return 1
+    m = re.match(r"^(?:heading|标题)\s*([1-4])\b", style_name)
+    if m:
+        return int(m.group(1))
+    try:
+        pPr = para._p.pPr
+        if pPr is not None and pPr.outlineLvl is not None:
+            val = int(pPr.outlineLvl.val)
+            if 0 <= val <= 3:
+                return val + 1
+    except Exception:
+        pass
+    return 0
+
+
+def _is_page_number_line(line):
+    s = line.strip()
+    if not s:
+        return False
+    if re.match(r"^[-—–]?\s*\d{1,4}\s*[-—–]?$", s):
+        return True
+    if re.match(r"^\d{1,4}\s*/\s*\d{1,4}$", s):
+        return True
+    if re.match(r"^第\s*\d{1,4}\s*页$", s):
+        return True
+    return False
+
+
+def _detect_heading_level(line):
+    """启发式识别常见中文文档/PDF/纯文本标题层级（1~3），无法识别返回 0。"""
+    s = line.strip()
+    if not s or len(s) > 45:
+        return 0
+    if s.startswith("#"):
+        return 0
+    if s[-1] in "。！？；，.,;:":
+        return 0
+    # L3 需优先于 L2 匹配（如 1.2.3）
+    if re.match(r"^\d+\.\d+\.\d+\s+\S+", s):
+        return 3
+    if re.match(r"^第[一二三四五六七八九十百\d]+[章节篇部](?:\s+\S.*|\S.*)?$", s):
+        return 1
+    if re.match(r"^[一二三四五六七八九十]+、\s*\S+", s):
+        return 1
+    if re.match(r"^\d+\.\d+\s+\S+", s):
+        return 2
+    if re.match(r"^[（(][一二三四五六七八九十\d]+[）)]\s*\S+", s):
+        return 2
+    return 0
+
+
+def _infer_headings_in_text(raw_text):
+    """为不含 Markdown 标题的纯文本或 PDF 文本提升清晰章节标题，返回 (text, heading_count)。"""
+    lines = raw_text.replace("\r\n", "\n").split("\n")
+    out = []
+    count = 0
+    for ln in lines:
+        if _is_page_number_line(ln):
+            continue
+        lvl = _detect_heading_level(ln)
+        if lvl > 0:
+            out.append(f"{'#' * lvl} {ln.strip()}")
+            count += 1
+        else:
+            out.append(ln)
+    return "\n".join(out), count
+
+
+def _pdf_pages_to_markdown(page_texts):
+    """从 PDF 页文本提取 Markdown：若全篇识别出 >=2 个真实标题则按章节衔接，否则回退为按页划分。"""
+    cleaned_pages = []
+    all_lines = []
+    for txt in page_texts:
+        p_lines = [ln for ln in txt.replace("\r\n", "\n").split("\n") if not _is_page_number_line(ln)]
+        cleaned = "\n".join(p_lines).strip()
+        if cleaned:
+            cleaned_pages.append(cleaned)
+            all_lines.extend(p_lines)
+            all_lines.append("")
+
+    if not cleaned_pages:
+        return ""
+
+    inferred, heading_count = _infer_headings_in_text("\n".join(all_lines))
+    if heading_count >= 2:
+        return inferred
+
+    return "\n\n".join(f"## 第 {i + 1} 页\n{txt}" for i, txt in enumerate(cleaned_pages))
+
+
 def read_document_text(path):
     ext = os.path.splitext(path)[1].lower()
-    if ext in (".md", ".markdown", ".txt"):
+    if ext in (".md", ".markdown"):
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
             return f.read(), ext
+    if ext == ".txt":
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            txt = f.read()
+        if not re.search(r"(?m)^#{1,4}\s+\S", txt):
+            inferred, h_count = _infer_headings_in_text(txt)
+            if h_count >= 1:
+                return inferred, ".md"
+        return txt, ext
     if ext in (".html", ".htm"):
         try:
-            from bs4 import BeautifulSoup
+            import bs4  # noqa: F401
         except ImportError:
             raise RuntimeError("解析 .html 需要安装 beautifulsoup4: pip install beautifulsoup4")
         with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            soup = BeautifulSoup(f.read(), "html.parser")
-            for bad in soup(["script", "style"]):
-                bad.decompose()
-            return soup.get_text("\n"), ".txt"
+            return _html_to_markdown(f.read()), ".md"
     if ext == ".docx":
         try:
             import docx
+            from docx.table import Table
+            from docx.text.paragraph import Paragraph
         except ImportError:
             raise RuntimeError("解析 .docx 需要安装 python-docx: pip install python-docx")
         doc = docx.Document(path)
-        lines = []
-        for p in doc.paragraphs:
-            t = p.text.strip()
-            if not t:
-                continue
-            style = (p.style.name or "").lower()
-            if "heading 1" in style:
-                lines.append(f"# {t}")
-            elif "heading 2" in style:
-                lines.append(f"## {t}")
-            elif "heading 3" in style:
-                lines.append(f"### {t}")
-            else:
-                lines.append(t)
-        return "\n\n".join(lines), ".md"
+        blocks = []
+        for child in doc.element.body.iterchildren():
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "p":
+                p = Paragraph(child, doc)
+                t = p.text.strip()
+                if not t:
+                    continue
+                lvl = _docx_heading_level(p)
+                if lvl > 0:
+                    blocks.append(f"{'#' * lvl} {t}")
+                else:
+                    blocks.append(t)
+            elif tag == "tbl":
+                tbl = Table(child, doc)
+                rows = [[cell.text for cell in row.cells] for row in tbl.rows]
+                md_tbl = _rows_to_markdown_table(rows)
+                if md_tbl:
+                    blocks.append(md_tbl)
+        return "\n\n".join(blocks), ".md"
     if ext == ".pdf":
         try:
             from pypdf import PdfReader
         except ImportError:
             raise RuntimeError("解析 .pdf 需要安装 pypdf: pip install pypdf")
         reader = PdfReader(path)
-        pages = []
-        for i, page in enumerate(reader.pages):
-            txt = (page.extract_text() or "").strip()
-            if txt:
-                pages.append(f"## 第 {i + 1} 页\n{txt}")
-        return "\n\n".join(pages), ".md"
+        page_texts = [(page.extract_text() or "").strip() for page in reader.pages]
+        return _pdf_pages_to_markdown(page_texts), ".md"
     return "", ext
 
 
-def chunk_markdown(raw_text, mod_id, mod_title, max_chars=480, overlap=80):
-    """按标题层级、代码块与段落进行结构化语义切片，保留章节面包屑。"""
+def _is_table_sep_line(line):
+    s = line.strip()
+    if "|" not in s or "-" not in s:
+        return False
+    return bool(re.match(r"^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$", s))
+
+
+def _split_sentences(text):
+    """按中英文句末标点或换行切分句子，保留标点在句尾。"""
+    parts = re.findall(r"[^。！？!?；;\n]+(?:[。！？!?；;]+|\n|$)|\n+", text)
+    out = [p for p in parts if p]
+    if not out:
+        return [text] if text else []
+    merged = []
+    for p in out:
+        # 进一步按英文句号+空白拆分超长英文段
+        sub = re.split(r"(?<=\.)\s+(?=[A-Z])", p)
+        merged.extend(s for s in sub if s)
+    return merged
+
+
+def _split_oversized_unit(text, max_chars):
+    """将单个超过 max_chars 的段落按句子 -> 子句 -> 硬截断拆分。"""
+    text = text.strip()
+    if len(text) <= max_chars:
+        return [text] if text else []
+
+    units = []
+    for sent in _split_sentences(text):
+        sent_s = sent.strip()
+        if not sent_s:
+            continue
+        if len(sent_s) <= max_chars:
+            units.append(sent_s)
+        else:
+            clauses = re.findall(r"[^，,、]+[，,、]*", sent_s)
+            for cl in clauses:
+                cl_s = cl.strip()
+                if not cl_s:
+                    continue
+                if len(cl_s) <= max_chars:
+                    units.append(cl_s)
+                else:
+                    for start in range(0, len(cl_s), max_chars):
+                        seg = cl_s[start:start + max_chars].strip()
+                        if seg:
+                            units.append(seg)
+
+    chunks = []
+    cur = ""
+    for u in units:
+        if not cur:
+            cur = u
+        elif len(cur) + len(u) + (1 if cur.endswith("\n") else 0) <= max_chars:
+            sep = "\n" if (not cur.endswith("\n") and re.match(r"^[-*•]\s", u)) else ""
+            cur = cur + sep + u
+        else:
+            chunks.append(cur.strip())
+            cur = u
+    if cur.strip():
+        chunks.append(cur.strip())
+    return chunks
+
+
+def _take_overlap_tail(text, target_chars):
+    """从前一块正文末尾截取 1~2 个完整句子作为同章节重叠上下文（不超过前块一半）。"""
+    if target_chars <= 0 or not text:
+        return ""
+    cap = min(target_chars, len(text) // 2)
+    if cap < 8:
+        return ""
+    sents = [s.strip() for s in _split_sentences(text) if s.strip()]
+    if not sents:
+        return ""
+    tail = []
+    total = 0
+    for s in reversed(sents):
+        if len(tail) >= 2:
+            break
+        if tail and total + len(s) > cap:
+            break
+        if not tail and len(s) > cap:
+            # 单句略长时仅在不超过前块一半且不超 target_chars*1.5 时取句尾子句
+            clauses = [cl.strip() for cl in re.findall(r"[^，,；;]+[，,；;]*", s) if cl.strip()]
+            sub_tail = []
+            sub_len = 0
+            for cl in reversed(clauses):
+                if sub_tail and sub_len + len(cl) > cap:
+                    break
+                if not sub_tail and len(cl) > cap:
+                    return ""
+                sub_tail.append(cl)
+                sub_len += len(cl)
+            return "".join(reversed(sub_tail)).strip()
+        tail.append(s)
+        total += len(s)
+    return "".join(reversed(tail)).strip()
+
+
+def _format_cont_title(sec, part_idx, total_parts):
+    if part_idx == 0:
+        return sec
+    if total_parts == 2:
+        return f"{sec}（续）"
+    return f"{sec}（续 {part_idx}）"
+
+
+def _split_code_atomic(code_text, sec, lang, atomic_max):
+    """代码块保护：<= atomic_max 整块保留；超长仅在行间拆分并标注（续），不截断单行。"""
+    if len(code_text) <= atomic_max:
+        return [{"stype": "code", "sec": sec, "title": sec, "text": code_text, "lang": lang}]
+
+    lines = code_text.split("\n")
+    parts = []
+    cur_lines = []
+    cur_len = 0
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        add_len = len(ln) + (1 if cur_lines else 0)
+        if cur_lines and cur_len + add_len > atomic_max:
+            # 优先在当前块后半段的空行或注释行处断开，保持逻辑完整
+            cut = len(cur_lines)
+            min_cut_len = int(atomic_max * 0.5)
+            acc = cur_len
+            for j in range(len(cur_lines) - 1, 0, -1):
+                prev = cur_lines[j - 1]
+                acc_before = sum(len(x) + 1 for x in cur_lines[:j]) - 1
+                if acc_before < min_cut_len:
+                    break
+                if not prev.strip() or cur_lines[j].lstrip().startswith(("#", "//")):
+                    cut = j
+                    break
+            head = "\n".join(cur_lines[:cut]).rstrip("\n")
+            if head.strip():
+                parts.append(head)
+            rem = cur_lines[cut:]
+            cur_lines = rem + [ln]
+            cur_len = sum(len(x) for x in cur_lines) + max(0, len(cur_lines) - 1)
+        else:
+            cur_lines.append(ln)
+            cur_len += add_len
+        i += 1
+    if cur_lines:
+        tail = "\n".join(cur_lines).rstrip("\n")
+        if tail.strip():
+            parts.append(tail)
+
+    total = len(parts)
+    out = []
+    for idx, p in enumerate(parts):
+        out.append({
+            "stype": "code",
+            "sec": sec,
+            "title": _format_cont_title(sec, idx, total),
+            "text": p,
+            "lang": lang,
+        })
+    return out
+
+
+def _split_table_atomic(table_lines, sec, atomic_max):
+    """表格保护：<= atomic_max 整表保留；超长仅在行间拆分并重复表头与标注（续）。"""
+    full_text = "\n".join(table_lines).strip()
+    if len(full_text) <= atomic_max or len(table_lines) <= 3:
+        return [{"stype": "table", "sec": sec, "title": sec, "text": f"【{sec}】\n{full_text}"}]
+
+    header_lines = table_lines[:2]
+    header_block = "\n".join(header_lines)
+    data_lines = table_lines[2:]
+    row_budget = max(1, atomic_max - len(header_block) - 1)
+
+    parts = []
+    cur_rows = []
+    cur_len = 0
+    for row in data_lines:
+        add_len = len(row) + (1 if cur_rows else 0)
+        if cur_rows and cur_len + add_len > row_budget:
+            parts.append(header_block + "\n" + "\n".join(cur_rows))
+            cur_rows = [row]
+            cur_len = len(row)
+        else:
+            cur_rows.append(row)
+            cur_len += add_len
+    if cur_rows:
+        parts.append(header_block + "\n" + "\n".join(cur_rows))
+
+    total = len(parts)
+    out = []
+    for idx, p in enumerate(parts):
+        title = _format_cont_title(sec, idx, total)
+        out.append({
+            "stype": "table",
+            "sec": sec,
+            "title": title,
+            "text": f"【{title}】\n{p}",
+        })
+    return out
+
+
+def _merge_sec_paths(sec_a, sec_b):
+    """合并相邻不同小节标题路径时去除公共前缀（如 '第三章 > 3.1 概述' + '第三章 > 3.2 目标' -> '第三章 > 3.1 概述 / 3.2 目标'）。"""
+    if sec_a == sec_b:
+        return sec_a
+    pa = [x.strip() for x in sec_a.split(" > ") if x.strip()]
+    pb = [x.strip() for x in sec_b.split(" > ") if x.strip()]
+    common = 0
+    while common < len(pa) and common < len(pb) and pa[common] == pb[common]:
+        common += 1
+    rem_a = " > ".join(pa[common:])
+    rem_b = " > ".join(pb[common:])
+    if common > 0 and rem_a and rem_b:
+        return " > ".join(pa[:common]) + f" > {rem_a} / {rem_b}"
+    return f"{sec_a} / {sec_b}"
+
+
+def _render_block_parts(parts):
+    """将若干 (sec, body) 片段渲染为带上下文标题前缀的文本。"""
+    if len(parts) == 1:
+        sec, body = parts[0]
+        return f"【{sec}】\n{body}"
+    rendered = []
+    cur_sec = None
+    cur_bodies = []
+    for sec, body in parts:
+        if sec == cur_sec:
+            cur_bodies.append(body)
+        else:
+            if cur_sec is not None:
+                rendered.append(f"【{cur_sec}】\n" + "\n\n".join(cur_bodies))
+            cur_sec = sec
+            cur_bodies = [body]
+    if cur_sec is not None:
+        rendered.append(f"【{cur_sec}】\n" + "\n\n".join(cur_bodies))
+    return "\n\n".join(rendered)
+
+
+def _merge_short_chunks(chunks, min_chars, merge_cap):
+    """合并过短的正文碎片（不动代码块与表格），保留各自标题路径。"""
+    # 过滤掉几乎为空的白块
+    items = []
+    for ch in chunks:
+        if ch["stype"] == "block":
+            body = ch.get("_body", "").strip()
+            if len(re.sub(r"\s+", "", body)) < 4:
+                continue
+        items.append(ch)
+
+    if not items or min_chars <= 0:
+        return items
+
+    def body_len(ch):
+        return sum(len(b) for _, b in ch.get("_parts", []))
+
+    def merge_into(left, right):
+        merged_parts = list(left["_parts"]) + list(right["_parts"])
+        sec_merged = _merge_sec_paths(left["sec"], right["sec"])
+        return {
+            "stype": "block",
+            "sec": sec_merged,
+            "title": sec_merged,
+            "text": _render_block_parts(merged_parts),
+            "_parts": merged_parts,
+            "_body": "\n\n".join(b for _, b in merged_parts),
+        }
+
+    # 第一遍：优先合并同章节内的相邻短块
+    changed = True
+    while changed:
+        changed = False
+        out = []
+        i = 0
+        while i < len(items):
+            cur = items[i]
+            if cur["stype"] == "block" and body_len(cur) < min_chars:
+                # 优先尝试与同 sec 的前一块合并
+                if (
+                    out
+                    and out[-1]["stype"] == "block"
+                    and out[-1]["sec"] == cur["sec"]
+                    and len(_render_block_parts(out[-1]["_parts"] + cur["_parts"])) <= merge_cap
+                ):
+                    out[-1] = merge_into(out[-1], cur)
+                    i += 1
+                    changed = True
+                    continue
+                # 其次尝试与同 sec 的后一块合并
+                if (
+                    i + 1 < len(items)
+                    and items[i + 1]["stype"] == "block"
+                    and items[i + 1]["sec"] == cur["sec"]
+                    and len(_render_block_parts(cur["_parts"] + items[i + 1]["_parts"])) <= merge_cap
+                ):
+                    out.append(merge_into(cur, items[i + 1]))
+                    i += 2
+                    changed = True
+                    continue
+            out.append(cur)
+            i += 1
+        items = out
+
+    # 第二遍：对仍过短的块，与紧邻的任意正文块合并并保留各自标题路径
+    changed = True
+    while changed:
+        changed = False
+        out = []
+        i = 0
+        while i < len(items):
+            cur = items[i]
+            if cur["stype"] == "block" and body_len(cur) < min_chars:
+                if (
+                    out
+                    and out[-1]["stype"] == "block"
+                    and len(_render_block_parts(out[-1]["_parts"] + cur["_parts"])) <= merge_cap
+                ):
+                    out[-1] = merge_into(out[-1], cur)
+                    i += 1
+                    changed = True
+                    continue
+                if (
+                    i + 1 < len(items)
+                    and items[i + 1]["stype"] == "block"
+                    and len(_render_block_parts(cur["_parts"] + items[i + 1]["_parts"])) <= merge_cap
+                ):
+                    out.append(merge_into(cur, items[i + 1]))
+                    i += 2
+                    changed = True
+                    continue
+            out.append(cur)
+            i += 1
+        items = out
+
+    return items
+
+
+def chunk_markdown(raw_text, mod_id, mod_title, max_chars=480, overlap=60, min_chars=None, atomic_max_chars=None):
+    """按标题层级、代码块、表格与段落进行结构化语义切片，支持同章重叠与碎片合并。"""
+    if min_chars is None:
+        min_chars = min(100, max(40, max_chars // 4))
+    atomic_max = atomic_max_chars if atomic_max_chars is not None else max(900, int(max_chars * 2))
+    effective_overlap = min(max(0, overlap), 100, int(max_chars * 0.2))
+    merge_cap = int(max_chars * 1.25)
+
     lines = raw_text.replace("\r\n", "\n").split("\n")
     headings = []
     chunks = []
-    buf = []
+    prose_buf = []
     in_code = False
+    code_fence = ""
     code_lang = ""
     code_lines = []
+    last_block_sec = None
+    last_block_raw = ""
 
     def cur_sec():
         return " > ".join([h[1] for h in headings]) if headings else mod_title
 
-    def flush_buf():
-        nonlocal buf
-        text = "\n".join(buf).strip()
-        buf = []
-        if len(text) < 12:
+    def flush_prose():
+        nonlocal prose_buf, last_block_sec, last_block_raw
+        if not prose_buf:
             return
-        sec = cur_sec()
-        if len(text) <= max_chars:
-            chunks.append({"stype": "block", "sec": sec, "title": sec, "text": text})
+        raw_section = "\n".join(prose_buf).strip()
+        prose_buf = []
+        if not raw_section:
             return
-        start = 0
-        while start < len(text):
-            end = min(len(text), start + max_chars)
-            part = text[start:end].strip()
-            if len(part) >= 12:
-                chunks.append({"stype": "block", "sec": sec, "title": sec, "text": part})
-            if end >= len(text):
-                break
-            start = max(start + 1, end - overlap)
 
-    for line in lines:
+        sec = cur_sec()
+        # 按空行拆分段落，再对超长单段按句级切分
+        paragraphs = [p.strip() for p in re.split(r"\n{2,}", raw_section) if p.strip()]
+        units = []
+        for p in paragraphs:
+            units.extend(_split_oversized_unit(p, max_chars))
+
+        grouped = []
+        cur = ""
+        for u in units:
+            if not cur:
+                cur = u
+            elif len(cur) + 2 + len(u) <= max_chars:
+                cur = cur + "\n\n" + u
+            else:
+                grouped.append(cur)
+                cur = u
+        if cur:
+            grouped.append(cur)
+
+        for body in grouped:
+            final_body = body
+            if last_block_sec == sec and last_block_raw and effective_overlap > 0:
+                ov = _take_overlap_tail(last_block_raw, effective_overlap)
+                if ov and not body.startswith(ov) and len(ov) + 1 + len(body) <= int(max_chars * 1.2):
+                    final_body = ov + "\n" + body
+            chunks.append({
+                "stype": "block",
+                "sec": sec,
+                "title": sec,
+                "text": f"【{sec}】\n{final_body}",
+                "_parts": [(sec, final_body)],
+                "_body": final_body,
+            })
+            last_block_sec = sec
+            last_block_raw = body
+
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
         stripped = line.strip()
-        if stripped.startswith("```"):
-            if not in_code:
-                flush_buf()
+
+        if not in_code:
+            fm = re.match(r"^(`{3,}|~{3,})([a-zA-Z0-9_+-]*)\s*$", stripped)
+            if fm:
+                flush_prose()
                 in_code = True
-                code_lang = stripped[3:].strip()
+                code_fence = fm.group(1)[0] * len(fm.group(1))
+                code_lang = fm.group(2).strip()
+                code_lines = []
+                i += 1
+                continue
+        else:
+            if stripped.startswith(code_fence[0] * len(code_fence)) and stripped.strip(code_fence[0]).strip() == "":
+                in_code = False
+                code_text = "\n".join(code_lines).strip("\n")
+                if code_text.strip():
+                    chunks.extend(_split_code_atomic(code_text, cur_sec(), code_lang, atomic_max))
+                code_fence = ""
+                code_lang = ""
                 code_lines = []
             else:
-                in_code = False
-                code_text = "\n".join(code_lines).strip()
-                if code_text:
-                    sec = cur_sec()
-                    chunks.append({
-                        "stype": "code",
-                        "sec": sec,
-                        "title": sec,
-                        "text": code_text,
-                        "lang": code_lang,
-                    })
-            continue
-        if in_code:
-            code_lines.append(line)
+                code_lines.append(line)
+            i += 1
             continue
 
+        # 标题层级
         hm = re.match(r"^(#{1,4})\s+(.+)$", stripped)
         if hm:
-            flush_buf()
+            flush_prose()
             level = len(hm.group(1))
             title = hm.group(2).strip()
             while headings and headings[-1][0] >= level:
                 headings.pop()
             headings.append((level, title))
+            # 切换章节重置重叠上下文，确保重叠不跨章节
+            last_block_sec = None
+            last_block_raw = ""
+            i += 1
             continue
 
-        if not stripped:
-            if sum(len(x) for x in buf) >= max_chars * 0.7:
-                flush_buf()
-            elif buf:
-                buf.append("")
-        else:
-            buf.append(line)
+        # Markdown 表格识别（表头 + 分隔行 + 连续数据行）
+        if "|" in stripped and i + 1 < n and _is_table_sep_line(lines[i + 1]):
+            flush_prose()
+            table_lines = [stripped, lines[i + 1].strip()]
+            i += 2
+            while i < n:
+                row_s = lines[i].strip()
+                if not row_s or "|" not in row_s:
+                    break
+                table_lines.append(row_s)
+                i += 1
+            chunks.extend(_split_table_atomic(table_lines, cur_sec(), atomic_max))
+            continue
 
-    flush_buf()
-    return chunks
+        prose_buf.append(line)
+        i += 1
+
+    # 处理未闭合的代码块
+    if in_code and code_lines:
+        code_text = "\n".join(code_lines).strip("\n")
+        if code_text.strip():
+            chunks.extend(_split_code_atomic(code_text, cur_sec(), code_lang, atomic_max))
+    flush_prose()
+
+    merged = _merge_short_chunks(chunks, min_chars=min_chars, merge_cap=merge_cap)
+    result = []
+    for ch in merged:
+        ch.pop("_parts", None)
+        ch.pop("_body", None)
+        result.append(ch)
+    return result
 
 
 def extract_auto_anchors(items, top_k=120):
@@ -401,7 +1001,9 @@ def main():
     parser.add_argument("--subtitle", default="", help="知识库副标题说明")
     parser.add_argument("--icon", default="📚", help="知识库图标 Emoji")
     parser.add_argument("--mode", default="qa", choices=["qa", "study"], help="默认工作模式: qa 或 study")
-    parser.add_argument("--chunk-size", type=int, default=480, help="单条切片最大字符数（默认 480）")
+    parser.add_argument("--chunk-size", type=int, default=480, help="单条切片目标最大字符数（默认 480）")
+    parser.add_argument("--min-chunk-size", type=int, default=100, help="单条正文切片合并阈值下限（默认 100）")
+    parser.add_argument("--overlap", type=int, default=60, help="同章节相邻正文块重叠目标字符数（默认 60，约 10%~12%）")
     parser.add_argument("--sync-only", action="store_true", help="仅扫描 knowledges/ 目录并刷新 web/knowledges_index.local.json")
     args = parser.parse_args()
 
@@ -469,7 +1071,14 @@ def main():
             sys.exit(1)
         if not raw_text.strip():
             continue
-        raw_chunks = chunk_markdown(raw_text, mod_id, mod_title, max_chars=args.chunk_size)
+        raw_chunks = chunk_markdown(
+            raw_text,
+            mod_id,
+            mod_title,
+            max_chars=args.chunk_size,
+            overlap=args.overlap,
+            min_chars=args.min_chunk_size,
+        )
         for ch in raw_chunks:
             embed_input = (ch["sec"] + " " + ch["text"]).strip()
             h = hashlib.sha256(embed_input.encode("utf-8")).hexdigest()[:16]

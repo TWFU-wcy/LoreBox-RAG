@@ -1,0 +1,250 @@
+# -*- coding: utf-8 -*-
+"""
+LoreBox RAG — 导入切分与文档解析单元测试（v0.4.3）
+覆盖：
+  1. 多级标题路径前缀（第三章 > 3.2 网络配置）
+  2. 同章节相邻块重叠 & 严格不跨章节重叠
+  3. 代码块整体保留 & 超长代码块按行拆分带（续），不截断单行
+  4. 表格整体保留 & 超长表格按行拆分并重复表头、带（续）
+  5. 短碎片合并（如短 PPT 页 / 短小节），保留各自标题路径
+  6. 块大小上下限（无几千字巨块，无大量十来字碎片）
+  7. HTML / DOCX / PDF 结构解析与端到端 BGE 向量一致性抽检
+"""
+import os
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
+import lorebox_pack as lp
+
+
+def assert_true(cond, msg):
+    if not cond:
+        print(f"[FAIL] {msg}")
+        sys.exit(1)
+
+
+def test_heading_hierarchy_and_prefix():
+    md = "\n".join([
+        "# 第三章 系统部署",
+        "",
+        "## 3.2 网络配置",
+        "配置静态 IP 地址前需要确认当前网卡名称，例如 ens33 或 eth0。" * 4,
+    ])
+    chunks = lp.chunk_markdown(md, "mod-1", "文档 1：测试", max_chars=480, overlap=60, min_chars=80)
+    assert_true(len(chunks) == 1, f"expected 1 chunk, got {len(chunks)}")
+    assert_true(chunks[0]["sec"] == "第三章 系统部署 > 3.2 网络配置", f"unexpected sec: {chunks[0]['sec']}")
+    assert_true(chunks[0]["text"].startswith("【第三章 系统部署 > 3.2 网络配置】\n"), "text should carry heading path prefix")
+    assert_true("_body" not in chunks[0] and "_parts" not in chunks[0], "internal fields stripped")
+    print("[OK] 1. heading hierarchy & prefix")
+
+
+def test_overlap_within_section_and_no_cross_section():
+    sents_a = [f"第一章节第{i}句说明网络参数配置的具体步骤与注意事项。" for i in range(1, 26)]
+    sents_b = [f"第二章节第{i}句介绍完全独立的日志轮转与备份策略内容。" for i in range(1, 10)]
+    md = "# 第一章 网络\n" + "".join(sents_a) + "\n\n# 第二章 日志\n" + "".join(sents_b)
+
+    chunks = lp.chunk_markdown(md, "mod-1", "测试", max_chars=260, overlap=60, min_chars=80)
+    sec_a = [c for c in chunks if c["sec"] == "第一章 网络"]
+    sec_b = [c for c in chunks if c["sec"] == "第二章 日志"]
+    assert_true(len(sec_a) >= 2, f"expected >=2 chunks in sec_a, got {len(sec_a)}")
+    assert_true(len(sec_b) >= 1, f"expected >=1 chunk in sec_b, got {len(sec_b)}")
+
+    # 同章相邻块存在重叠句
+    body0 = sec_a[0]["text"].split("\n", 1)[1]
+    body1 = sec_a[1]["text"].split("\n", 1)[1]
+    tail_sent = [s for s in sents_a if s in body0][-1]
+    assert_true(tail_sent in body1, f"expected overlap sentence {tail_sent!r} in next chunk")
+
+    # 跨章节绝不重叠
+    for sa in sents_a:
+        assert_true(sa not in sec_b[0]["text"], f"cross-section overlap detected: {sa}")
+    print("[OK] 2. same-section overlap & no cross-section overlap")
+
+
+def test_code_block_preservation_and_line_split():
+    short_code = "\n".join([f"echo line_{i}" for i in range(1, 12)])
+    md_short = f"# 脚本\n## 示例\n```bash\n{short_code}\n```\n"
+    cs = lp.chunk_markdown(md_short, "mod-1", "测试", max_chars=480)
+    code_chunks = [c for c in cs if c["stype"] == "code"]
+    assert_true(len(code_chunks) == 1, "short code kept intact")
+    assert_true(code_chunks[0]["text"] == short_code, "code body untouched")
+    assert_true(code_chunks[0]["lang"] == "bash", "code lang preserved")
+
+    # 超长代码块：按行拆，标注（续），绝不从行中间截断
+    long_lines = [f"sudo systemctl status service_{i:03d} --no-pager --lines=20" for i in range(1, 35)]
+    md_long = "# 运维\n## 批量状态\n```bash\n" + "\n".join(long_lines) + "\n```\n"
+    cl = lp.chunk_markdown(md_long, "mod-1", "测试", max_chars=300, atomic_max_chars=500)
+    lcodes = [c for c in cl if c["stype"] == "code"]
+    assert_true(len(lcodes) >= 2, f"expected split code chunks, got {len(lcodes)}")
+    assert_true("（续" in lcodes[1]["title"], f"continuation label missing: {lcodes[1]['title']}")
+    reconstructed = []
+    for cc in lcodes:
+        reconstructed.extend(cc["text"].split("\n"))
+    assert_true(reconstructed == long_lines, "no line truncated or lost during code split")
+    print("[OK] 3. code preservation & line-boundary continuation split")
+
+
+def test_table_preservation_and_header_repeat():
+    header = "| 参数名 | 默认值 | 说明 |"
+    sep = "| --- | --- | --- |"
+    rows = [f"| param_{i:02d} | value_{i:02d} | 这是第 {i} 个参数的详细说明内容，用于验证长表格拆分时表头重复 |" for i in range(1, 25)]
+    md = "# 配置表\n" + "\n".join([header, sep] + rows)
+    chunks = lp.chunk_markdown(md, "mod-1", "测试", max_chars=300, atomic_max_chars=500)
+    tchunks = [c for c in chunks if c["stype"] == "table"]
+    assert_true(len(tchunks) >= 2, f"expected split table chunks, got {len(tchunks)}")
+    for idx, tc in enumerate(tchunks):
+        body_lines = tc["text"].split("\n")[1:]
+        assert_true(body_lines[0] == header and body_lines[1] == sep, f"table chunk {idx} missing header")
+        if idx > 0:
+            assert_true("（续" in tc["title"], f"table continuation label missing: {tc['title']}")
+    # 所有数据行完整无损
+    recovered_rows = []
+    for tc in tchunks:
+        recovered_rows.extend(tc["text"].split("\n")[3:])
+    assert_true(recovered_rows == rows, "all table data rows preserved intact")
+    print("[OK] 4. table preservation, header repeat & continuation split")
+
+
+def test_fragment_merging_preserves_paths():
+    md = "\n".join([
+        "## 第 1 页",
+        "项目背景",
+        "",
+        "## 第 2 页",
+        "核心目标",
+        "",
+        "## 第 3 页",
+        "本页详细阐述系统架构设计、离线检索机制、安全校验策略以及部署要求等关键内容，确保长度超过最小阈值。",
+    ])
+    chunks = lp.chunk_markdown(md, "mod-1", "幻灯片", max_chars=480, min_chars=100)
+    assert_true(len(chunks) <= 2, f"short slide pages should merge, got {len(chunks)}: {chunks}")
+    joined_all = "\n".join(c["text"] for c in chunks)
+    assert_true("【第 1 页】" in joined_all and "项目背景" in joined_all, "page 1 path and content kept")
+    assert_true("【第 2 页】" in joined_all and "核心目标" in joined_all, "page 2 path and content kept")
+    assert_true("【第 3 页】" in joined_all, "page 3 path kept")
+    print("[OK] 5. short fragment merging preserves heading paths")
+
+
+def test_size_bounds_on_long_document():
+    big_prose = "".join([f"第{i}段详细描述区块链联盟链节点准入证书校验与群组隔离通信的核心原则。" for i in range(1, 140)])
+    md = "# 架构手册\n" + big_prose
+    chunks = lp.chunk_markdown(md, "mod-1", "手册", max_chars=480, overlap=60, min_chars=100)
+    assert_true(len(chunks) >= 5, f"long document should be split, got {len(chunks)}")
+    for c in chunks:
+        assert_true(len(c["text"]) <= 700, f"chunk too large ({len(c['text'])})")
+        assert_true(len(c["text"]) >= 80, f"chunk too tiny ({len(c['text'])})")
+    print("[OK] 6. chunk size bounds enforced")
+
+
+def test_html_docx_pdf_parsers():
+    tmp = tempfile.mkdtemp(prefix="lb_parse_test_")
+    try:
+        # HTML
+        html_path = os.path.join(tmp, "sample.html")
+        with open(html_path, "w", encoding="utf-8") as f:
+            f.write("""
+            <html><head><style>.x{}</style><script>alert(1)</script></head><body>
+            <h1>第一章 概览</h1>
+            <h2>1.1 安装步骤</h2>
+            <p>使用以下命令完成环境准备并检查版本。</p>
+            <pre><code class="language-bash">python --version\npip list</code></pre>
+            <table><tr><th>组件</th><th>版本</th></tr><tr><td>numpy</td><td>1.26</td></tr></table>
+            </body></html>
+            """)
+        md_html, ext_html = lp.read_document_text(html_path)
+        assert_true(ext_html == ".md", "html converted to md")
+        assert_true("# 第一章 概览" in md_html and "## 1.1 安装步骤" in md_html, "html headings kept")
+        assert_true("```bash" in md_html and "| 组件 | 版本 |" in md_html, "html code & table kept")
+        assert_true("alert(1)" not in md_html, "script stripped")
+
+        # DOCX
+        import docx
+        docx_path = os.path.join(tmp, "sample.docx")
+        d = docx.Document()
+        d.add_heading("第一部分 基础", level=1)
+        d.add_heading("1.2 参数表", level=2)
+        d.add_paragraph("下面是常用参数的默认值与作用说明，便于离线检索快速定位。")
+        tbl = d.add_table(rows=2, cols=2)
+        tbl.rows[0].cells[0].text = "参数"
+        tbl.rows[0].cells[1].text = "含义"
+        tbl.rows[1].cells[0].text = "port"
+        tbl.rows[1].cells[1].text = "监听端口"
+        d.save(docx_path)
+        md_docx, ext_docx = lp.read_document_text(docx_path)
+        assert_true(ext_docx == ".md", "docx converted to md")
+        assert_true("# 第一部分 基础" in md_docx and "## 1.2 参数表" in md_docx, "docx headings kept")
+        assert_true("| 参数 | 含义 |" in md_docx and "| port | 监听端口 |" in md_docx, "docx table kept in order")
+
+        # PDF 启发式标题识别
+        pages = [
+            "1\n第一章 系统架构\n本章介绍知匣离线工作台的整体架构与安全设计原则。\n1.1 检索引擎\n采用词法与向量混合检索策略。\n- 1 -",
+            "2 / 10\n1.2 生成模块\n本地 llama.cpp 服务负责流式回答生成。\n第 2 页",
+        ]
+        md_pdf = lp._pdf_pages_to_markdown(pages)
+        assert_true("# 第一章 系统架构" in md_pdf and "## 1.1 检索引擎" in md_pdf and "## 1.2 生成模块" in md_pdf, f"pdf headings inferred: {md_pdf}")
+        assert_true("2 / 10" not in md_pdf and "- 1 -" not in md_pdf, "page numbers filtered")
+
+        # PDF 无标题回退按页划分
+        slide_md = lp._pdf_pages_to_markdown(["封面标题", "目录概览"])
+        assert_true("## 第 1 页" in slide_md and "## 第 2 页" in slide_md, "pdf fallback to page headings")
+
+        # TXT 标题识别
+        txt_path = os.path.join(tmp, "note.txt")
+        with open(txt_path, "w", encoding="utf-8") as f:
+            f.write("第一章 总则\n这是总则说明正文。\n1.1 范围\n适用范围说明。\n")
+        md_txt, ext_txt = lp.read_document_text(txt_path)
+        assert_true(ext_txt == ".md" and "# 第一章 总则" in md_txt and "## 1.1 范围" in md_txt, "txt headings inferred")
+
+        print("[OK] 7. HTML / DOCX / PDF / TXT structure parsing")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_e2e_embedding_compatibility():
+    import numpy as np
+    import onnxruntime as ort
+
+    md = "\n".join([
+        "# 第三章 部署指南",
+        "## 3.1 环境准备",
+        "部署知匣离线知识库工作台前请确认系统为 Windows 10 或 Windows 11 64 位，并预留至少 10 GB 硬盘空间用于存放模型。",
+        "## 3.2 启动服务",
+        "```bash",
+        "LoreBox_启动.bat",
+        "```",
+    ])
+    chunks = lp.chunk_markdown(md, "mod-1", "部署指南", max_chars=480, overlap=60, min_chars=80)
+    assert_true(len(chunks) >= 1, "e2e chunks non-empty")
+
+    vocab = lp.load_vocab(lp.VOCAB_PATH)
+    session = ort.InferenceSession(lp.ONNX_PATH, providers=["CPUExecutionProvider"])
+    embed_texts = [(c["sec"] + " " + c["text"]).strip() for c in chunks]
+    f32 = lp.encode_texts(session, vocab, embed_texts, max_len=256)
+    i8 = np.clip(np.rint(f32 * 127.0), -127, 127).astype(np.int8)
+    assert_true(i8.shape == (len(chunks), lp.DIM), f"unexpected vec shape: {i8.shape}")
+
+    # 模拟 inspect_pack.py #0 一致性检验
+    qvec = lp.encode_texts(session, vocab, [embed_texts[0]], max_len=256)[0]
+    stored0 = i8[0].astype(np.float32) / 127.0
+    stored0 = stored0 / (np.linalg.norm(stored0) + 1e-12)
+    sim0 = float(np.dot(qvec, stored0))
+    assert_true(sim0 >= 0.99, f"expected high self-similarity, got {sim0:.4f}")
+    print(f"[OK] 8. E2E BGE embedding consistency (chunks={len(chunks)}, sim0={sim0:.4f})")
+
+
+def main():
+    test_heading_hierarchy_and_prefix()
+    test_overlap_within_section_and_no_cross_section()
+    test_code_block_preservation_and_line_split()
+    test_table_preservation_and_header_repeat()
+    test_fragment_merging_preserves_paths()
+    test_size_bounds_on_long_document()
+    test_html_docx_pdf_parsers()
+    test_e2e_embedding_compatibility()
+    print("[ALL 8 CHUNKING TESTS PASSED]")
+
+
+if __name__ == "__main__":
+    main()
