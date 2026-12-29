@@ -1481,6 +1481,49 @@ console.log("[ALL 12 LOREBOX TESTS PASSED]");
   }
 
   console.log("[ALL 41 LOREBOX TESTS PASSED]");
+
+  // 42. ordered list auto-numbering continues across sub-bullets & blank lines, resets on heading/paragraph/outer-ul
+  {
+    const olMd = [
+      "1. 查询能力差异：",
+      "- LevelDB 支持 Key/范围查询。",
+      "- CouchDB 支持 JSON 字段富查询。",
+      "",
+      "1. 性能对比：",
+      "- LevelDB 内嵌极速。",
+      "",
+      "1. 生态适用性：",
+      "- 可选状态库。",
+      "",
+      "1. 运维关键点：",
+      "- 配置索引。",
+      "",
+      "### 新章节",
+      "1. 应该重新从 1 开始",
+      "",
+      "1. 跨空行递增为 2",
+      "",
+      "普通段落分隔：",
+      "1. 段落后应重新从 1 开始",
+      "",
+      "- 选项 A",
+      "  1. 原因一",
+      "  2. 原因二",
+      "- 选项 B",
+      "  1. 应重新从 1 开始"
+    ].join("\n");
+    const olHtml = solver.renderMarkdownSafe(olMd);
+    assert(olHtml.includes('<ol class="md-list" start="2"><li>性能对比：</li>'), `sub-bullet heading 2 must start="2": ${olHtml}`);
+    assert(olHtml.includes('<ol class="md-list" start="3"><li>生态适用性：</li>'), "sub-bullet heading 3 must start='3'");
+    assert(olHtml.includes('<ol class="md-list" start="4"><li>运维关键点：</li>'), "sub-bullet heading 4 must start='4'");
+    assert(olHtml.includes('<div class="ai-subq-hd">新章节</div><ol class="md-list"><li>应该重新从 1 开始</li>'), "heading must reset ordered list to 1");
+    assert(olHtml.includes('<ol class="md-list" start="2"><li>跨空行递增为 2</li>'), "blank line must keep ordered list incrementing");
+    assert(olHtml.includes('<p class="md-p">普通段落分隔：</p><ol class="md-list"><li>段落后应重新从 1 开始</li>'), "plain paragraph must reset ordered list to 1");
+    assert(olHtml.includes('<li>选项 B</li></ul><ol class="md-list"><li>应重新从 1 开始</li>'), "outer bullet after nested ol must reset inner ol to 1");
+    console.log("[OK] 42. ordered list numbering continuity across sub-bullets & blank lines");
+  }
+
+  console.log("[ALL 42 LOREBOX TESTS PASSED]");
 })().catch((err) => {
   console.error("[FAIL]", err);
   process.exit(1);

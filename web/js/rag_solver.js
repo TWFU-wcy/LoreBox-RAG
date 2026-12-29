@@ -1874,10 +1874,18 @@
       var out = [];
       var inUl = false;
       var inOl = false;
+      var olNextNum = 0;
+      var olIndent = 0;
+      var olParentHeading = false;
 
-      function closeLists() {
+      function closeLists(resetOlSeq) {
         if (inUl) { out.push("</ul>"); inUl = false; }
         if (inOl) { out.push("</ol>"); inOl = false; }
+        if (resetOlSeq) {
+          olNextNum = 0;
+          olIndent = 0;
+          olParentHeading = false;
+        }
       }
 
       for (var i = 0; i < lines.length; i++) {
@@ -1885,24 +1893,24 @@
         var trimmed = line.trim();
 
         if (!trimmed) {
-          closeLists();
+          closeLists(false);
           continue;
         }
         var codeMatch = trimmed.match(/^\u0000CODE(\d+)\u0000$/);
         if (codeMatch) {
-          closeLists();
+          closeLists(true);
           out.push(codeBlocks[parseInt(codeMatch[1], 10)] || "");
           continue;
         }
         var mathBlockMatch = trimmed.match(/^\u0000MATHB(\d+)\u0000$/);
         if (mathBlockMatch) {
-          closeLists();
+          closeLists(true);
           out.push(mathBlocks[parseInt(mathBlockMatch[1], 10)] || "");
           continue;
         }
         // Markdown 表格检测
         if (trimmed.indexOf("|") !== -1 && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
-          closeLists();
+          closeLists(true);
           var parseRow = function (r) {
             return r.trim().replace(/^\||\|$/g, "").split("|").map(function (c) { return renderInline(c.trim()); });
           };
@@ -1922,27 +1930,48 @@
         // 标题 ## / ###
         var hdMatch = trimmed.match(/^#{2,4}\s+(.+)$/);
         if (hdMatch) {
-          closeLists();
+          closeLists(true);
           out.push('<div class="ai-subq-hd">' + renderInline(hdMatch[1]) + '</div>');
           continue;
         }
         // 无序列表
         var ulMatch = trimmed.match(/^[-*•]\s+(.+)$/);
         if (ulMatch) {
+          var ulIndent = (line.match(/^\s*/) || [""])[0].length;
           if (inOl) { out.push("</ol>"); inOl = false; }
+          if (olNextNum > 0 && ulIndent <= olIndent && !olParentHeading) {
+            olNextNum = 0;
+            olIndent = 0;
+          }
           if (!inUl) { out.push('<ul class="md-list">'); inUl = true; }
           out.push("<li>" + renderInline(ulMatch[1]) + "</li>");
           continue;
         }
-        // 有序列表
-        var olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+        // 有序列表（跨空行与子无序列表延续递增序号，避免模型全输出 1. 或被子列表打断重置）
+        var olMatch = trimmed.match(/^(\d+)\.\s+(.+)$/);
         if (olMatch) {
+          var curOlIndent = (line.match(/^\s*/) || [""])[0].length;
+          var explicitNum = parseInt(olMatch[1], 10);
+          var olBody = olMatch[2];
           if (inUl) { out.push("</ul>"); inUl = false; }
-          if (!inOl) { out.push('<ol class="md-list">'); inOl = true; }
-          out.push("<li>" + renderInline(olMatch[1]) + "</li>");
+          if (!inOl) {
+            var startNum;
+            if (olNextNum > 0 && curOlIndent <= olIndent) {
+              startNum = olNextNum;
+            } else {
+              startNum = (isNaN(explicitNum) || explicitNum < 1) ? 1 : explicitNum;
+            }
+            out.push(startNum > 1 ? ('<ol class="md-list" start="' + startNum + '">') : '<ol class="md-list">');
+            inOl = true;
+            olNextNum = startNum;
+          }
+          olIndent = curOlIndent;
+          olParentHeading = /[:：]\s*(?:\*\*)?\s*(?:\[证据\d+\]\s*)*$/.test(olBody.trim());
+          olNextNum++;
+          out.push("<li>" + renderInline(olBody) + "</li>");
           continue;
         }
-        closeLists();
+        closeLists(true);
         // 【结论】独立段落渲染为浅色底纹摘要卡片（兼容 **【结论】** 文本 / **【结论】文本**，保留 ai-verdict 类名）
         var concMatch = trimmed.match(/^(?:\*\*)?【结论】(?:\*\*)?[：:\s]*([\s\S]+)$/);
         if (concMatch) {
