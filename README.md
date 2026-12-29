@@ -8,7 +8,7 @@
 本仓库仅包含工作台代码、打包与导入工具以及一份极小的**示例知识库**（`knowledges/sample/`），不含运行组件二进制、大模型文件与完整领域知识库。
 
 <p align="center">
-  <img src="./docs/ScreenShot_2026-12-29_235513_420.png" alt="知匣 LoreBox RAG 工作台界面：左侧显示本地模型考场版回答、结论卡片与可点击引用角标，右侧显示知识库信息卡与命中原文证据" width="860">
+  <img src="./docs/workbench-demo.png" alt="知匣 LoreBox RAG 工作台界面：左侧显示本地模型考场版回答、结论卡片与可点击引用角标，右侧显示知识库信息卡与命中原文证据" width="860">
 </p>
 
 ## 核心特性
