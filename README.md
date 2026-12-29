@@ -4,74 +4,82 @@
 
 作者：[@TWFU-wcy](https://github.com/TWFU-wcy) · 协议：[MIT License](./LICENSE) · 最新版本：[GitHub Releases](https://github.com/TWFU-wcy/LoreBox-RAG/releases/latest)
 
-所有对话与检索都在你自己的电脑上完成，不依赖云端 API，不需要搭建数据库。  
-本开源仓库仅包含工作台代码、工具链与一份极小的**示例知识库**（`knowledges/sample/`），不含大模型与完整领域知识库。
+所有问答和检索都在你自己的电脑上完成，不需要联网调用云端接口，也不需要搭建数据库。  
+本仓库仅包含工作台代码、打包与导入工具以及一份极小的**示例知识库**（`knowledges/sample/`），不含运行组件二进制、大模型文件与完整领域知识库。
 
-## 使用声明
-
-- 仅供个人日常学习、自学和复习使用；考核场景是否允许使用请以学校/老师要求为准。
-- 回答由本地模型根据知识库原文生成，可能有误，命令和配置请以原文为准。
-- 完整知识库内容请勿转卖或公开传播。
+<p align="center">
+  <img src="./docs/workbench-demo.png" alt="知匣 LoreBox RAG 工作台界面：左侧显示基于示例知识库的本地模型回答与可点击原文标记，右侧显示命中的原文证据" width="860">
+</p>
 
 ## 核心特性
 
-- **开箱即引导，国内镜像直连下载**：首次双击 `LoreBox_启动.bat`，缺少运行组件或模型时会主动询问是否通过国内镜像自动下载并放好（支持断点续传），无需手动翻找链接。
-- **硬件自适应与防截断**：自动检测显卡（优先独显）、显存与内存，智能推荐合适模型并估算 GPU 卸载层数与上下文长度；前端自动读取服务端 `/props` 实际上下文并按空间裁剪证据，开启 `cache_prompt` 降低首字延迟。
-- **离线语义混合检索 + 可溯源**：浏览器端 Web Worker 运行 `bge-small-zh` 量化向量，结合词法与 RRF 融合排序；回答先亮原文、支持点击角标定位，离线或模型繁忙时可随时切换「**只搜原文**」。
-- **知识库热切换 & 跨设备便携**：支持多知识库顶栏秒切换（无须重启服务）；放现成知识库进 `knowledges\` 即可免 Python 自动识别；「离线便携包」支持同时打包标准版与轻量版模型，启动时自动按目标电脑配置推荐。
+- **不用联网、不用装数据库**：提问、检索和保存都在本机完成。首次启动如果缺少运行组件或模型，会按终端提示直接从官方上游渠道（优先国内镜像）自动下载，并自动校验 SHA-256，防止下载损坏或被掉包。
+- **回答先给原文出处，点一下能定位**：提问后先列出命中的知识库原文，再由本地大模型结合原文生成回答；回答里的出处标记点一下就能定位到右侧对应原文。不想等模型生成时，可随时切换到「**只搜原文**」。
+- **没独显也能跑，自动推荐合适模型**：启动时自动检测显卡、显存和内存，推荐更适合当前电脑的模型并估算运行参数；有独显优先使用显卡加速，核显或纯 CPU 也能运行。
+- **知识库可热切换，也可打包带走**：顶栏直接切换多个本地知识库，无需重启服务；把现成知识库文件夹放进 `knowledges\` 就会自动识别；也支持勾选模型和知识库打包为离线便携包，拷到其他电脑解压即可使用。
+
+## 配置要求
+
+| 项目 | 要求 / 建议 |
+| :--- | :--- |
+| **操作系统** | 仅支持 **Windows 10 / 11（64 位）** |
+| **使用 7B 模型** | 建议 **8 GB 显存 + 16 GB 内存**及以上（回答质量更高） |
+| **使用 1.5B 模型** | 核显与轻薄本可运行（体积更小，资源占用低） |
+| **无独显（纯 CPU）** | 能用但生成速度较慢，建议选 1.5B 模型，或直接用「只搜原文」模式 |
+| **首次下载流量** | 运行组件约 **63 MB**（`llama.cpp` 约 30 MB + 中文语义模型约 23 MB + WASM 运行库约 10 MB，仅首次下载）+ 本地模型约 **1.0 GB**（1.5B）或 **4.4 GB**（7B）；同时下载两个模型约 **5.4 GB** |
 
 ## 快速开始（3 步上手）
 
-1. **下载压缩包并解压到本地硬盘**（不要在压缩软件内直接双击；根目录另有 `使用前请看.txt` 可随时用记事本打开）。
-2. **双击 `LoreBox_启动.bat`**，按终端提示完成首次准备（已备齐组件和模型会直接秒启），就绪后浏览器自动打开工作台。
-3. **用完双击 `LoreBox_停止.bat`**，或直接关掉任务栏最小化的黑色模型窗口（只关浏览器标签页不会停止后台模型）。
+1. **下载源码包并解压到本地硬盘**  
+   本仓库只发布源代码，不重复打包二进制运行组件。首次使用请前往 [GitHub Releases](https://github.com/TWFU-wcy/LoreBox-RAG/releases/latest) 下载最新版本的 **`Source code (zip)`**（也可以直接下载最新主分支：[GitHub 直链](https://github.com/TWFU-wcy/LoreBox-RAG/archive/refs/heads/main.zip) · [国内加速直链](https://gh-proxy.org/https://github.com/TWFU-wcy/LoreBox-RAG/archive/refs/heads/main.zip)）。  
+   请完整解压到本地硬盘后再操作，不要在压缩软件内直接双击运行；根目录附有 `使用前请看.txt` 可随时用记事本打开。
+
+2. **双击 `LoreBox_启动.bat`**  
+   按黑色终端窗口里的提示完成首次准备：脚本会直接从各组件官方上游渠道下载运行组件与模型，并自动校验 SHA-256 完整性。启动就绪后，浏览器会自动打开工作台。
+
+3. **用完双击 `LoreBox_停止.bat`**  
+   也可以直接关闭任务栏最小化的黑色模型窗口（只关浏览器标签页不会停止后台模型）。
 
 ## 常用脚本一览
 
 | 脚本 | 作用 | 是否需要 Python |
 | :--- | :--- | :--- |
-| **`LoreBox_启动.bat`** | 同步知识库、缺件国内镜像自动下载、挑显卡配参并启动工作台 | 不需要 |
+| **`LoreBox_启动.bat`** | 识别本地知识库、从官方上游补齐组件并校验、检测硬件并启动工作台 | 不需要 |
 | **`LoreBox_停止.bat`** | 安全关闭后台模型服务，释放显存与内存 | 不需要 |
-| **`LoreBox_导入知识库.bat`** | 拖放文件夹或双击导入 `.md/.txt/.docx/.pdf/.html`（缺依赖可一键自动安装） | 需要 Python 3 |
+| **`LoreBox_导入知识库.bat`** | 拖放文件夹或双击导入 `.md/.txt/.docx/.pdf/.html`（缺依赖可按提示自动安装） | 需要 Python 3 |
 | **`LoreBox_打包带走.bat`** | 勾选模型与知识库生成离线便携包（对方免 Python 解压即用） | 仅打包电脑需要 |
 
-## 运行组件与推荐模型（手动参考）
+## 运行组件与推荐模型（官方上游手动参考）
 
-正常情况下直接跟着 `LoreBox_启动.bat` 提示操作即可自动下载；如需手动获取：
+正常情况下直接跟着 `LoreBox_启动.bat` 的提示操作即可自动从官方上游下载并完成 SHA-256 校验；如需手动获取，各文件精确字节数与校验值见 [docs/CHECKSUMS.md](./docs/CHECKSUMS.md)：
 
-- **运行组件包**（约 42 MB，解压覆盖到仓库根目录）：[Releases（Latest）](https://github.com/TWFU-wcy/LoreBox-RAG/releases/latest)（含 `bin/` 与 `web/assets/` 下的 `.onnx`、`.wasm`）。
-- **推荐本地模型**（均为 Apache 2.0 协议，放入 `models/` 目录）：
-  - **`Qwen2.5-7B-Instruct (Q4_K_M)`**：约 4.4 GB（2 个分卷都要下载），适合 8 GB 显存 / 16 GB 内存及以上电脑。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/files)
-  - **`Qwen2.5-1.5B-Instruct (Q4_K_M)`**：约 1.0 GB（单文件），适合核显 / 轻薄本 / 低配置电脑。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/files)
+- **本地推理引擎 `llama.cpp`（`b13559`，约 30 MB）**：下载 `llama-b13559-bin-win-vulkan-x64.zip`，将 `llama-server.exe` 与 `*.dll` 解压到 `bin\` 目录。[官方 Release](https://github.com/ggml-org/llama.cpp/releases/tag/b13559) · [国内镜像直链](https://gh-proxy.org/https://github.com/ggml-org/llama.cpp/releases/download/b13559/llama-b13559-bin-win-vulkan-x64.zip)
+- **中文语义检索模型 `Xenova/bge-small-zh-v1.5`（约 23 MB）**：下载 `onnx/model_quantized.onnx`，重命名为 `bge_model_quantized.onnx` 放入 `web\assets\` 目录。[魔搭下载](https://modelscope.cn/models/Xenova/bge-small-zh-v1.5/files) · [Hugging Face 备用](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/main/onnx)
+- **ONNX Runtime WASM 运行库（`1.18.0`，约 10 MB）**：下载 `ort-wasm-simd.wasm` 放入 `web\assets\` 目录。[国内镜像直链](https://registry.npmmirror.com/onnxruntime-web/1.18.0/files/dist/ort-wasm-simd.wasm) · [unpkg 官方直链](https://unpkg.com/onnxruntime-web@1.18.0/dist/ort-wasm-simd.wasm)
+- **推荐本地大模型**（均为 Apache 2.0 协议，手动下载后放入 `models\` 目录）：
+  - **`Qwen2.5-7B-Instruct (Q4_K_M)`**：约 4.4 GB（2 个分卷都要下载），建议 8 GB 显存 + 16 GB 内存及以上。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/files)
+  - **`Qwen2.5-1.5B-Instruct (Q4_K_M)`**：约 1.0 GB（单文件），核显与轻薄本可运行。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/files)
 
-## 项目结构
+## 常见问题
 
-```text
-LoreBox-RAG/
-├── LoreBox_启动.bat              # 一键启动（含缺件引导、自动选卡与参数估算）
-├── LoreBox_停止.bat              # 安全关闭后台模型服务
-├── LoreBox_导入知识库.bat         # 拖放/弹窗导入文档生成知识库
-├── LoreBox_打包带走.bat           # 交互式打包离线便携包
-├── 使用前请看.txt                 # 简洁使用声明与三步上手（随便携包带走）
-├── requirements.txt              # 导入知识库工具链 Python 依赖
-├── bin/                          # [不入库] llama-server.exe 与 Vulkan/CPU DLL
-├── models/                       # [不入库] 本地 .gguf 模型（自动发现与推荐）
-├── knowledges/
-│   └── sample/                   # 开源附带的示例知识库（2 模块 / 10 条）
-├── web/                          # 离线前端工作台（HTML/CSS/JS + 语义检索 Worker）
-│   └── knowledges_index.json     # 随仓默认索引（本机运行时生成 .local.json 已忽略）
-├── tools/
-│   ├── lorebox_helper.ps1        # 终端交互美化、硬件检测与镜像下载助手（内部调用）
-│   ├── lorebox_pack.py           # 知识库切片与离线 BGE 向量构建 CLI
-│   ├── lorebox_export.py         # 离线便携包打包 CLI
-│   └── inspect_pack.py           # 知识库完整性与向量一致性校验
-├── tests/
-│   └── test_lorebox_v2.js        # 核心引擎与渲染单元测试
-├── LICENSE                       # MIT License
-└── THIRD_PARTY_NOTICES.md        # 第三方组件与模型许可说明
-```
+**1. 杀毒软件拦截 `bat` / `ps1` / `llama-server.exe` 怎么办？**  
+`.bat` 和 `.ps1` 是本仓库的开源明文脚本，`llama-server.exe` 由启动脚本直接从开源项目 `llama.cpp` 的官方 GitHub Release 下载（见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）。因为没有购买商业代码签名，部分安全软件可能弹出提醒。请先确认源码来自本仓库，并用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照 [docs/CHECKSUMS.md](./docs/CHECKSUMS.md) 核对 SHA-256；确认无误后，再在安全软件拦截提示中选择「放行」或将项目目录加入信任列表即可，**不需要关闭杀毒软件**。
+
+**2. 双击 `LoreBox_启动.bat` 没反应，或浏览器没有自动打开怎么办？**  
+- 先确认已经**完整解压**到本地硬盘，不要在压缩软件里直接双击。
+- 看任务栏里是否打开了黑色终端窗口；脚本会在 `8787`–`8795` 之间自动挑一个空闲端口，并把完整地址（如 `http://127.0.0.1:8787`）打印在窗口里，手动复制到浏览器打开即可。
+- 如果显卡模式启动超时，脚本会自动切换到纯 CPU 模式重试一次；仍失败时请按窗口末尾提示检查模型文件是否完整、可用内存是否足够。
+
+**3. 模型或运行组件下载中断怎么办？**  
+重新双击 `LoreBox_启动.bat`，脚本会基于 `.part` 临时文件自动断点续传，不需要从头下。下载完成后会自动校验 SHA-256；如果校验不通过，脚本会自动删掉损坏的临时文件并提示重试，不会把坏文件留在 `bin\`、`web\assets\` 或 `models\` 里。
+
+## 使用声明
+
+- 仅供个人日常学习、自学和复习使用；考核场景是否允许使用请以学校/老师要求为准。
+- 回答由本地模型根据知识库原文生成，可能有误，命令和配置请以原文为准。
+- 完整领域知识库不随本仓库提供。
 
 ## 开源许可与开发者自检
 
-- 开源协议：[MIT License](./LICENSE) · 第三方声明：[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) · 导入依赖：[requirements.txt](./requirements.txt)
+- 开源协议：[MIT License](./LICENSE) · 第三方声明：[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) · 校验值：[CHECKSUMS.md](./docs/CHECKSUMS.md) · 发版清单：[RELEASE_CHECKLIST.md](./docs/RELEASE_CHECKLIST.md) · 导入依赖：[requirements.txt](./requirements.txt)
 - 仅开发者自检用（普通用户忽略）：`node tests\test_lorebox_v2.js`、`python tools\inspect_pack.py`

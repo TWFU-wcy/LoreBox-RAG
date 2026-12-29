@@ -41,8 +41,8 @@ if exist "%HELPER%" (
     )
 ) else if not exist "%BIN%" (
     echo [错误] 未找到推理引擎 %BIN%
-    echo 请前往 GitHub Release 下载运行组件包并解压到当前目录：
-    echo   https://gh-proxy.org/https://github.com/TWFU-wcy/LoreBox-RAG/releases/latest
+    echo 请前往 llama.cpp 官方 Release 下载 win-vulkan-x64 压缩包，将 llama-server.exe 与 *.dll 解压到 bin\：
+    echo   https://github.com/ggml-org/llama.cpp/releases/tag/b13559
     pause
     exit /b 1
 )

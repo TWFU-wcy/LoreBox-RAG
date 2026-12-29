@@ -28,6 +28,38 @@
 
 $ErrorActionPreference = "Stop"
 
+# ============================================================
+# 官方上游组件配置区（升级上游版本时请同步更新 docs/CHECKSUMS.md）
+# ============================================================
+$LLAMA_CPP_TAG          = "b13559"
+$LLAMA_CPP_ZIP_NAME     = "llama-$LLAMA_CPP_TAG-bin-win-vulkan-x64.zip"
+$LLAMA_CPP_OFFICIAL_URL = "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_CPP_TAG/$LLAMA_CPP_ZIP_NAME"
+$LLAMA_CPP_SHA256       = "4d21c498e36e6ae685ad5a42deffb3b1824957e4fce7b522069fa341ee137031"
+
+$BGE_ONNX_OFFICIAL_URL  = "https://huggingface.co/Xenova/bge-small-zh-v1.5/resolve/main/onnx/model_quantized.onnx"
+$BGE_ONNX_URLS          = @(
+    "https://modelscope.cn/models/Xenova/bge-small-zh-v1.5/resolve/master/onnx/model_quantized.onnx",
+    "https://hf-mirror.com/Xenova/bge-small-zh-v1.5/resolve/main/onnx/model_quantized.onnx",
+    $BGE_ONNX_OFFICIAL_URL
+)
+$BGE_ONNX_SHA256        = "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"
+
+$ORT_WASM_VERSION       = "1.18.0"
+$ORT_WASM_OFFICIAL_URL  = "https://unpkg.com/onnxruntime-web@$ORT_WASM_VERSION/dist/ort-wasm-simd.wasm"
+$ORT_WASM_URLS          = @(
+    "https://registry.npmmirror.com/onnxruntime-web/$ORT_WASM_VERSION/files/dist/ort-wasm-simd.wasm",
+    $ORT_WASM_OFFICIAL_URL,
+    "https://cdn.jsdelivr.net/npm/onnxruntime-web@$ORT_WASM_VERSION/dist/ort-wasm-simd.wasm"
+)
+$ORT_WASM_SHA256        = "f533b5f21790563d7556c611c3835ac65848ee326da2689aac54ed7d9cc8c6a4"
+
+# 推荐模型官方 SHA-256（来源：魔搭 ModelScope 官方仓库，经 hf-mirror 交叉验证）
+$MODEL_SHA256_MAP = @{
+    "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db"
+    "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf" = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a"
+    "qwen2.5-1.5b-instruct-q4_k_m.gguf"              = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
+}
+
 function Write-Line {
     param([string]$Message, [string]$Color = "Gray", [switch]$NoNewline)
     if ($NoNewline) {
@@ -305,29 +337,43 @@ function Invoke-SyncKb {
     }
 }
 
-function Resolve-RuntimeAssetUrl {
-    $fallbackUrl = "https://github.com/TWFU-wcy/LoreBox-RAG/releases/download/v0.4.0/LoreBox-RAG-v0.4.0-runtime-win-x64.zip"
-    $apiUrls = @(
-        "https://gh-proxy.org/https://api.github.com/repos/TWFU-wcy/LoreBox-RAG/releases/latest",
-        "https://gh-proxy.com/https://api.github.com/repos/TWFU-wcy/LoreBox-RAG/releases/latest",
-        "https://api.github.com/repos/TWFU-wcy/LoreBox-RAG/releases/latest"
+function Test-FileSha256 {
+    param(
+        [string]$FilePath,
+        [string]$ExpectedSha256,
+        [string]$Label = "文件",
+        [string]$ManualUrl = ""
     )
-    foreach ($api in $apiUrls) {
-        try {
-            $raw = & curl.exe -sfL --connect-timeout 8 --max-time 12 $api 2>$null
-            if ($LASTEXITCODE -eq 0 -and $raw) {
-                $obj = ($raw -join "`n") | ConvertFrom-Json
-                if ($obj -and $obj.assets) {
-                    foreach ($a in $obj.assets) {
-                        if ($a.name -like "*runtime-win-x64.zip" -and $a.browser_download_url) {
-                            return [string]$a.browser_download_url
-                        }
-                    }
-                }
-            }
-        } catch {}
+    if (-not $ExpectedSha256 -or -not $ExpectedSha256.Trim()) {
+        return $true
     }
-    return $fallbackUrl
+    if (-not (Test-Path -LiteralPath $FilePath)) {
+        Write-Msg "err" ($Label + " 不存在，无法执行 SHA-256 校验。")
+        return $false
+    }
+    $expected = $ExpectedSha256.Trim().ToLowerInvariant()
+    try {
+        $actual = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+    } catch {
+        Write-Msg "err" ($Label + " 计算 SHA-256 失败，已拒绝使用并删除异常文件：" + $_.Exception.Message)
+        Remove-Item -LiteralPath $FilePath -Force -ErrorAction SilentlyContinue
+        if ($ManualUrl) {
+            Write-Line ("  官方手动下载地址：" + $ManualUrl) "Cyan"
+        }
+        return $false
+    }
+    if ($actual -eq $expected) {
+        Write-Msg "ok" ($Label + " SHA-256 校验通过")
+        return $true
+    }
+    Write-Msg "err" ($Label + " SHA-256 校验失败，已拒绝使用并删除异常文件！")
+    Write-Line ("  期望 SHA-256：" + $expected) "Yellow"
+    Write-Line ("  实际 SHA-256：" + $actual) "Red"
+    Remove-Item -LiteralPath $FilePath -Force -ErrorAction SilentlyContinue
+    if ($ManualUrl) {
+        Write-Line ("  官方手动下载地址：" + $ManualUrl) "Cyan"
+    }
+    return $false
 }
 
 function Invoke-DownloadWithMirrors {
@@ -335,7 +381,9 @@ function Invoke-DownloadWithMirrors {
         [string[]]$Urls,
         [string]$PartPath,
         [int64]$MinBytes = 1048576,
-        [string]$Label = "文件"
+        [string]$Label = "文件",
+        [string]$ExpectedSha256 = "",
+        [string]$ManualUrl = ""
     )
     $parent = Split-Path -Parent $PartPath
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
@@ -348,6 +396,15 @@ function Invoke-DownloadWithMirrors {
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $PartPath)) {
             $len = (Get-Item -LiteralPath $PartPath).Length
             if ($len -ge $MinBytes) {
+                if ($ExpectedSha256) {
+                    Write-Line ("  正在校验 " + $Label + " 的 SHA-256（大文件可能需要几秒到十几秒）...") "DarkGray"
+                    $hashOk = Test-FileSha256 -FilePath $PartPath -ExpectedSha256 $ExpectedSha256 -Label $Label -ManualUrl $ManualUrl
+                    if ($hashOk) {
+                        return $true
+                    }
+                    Write-Msg "warn" "已清理校验失败的临时文件，正在尝试下一条线路..."
+                    continue
+                }
                 return $true
             }
             Write-Msg "warn" ("下载文件过小（" + (Format-FileSize $len) + "），可能被拦截，尝试下一条镜像...")
@@ -362,102 +419,170 @@ function Invoke-DownloadWithMirrors {
 function Invoke-EnsureRuntime {
     param([string]$BaseRoot, [switch]$IsDryRun)
     if (-not $BaseRoot) { $BaseRoot = (Get-Location).Path }
-    $reqFiles = @(
-        "bin\llama-server.exe",
-        "web\assets\bge_model_quantized.onnx",
-        "web\assets\ort-wasm-simd.wasm"
-    )
-    $missing = @()
-    foreach ($rel in $reqFiles) {
-        if (-not (Test-Path -LiteralPath (Join-Path $BaseRoot $rel))) {
-            $missing += $rel
-        }
-    }
-    if ($missing.Count -eq 0) {
+    $binExe = Join-Path $BaseRoot "bin\llama-server.exe"
+    $bgePath = Join-Path $BaseRoot "web\assets\bge_model_quantized.onnx"
+    $ortPath = Join-Path $BaseRoot "web\assets\ort-wasm-simd.wasm"
+
+    $needLlama = -not (Test-Path -LiteralPath $binExe)
+    $needBge   = -not (Test-Path -LiteralPath $bgePath)
+    $needOrt   = -not (Test-Path -LiteralPath $ortPath)
+
+    if (-not $needLlama -and -not $needBge -and -not $needOrt) {
         Write-Line "  运行组件检查：完整" "DarkGray"
         exit 0
     }
 
+    $missingItems = @()
+    $estMb = 0
+    if ($needLlama) { $missingItems += "bin\llama-server.exe（llama.cpp $LLAMA_CPP_TAG，约 30 MB）"; $estMb += 30 }
+    if ($needBge)   { $missingItems += "web\assets\bge_model_quantized.onnx（Xenova/bge-small-zh-v1.5，约 23 MB）"; $estMb += 23 }
+    if ($needOrt)   { $missingItems += "web\assets\ort-wasm-simd.wasm（onnxruntime-web $ORT_WASM_VERSION，约 10 MB）"; $estMb += 10 }
+
+    $llamaMirror1 = "https://gh-proxy.org/" + $LLAMA_CPP_OFFICIAL_URL
+    $llamaMirror2 = "https://gh-proxy.com/" + $LLAMA_CPP_OFFICIAL_URL
+
     Write-Host ""
     Write-Line "------------------------------------------------------------" "Yellow"
-    Write-Msg "warn" "缺少必要的本地运行组件（约 42 MB，只需下载一次）："
-    foreach ($m in $missing) {
+    Write-Msg "warn" ("缺少必要的本地运行组件（共约 " + $estMb + " MB，直接从官方上游下载并校验 SHA-256，只需一次）：")
+    foreach ($m in $missingItems) {
         Write-Line ("    - " + $m) "Yellow"
     }
     Write-Line "------------------------------------------------------------" "Yellow"
 
-    $assetUrl = Resolve-RuntimeAssetUrl
-    $mirrorUrl1 = "https://gh-proxy.org/" + $assetUrl
-    $mirrorUrl2 = "https://gh-proxy.com/" + $assetUrl
-
     if ($IsDryRun) {
-        Write-Msg "info" ("解析到最新版本组件地址：" + $assetUrl)
-        Write-Msg "info" ("优先国内镜像线路：" + $mirrorUrl1)
-        Write-Msg "info" ("备用国内镜像线路：" + $mirrorUrl2)
+        if ($needLlama) {
+            Write-Msg "info" ("llama.cpp 官方地址：" + $LLAMA_CPP_OFFICIAL_URL)
+            Write-Msg "info" ("llama.cpp 优先镜像：" + $llamaMirror1)
+            Write-Msg "info" ("llama.cpp SHA-256：" + $LLAMA_CPP_SHA256)
+        }
+        if ($needBge) {
+            Write-Msg "info" ("BGE ONNX 官方地址：" + $BGE_ONNX_OFFICIAL_URL)
+            Write-Msg "info" ("BGE ONNX 优先镜像：" + $BGE_ONNX_URLS[0])
+            Write-Msg "info" ("BGE ONNX SHA-256：" + $BGE_ONNX_SHA256)
+        }
+        if ($needOrt) {
+            Write-Msg "info" ("ORT WASM 官方地址：" + $ORT_WASM_OFFICIAL_URL)
+            Write-Msg "info" ("ORT WASM 优先镜像：" + $ORT_WASM_URLS[0])
+            Write-Msg "info" ("ORT WASM SHA-256：" + $ORT_WASM_SHA256)
+        }
         Write-Line "  [DryRun] 跳过实际询问与下载" "DarkGray"
         exit 0
     }
 
     Write-Host ""
-    $ans = Read-Host "是否立即通过国内镜像自动下载并解压放好？[Y/n] (直接回车=是)"
+    $ans = Read-Host "是否立即从官方上游（优先国内镜像）自动下载、校验并放好？[Y/n] (直接回车=是)"
     if ($ans -and $ans.Trim().ToLower() -in @("n", "no")) {
         Write-Host ""
-        Write-Msg "info" "你可以手动下载后解压覆盖到项目根目录："
-        Write-Line ("  国内镜像直链：" + $mirrorUrl1) "Cyan"
-        Write-Line "  Release 页面：https://gh-proxy.org/https://github.com/TWFU-wcy/LoreBox-RAG/releases/latest" "DarkGray"
-        Write-Line "  官方原地址：  https://github.com/TWFU-wcy/LoreBox-RAG/releases/latest" "DarkGray"
+        Write-Msg "info" "你可以手动从官方上游下载并放到对应目录（校验值见 docs\CHECKSUMS.md）："
+        if ($needLlama) {
+            Write-Line ("  1. llama.cpp（解压 llama-server.exe 与 *.dll 到 bin\）：" + $LLAMA_CPP_OFFICIAL_URL) "Cyan"
+            Write-Line ("     国内镜像：" + $llamaMirror1) "DarkGray"
+        }
+        if ($needBge) {
+            Write-Line ("  2. 中文语义模型（重命名为 bge_model_quantized.onnx 放到 web\assets\）：" + $BGE_ONNX_URLS[0]) "Cyan"
+            Write-Line ("     官方源：  " + $BGE_ONNX_OFFICIAL_URL) "DarkGray"
+        }
+        if ($needOrt) {
+            Write-Line ("  3. WASM 运行库（保存为 ort-wasm-simd.wasm 放到 web\assets\）：" + $ORT_WASM_URLS[0]) "Cyan"
+            Write-Line ("     官方源：  " + $ORT_WASM_OFFICIAL_URL) "DarkGray"
+        }
         exit 1
     }
 
-    $tmpZip = Join-Path $env:TEMP "lorebox_runtime_win_x64.zip.part"
-    $tmpFinal = Join-Path $env:TEMP "lorebox_runtime_win_x64.zip"
-    $tmpExt = Join-Path $env:TEMP "lorebox_runtime_extract"
-    if (Test-Path -LiteralPath $tmpExt) { Remove-Item -LiteralPath $tmpExt -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path -LiteralPath $tmpFinal) { Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue }
+    if ($needLlama) {
+        $tmpZip = Join-Path $env:TEMP "lorebox_llama_win_x64.zip.part"
+        $tmpFinal = Join-Path $env:TEMP "lorebox_llama_win_x64.zip"
+        $tmpExt = Join-Path $env:TEMP "lorebox_llama_extract"
+        if (Test-Path -LiteralPath $tmpExt) { Remove-Item -LiteralPath $tmpExt -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $tmpFinal) { Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue }
 
-    $ok = Invoke-DownloadWithMirrors -Urls @($mirrorUrl1, $mirrorUrl2, $assetUrl) -PartPath $tmpZip -MinBytes 5242880 -Label "运行组件包"
-    if (-not $ok) {
-        Write-Host ""
-        Write-Msg "err" "自动下载失败，请检查网络连接或手动下载："
-        Write-Line ("  国内镜像直链：" + $mirrorUrl1) "Cyan"
-        Write-Line "  下载后解压覆盖到当前目录（确保 bin\llama-server.exe 存在），再重新双击启动。" "Gray"
-        exit 1
-    }
-
-    Move-Item -LiteralPath $tmpZip -Destination $tmpFinal -Force
-    Write-Msg "step" "正在解压并安装运行组件到 bin\ 与 web\assets\ ..."
-    try {
-        New-Item -ItemType Directory -Force -Path $tmpExt | Out-Null
-        Expand-Archive -LiteralPath $tmpFinal -DestinationPath $tmpExt -Force
-
-        $srcRoot = $tmpExt
-        if (-not (Test-Path -LiteralPath (Join-Path $srcRoot "bin\llama-server.exe"))) {
-            $subDir = Get-ChildItem -LiteralPath $tmpExt -Directory | Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "bin\llama-server.exe") } | Select-Object -First 1
-            if ($subDir) { $srcRoot = $subDir.FullName }
+        Write-Msg "step" "下载 llama.cpp $LLAMA_CPP_TAG 推理引擎（Vulkan/CPU）..."
+        $ok = Invoke-DownloadWithMirrors -Urls @($llamaMirror1, $llamaMirror2, $LLAMA_CPP_OFFICIAL_URL) -PartPath $tmpZip -MinBytes 10485760 -Label "llama.cpp $LLAMA_CPP_TAG" -ExpectedSha256 $LLAMA_CPP_SHA256 -ManualUrl $LLAMA_CPP_OFFICIAL_URL
+        if (-not $ok) {
+            Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue
+            Write-Host ""
+            Write-Msg "err" "llama.cpp 下载或 SHA-256 校验失败，已拒绝解压安装并清理临时文件。"
+            Write-Line ("  官方手动直链：" + $LLAMA_CPP_OFFICIAL_URL) "Cyan"
+            Write-Line ("  国内镜像直链：" + $llamaMirror1) "DarkGray"
+            Write-Line "  下载后对照 docs\CHECKSUMS.md 核对 SHA-256，并将 llama-server.exe 与 *.dll 解压到 bin\ 目录。" "Gray"
+            exit 1
         }
 
-        foreach ($folder in @("bin", "web")) {
-            $s = Join-Path $srcRoot $folder
-            if (Test-Path -LiteralPath $s) {
-                $d = Join-Path $BaseRoot $folder
-                if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
-                Copy-Item -Path (Join-Path $s "*") -Destination $d -Recurse -Force
+        Move-Item -LiteralPath $tmpZip -Destination $tmpFinal -Force
+        Write-Msg "step" "正在解压 llama-server.exe 与运行库到 bin\ ..."
+        try {
+            New-Item -ItemType Directory -Force -Path $tmpExt | Out-Null
+            Expand-Archive -LiteralPath $tmpFinal -DestinationPath $tmpExt -Force
+
+            $srcRoot = $tmpExt
+            if (-not (Test-Path -LiteralPath (Join-Path $srcRoot "llama-server.exe"))) {
+                $hitExe = Get-ChildItem -LiteralPath $tmpExt -Filter "llama-server.exe" -Recurse -File | Select-Object -First 1
+                if ($hitExe) { $srcRoot = $hitExe.DirectoryName }
+            }
+            $binDir = Join-Path $BaseRoot "bin"
+            if (-not (Test-Path -LiteralPath $binDir)) { New-Item -ItemType Directory -Force -Path $binDir | Out-Null }
+            $serverSrc = Join-Path $srcRoot "llama-server.exe"
+            if (Test-Path -LiteralPath $serverSrc) {
+                Copy-Item -LiteralPath $serverSrc -Destination (Join-Path $binDir "llama-server.exe") -Force
+            }
+            Get-ChildItem -LiteralPath $srcRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $binDir $_.Name) -Force
+            }
+        } catch {
+            Write-Msg "err" ("解压失败：" + $_.Exception.Message)
+            Write-Line ("  压缩包已保留在：" + $tmpFinal) "DarkGray"
+            exit 1
+        } finally {
+            Remove-Item -LiteralPath $tmpExt -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $binExe) {
+                Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue
             }
         }
-    } catch {
-        Write-Msg "err" ("解压失败：" + $_.Exception.Message)
-        Write-Line ("  压缩包已保留在：" + $tmpFinal) "DarkGray"
-        exit 1
-    } finally {
-        Remove-Item -LiteralPath $tmpExt -Recurse -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path -LiteralPath $binExe)) {
+            Write-Msg "err" "解压后仍未找到 bin\llama-server.exe，请手动检查压缩包内容。"
+            exit 1
+        }
     }
 
-    if (-not (Test-Path -LiteralPath (Join-Path $BaseRoot "bin\llama-server.exe"))) {
-        Write-Msg "err" "解压后仍未找到 bin\llama-server.exe，请手动检查压缩包内容。"
-        exit 1
+    $assetsDir = Join-Path $BaseRoot "web\assets"
+    if (($needBge -or $needOrt) -and -not (Test-Path -LiteralPath $assetsDir)) {
+        New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
     }
-    Write-Msg "ok" "运行组件已自动下载并安装到位！"
+
+    if ($needBge) {
+        $bgePart = $bgePath + ".part"
+        Write-Msg "step" "下载中文语义检索模型 bge_model_quantized.onnx..."
+        $okBge = Invoke-DownloadWithMirrors -Urls $BGE_ONNX_URLS -PartPath $bgePart -MinBytes 10485760 -Label "bge_model_quantized.onnx" -ExpectedSha256 $BGE_ONNX_SHA256 -ManualUrl $BGE_ONNX_OFFICIAL_URL
+        if (-not $okBge) {
+            Remove-Item -LiteralPath $bgePart -Force -ErrorAction SilentlyContinue
+            Write-Host ""
+            Write-Msg "err" "中文语义检索模型下载或 SHA-256 校验失败，已清理临时文件。"
+            Write-Line ("  魔搭直链：" + $BGE_ONNX_URLS[0]) "Cyan"
+            Write-Line ("  官方直链：" + $BGE_ONNX_OFFICIAL_URL) "DarkGray"
+            Write-Line "  下载后重命名为 bge_model_quantized.onnx 放到 web\assets\ 目录。" "Gray"
+            exit 1
+        }
+        Move-Item -LiteralPath $bgePart -Destination $bgePath -Force
+    }
+
+    if ($needOrt) {
+        $ortPart = $ortPath + ".part"
+        Write-Msg "step" "下载 ONNX Runtime WASM 运行库 ort-wasm-simd.wasm..."
+        $okOrt = Invoke-DownloadWithMirrors -Urls $ORT_WASM_URLS -PartPath $ortPart -MinBytes 5242880 -Label "ort-wasm-simd.wasm" -ExpectedSha256 $ORT_WASM_SHA256 -ManualUrl $ORT_WASM_OFFICIAL_URL
+        if (-not $okOrt) {
+            Remove-Item -LiteralPath $ortPart -Force -ErrorAction SilentlyContinue
+            Write-Host ""
+            Write-Msg "err" "WASM 运行库下载或 SHA-256 校验失败，已清理临时文件。"
+            Write-Line ("  国内镜像：" + $ORT_WASM_URLS[0]) "Cyan"
+            Write-Line ("  官方直链：" + $ORT_WASM_OFFICIAL_URL) "DarkGray"
+            Write-Line "  下载后保存为 ort-wasm-simd.wasm 放到 web\assets\ 目录。" "Gray"
+            exit 1
+        }
+        Move-Item -LiteralPath $ortPart -Destination $ortPath -Force
+    }
+
+    Write-Msg "ok" "运行组件已从官方上游下载、校验并安装到位！"
     exit 0
 }
 
@@ -747,7 +872,10 @@ function Invoke-SelectOrDownloadModel {
     if ($IsDryRun) {
         Write-Msg "info" ("推荐选项：[$recChoice]")
         Write-Line "  [DryRun] 7B 国内直连源：https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/master/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" "DarkGray"
+        Write-Line ("  [DryRun] 7B 分卷 1/2 SHA-256：" + $MODEL_SHA256_MAP["qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"]) "DarkGray"
+        Write-Line ("  [DryRun] 7B 分卷 2/2 SHA-256：" + $MODEL_SHA256_MAP["qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"]) "DarkGray"
         Write-Line "  [DryRun] 1.5B 国内直连源：https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/qwen2.5-1.5b-instruct-q4_k_m.gguf" "DarkGray"
+        Write-Line ("  [DryRun] 1.5B 单文件 SHA-256：" + $MODEL_SHA256_MAP["qwen2.5-1.5b-instruct-q4_k_m.gguf"]) "DarkGray"
         exit 0
     }
 
@@ -828,23 +956,38 @@ function Invoke-SelectOrDownloadModel {
     Write-Msg "step" "开始自动下载模型（中断后重新运行会自动断点续传）..."
     foreach ($pf in $planFiles) {
         $destFinal = Join-Path $modelsDir $pf.File
+        $expectedSha = if ($MODEL_SHA256_MAP.ContainsKey($pf.File)) { $MODEL_SHA256_MAP[$pf.File] } else { "" }
+        $manualUrl = "https://modelscope.cn/models/Qwen/" + $pf.Repo + "/resolve/master/" + $pf.File
         if ((Test-Path -LiteralPath $destFinal) -and ((Get-Item -LiteralPath $destFinal).Length -ge 104857600)) {
-            Write-Msg "ok" ("已存在，跳过：" + $pf.File)
-            continue
+            if ($expectedSha) {
+                $existingOk = Test-FileSha256 -FilePath $destFinal -ExpectedSha256 $expectedSha -Label ($pf.Label + " " + $pf.File) -ManualUrl $manualUrl
+                if ($existingOk) {
+                    Write-Msg "ok" ("已存在且校验通过，跳过：" + $pf.File)
+                    continue
+                }
+                Write-Msg "warn" ("检测到已有模型文件损坏，已删除并重新下载：" + $pf.File)
+            } else {
+                Write-Msg "ok" ("已存在，跳过：" + $pf.File)
+                continue
+            }
         }
         $destPart = $destFinal + ".part"
         $urls = @(
-            ("https://modelscope.cn/models/Qwen/" + $pf.Repo + "/resolve/master/" + $pf.File),
+            $manualUrl,
             ("https://hf-mirror.com/Qwen/" + $pf.Repo + "/resolve/main/" + $pf.File),
             ("https://huggingface.co/Qwen/" + $pf.Repo + "/resolve/main/" + $pf.File)
         )
         Write-Host ""
-        $ok = Invoke-DownloadWithMirrors -Urls $urls -PartPath $destPart -MinBytes 104857600 -Label ($pf.Label + " " + $pf.File)
+        $ok = Invoke-DownloadWithMirrors -Urls $urls -PartPath $destPart -MinBytes 104857600 -Label ($pf.Label + " " + $pf.File) -ExpectedSha256 $expectedSha -ManualUrl $manualUrl
         if (-not $ok) {
             Write-Host ""
-            Write-Msg "err" ("下载失败：" + $pf.File)
-            Write-Line ("  已下载进度保留在 " + $destPart + "，重新双击启动可续传。") "Yellow"
-            Write-Line ("  国内手动直链：https://modelscope.cn/models/Qwen/" + $pf.Repo + "/resolve/master/" + $pf.File) "Cyan"
+            Write-Msg "err" ("下载或校验失败：" + $pf.File)
+            if (Test-Path -LiteralPath $destPart) {
+                Write-Line ("  下载中断，已下载进度保留在 " + $destPart + "，重新双击启动可断点续传。") "Yellow"
+            } else {
+                Write-Line "  校验失败的临时文件已删除，请重新双击 LoreBox_启动.bat 重新下载，或手动下载后放入 models\ 目录。" "Yellow"
+            }
+            Write-Line ("  国内手动直链：" + $manualUrl) "Cyan"
             exit 1
         }
         Move-Item -LiteralPath $destPart -Destination $destFinal -Force
