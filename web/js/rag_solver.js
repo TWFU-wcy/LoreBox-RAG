@@ -27,6 +27,7 @@
       ? Math.floor(opts.contextWindow)
       : 4096;
     var currentAbort = null;
+    var activeReader = null;
     var activeRunId = 0;
     var loadedModelName = "local-llm";
 
@@ -410,8 +411,24 @@
       }
     }
 
+    function makeAbortError() {
+      var ae = new Error("Aborted");
+      ae.name = "AbortError";
+      return ae;
+    }
+
+    function throwIfCancelled(signal, isStale) {
+      if ((signal && signal.aborted) || (isStale && isStale())) {
+        throw makeAbortError();
+      }
+    }
+
     async function collectRagEvidence(rawInput, engine, neuralEngine, indexItems, optsArg) {
       optsArg = optsArg || {};
+      var signal = optsArg.signal || null;
+      var isStale = optsArg.isStale || null;
+      throwIfCancelled(signal, isStale);
+
       var maxEvidence = optsArg.maxEvidence || (contextWindow >= 8192 ? 8 : 5);
       var anchorsConfig = optsArg.anchorsConfig || null;
       var charBudget = optsArg.charBudget || (contextWindow >= 8192 ? 4500 : (contextWindow >= 6144 ? 3000 : 1800));
@@ -447,20 +464,22 @@
       var neuralDegraded = false;
       if (neuralEngine && neuralEngine.isReady()) {
         try {
-          cosList = await neuralEngine.encodeBatchAndScore(queries);
+          cosList = await neuralEngine.encodeBatchAndScore(queries, { signal: signal });
           if (!cosList) neuralDegraded = true;
         } catch (e) {
+          if ((e && e.name === "AbortError") || (signal && signal.aborted) || (isStale && isStale())) {
+            throw makeAbortError();
+          }
           cosList = null;
           neuralDegraded = true;
         }
       }
-      if (optsArg.isStale && optsArg.isStale()) {
-        var ae = new Error("Aborted"); ae.name = "AbortError"; throw ae;
-      }
+      throwIfCancelled(signal, isStale);
 
       var neuralUsedAny = false;
       var perQueryTop = [];
       for (var qi = 0; qi < queries.length; qi++) {
+        throwIfCancelled(signal, isStale);
         var qText = queries[qi];
         var usedN = !!(cosList && cosList[qi]);
         if (usedN) neuralUsedAny = true;
@@ -531,6 +550,10 @@
 
     async function collectSubQuestionRagEvidence(parsedEssay, engine, neuralEngine, indexItems, optsArg) {
       optsArg = optsArg || {};
+      var signal = optsArg.signal || null;
+      var isStale = optsArg.isStale || null;
+      throwIfCancelled(signal, isStale);
+
       var maxPerSub = optsArg.maxPerSub || 5;
       var anchorsConfig = optsArg.anchorsConfig || null;
       var bgAnchors = extractBackgroundAnchors(parsedEssay.background, anchorsConfig);
@@ -556,16 +579,17 @@
       var neuralDegraded = false;
       if (neuralEngine && neuralEngine.isReady() && queries.length) {
         try {
-          cosList = await neuralEngine.encodeBatchAndScore(queries);
+          cosList = await neuralEngine.encodeBatchAndScore(queries, { signal: signal });
           if (!cosList) neuralDegraded = true;
         } catch (e) {
+          if ((e && e.name === "AbortError") || (signal && signal.aborted) || (isStale && isStale())) {
+            throw makeAbortError();
+          }
           cosList = null;
           neuralDegraded = true;
         }
       }
-      if (optsArg.isStale && optsArg.isStale()) {
-        var ae = new Error("Aborted"); ae.name = "AbortError"; throw ae;
-      }
+      throwIfCancelled(signal, isStale);
 
       var allEvidence = [];
       var globalByIdx = Object.create(null);
@@ -574,6 +598,7 @@
       var neuralUsedAny = false;
 
       for (var qi = 0; qi < subs.length; qi++) {
+        throwIfCancelled(signal, isStale);
         var qText = queries[qi];
         var fromLabel = queryLabels[qi];
         var usedN = !!(cosList && cosList[qi]);
@@ -813,21 +838,58 @@
 
     function abort() {
       activeRunId++;
-      if (currentAbort) {
-        try { currentAbort.abort(); } catch (e) {}
-        currentAbort = null;
+      var r = activeReader;
+      activeReader = null;
+      var c = currentAbort;
+      currentAbort = null;
+      if (c) {
+        try { c.abort(); } catch (e) {}
+      }
+      if (r) {
+        try {
+          var p = r.cancel();
+          if (p && typeof p.catch === "function") p.catch(function () {});
+        } catch (e) {}
       }
     }
 
     async function streamSolve(params) {
+      var outerSignal = params.signal || null;
+      var isStale = params.isStale || null;
       if (!params._preserveRunId) {
         abort();
-      } else if (currentAbort) {
-        try { currentAbort.abort(); } catch (e) {}
-        currentAbort = null;
+      } else {
+        if (currentAbort) {
+          try { currentAbort.abort(); } catch (e) {}
+          currentAbort = null;
+        }
+        if (activeReader) {
+          try {
+            var rp = activeReader.cancel();
+            if (rp && typeof rp.catch === "function") rp.catch(function () {});
+          } catch (e) {}
+          activeReader = null;
+        }
       }
+      var myRunId = activeRunId;
+      throwIfCancelled(outerSignal, isStale);
+
       var ctrl = new AbortController();
       currentAbort = ctrl;
+      var onOuterAbort = null;
+      if (outerSignal) {
+        onOuterAbort = function () {
+          try { ctrl.abort(); } catch (e) {}
+        };
+        outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+      }
+
+      function cleanupOuterSignal() {
+        if (outerSignal && onOuterAbort) {
+          outerSignal.removeEventListener("abort", onOuterAbort);
+          onOuterAbort = null;
+        }
+      }
 
       var headersTimeoutMs = typeof params.headersTimeoutMs === "number" ? params.headersTimeoutMs : 60000;
       var idleTimeoutMs = typeof params.idleTimeoutMs === "number" ? params.idleTimeoutMs : 45000;
@@ -845,11 +907,21 @@
       var serverGenMs = 0;
       var finishReason = "";
 
+      function isAbortedNow() {
+        return ctrl.signal.aborted || myRunId !== activeRunId || (outerSignal && outerSignal.aborted) || (isStale && isStale());
+      }
+
       var resp;
+      var headersTimedOut = false;
+      var headersTimer = setTimeout(function () {
+        headersTimedOut = true;
+        try { ctrl.abort(); } catch (e) {}
+      }, headersTimeoutMs);
       try {
-        resp = await fetchWithTimeout(baseUrl + "/v1/chat/completions", {
+        resp = await fetch(baseUrl + "/v1/chat/completions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: ctrl.signal,
           body: JSON.stringify({
             model: loadedModelName || "local-llm",
             messages: params.messages,
@@ -862,26 +934,53 @@
             stream: true,
             stream_options: { include_usage: true }
           })
-        }, headersTimeoutMs, ctrl.signal);
+        });
       } catch (eReq) {
+        clearTimeout(headersTimer);
+        cleanupOuterSignal();
         if (currentAbort === ctrl) currentAbort = null;
+        if (headersTimedOut) {
+          var te0 = new Error("请求超时（超过 " + Math.round(headersTimeoutMs / 1000) + " 秒未响应）");
+          te0.name = "TimeoutError";
+          throw te0;
+        }
+        if (isAbortedNow()) throw makeAbortError();
         throw eReq;
+      } finally {
+        clearTimeout(headersTimer);
+      }
+      if (isAbortedNow()) {
+        cleanupOuterSignal();
+        if (currentAbort === ctrl) currentAbort = null;
+        if (resp && resp.body && typeof resp.body.cancel === "function") {
+          try {
+            var cp0 = resp.body.cancel();
+            if (cp0 && typeof cp0.catch === "function") cp0.catch(function () {});
+          } catch (e) {}
+        }
+        throw makeAbortError();
       }
       if (!resp.ok) {
+        cleanupOuterSignal();
         if (currentAbort === ctrl) currentAbort = null;
         var errTxt = await resp.text().catch(function () { return ""; });
         throw new Error("HTTP " + resp.status + " " + errTxt.slice(0, 160));
       }
       if (!resp.body || typeof resp.body.getReader !== "function") {
+        cleanupOuterSignal();
         if (currentAbort === ctrl) currentAbort = null;
         throw new Error("本地模型服务未返回流式响应");
       }
 
       var reader = resp.body.getReader();
+      activeReader = reader;
       var decoder = new TextDecoder("utf-8");
       var buffer = "";
+      var streamFailed = false;
+      var idleTimedOut = false;
 
       function processSseLine(rawLine) {
+        if (isAbortedNow()) throw makeAbortError();
         var line = String(rawLine || "").trim();
         if (!line || line.indexOf("data:") !== 0) return;
         var payload = line.slice(5).trim();
@@ -915,7 +1014,7 @@
           finishReason = ch0.finish_reason;
         }
         var delta = ch0 && ch0.delta && ch0.delta.content;
-        if (delta) {
+        if (delta && !isAbortedNow()) {
           var now = performance.now();
           if (ttft === null) {
             tFirstToken = now;
@@ -925,38 +1024,73 @@
           fullText += delta;
           var genSecNow = tFirstToken !== null ? (now - tFirstToken) / 1000 : 0;
           var liveTps = serverTps > 0 ? serverTps : (streamTokens >= 2 && genSecNow > 0.05 ? streamTokens / genSecNow : 0);
-          if (params.onDelta) params.onDelta(fullText, ttft, (now - tStart) / 1000, liveTps);
+          if (params.onDelta && !isAbortedNow()) params.onDelta(fullText, ttft, (now - tStart) / 1000, liveTps);
         }
       }
 
       function readChunkWithIdleTimeout() {
         return new Promise(function (resolve, reject) {
+          if (isAbortedNow()) {
+            reject(makeAbortError());
+            return;
+          }
           var done = false;
+          var onAbort = null;
+          function cleanupWait() {
+            clearTimeout(timer);
+            if (onAbort) {
+              ctrl.signal.removeEventListener("abort", onAbort);
+              onAbort = null;
+            }
+          }
           var timer = setTimeout(function () {
             if (done) return;
             done = true;
+            idleTimedOut = true;
+            cleanupWait();
             try { ctrl.abort(); } catch (e) {}
+            try {
+              var cp = reader.cancel();
+              if (cp && typeof cp.catch === "function") cp.catch(function () {});
+            } catch (e) {}
             var te = new Error("模型响应超时（超过 " + Math.round(idleTimeoutMs / 1000) + " 秒未输出新内容）");
             te.name = "TimeoutError";
             reject(te);
           }, idleTimeoutMs);
+          onAbort = function () {
+            if (done) return;
+            done = true;
+            cleanupWait();
+            try {
+              var cp2 = reader.cancel();
+              if (cp2 && typeof cp2.catch === "function") cp2.catch(function () {});
+            } catch (e) {}
+            reject(makeAbortError());
+          };
+          ctrl.signal.addEventListener("abort", onAbort, { once: true });
           reader.read().then(function (val) {
             if (done) return;
             done = true;
-            clearTimeout(timer);
+            cleanupWait();
             resolve(val);
           }, function (err) {
             if (done) return;
             done = true;
-            clearTimeout(timer);
-            reject(err);
+            cleanupWait();
+            if (isAbortedNow()) {
+              reject(makeAbortError());
+            } else {
+              reject(err);
+            }
           });
         });
       }
 
       try {
         while (true) {
+          if (isAbortedNow()) throw makeAbortError();
           var step = await readChunkWithIdleTimeout();
+          if (isAbortedNow()) throw makeAbortError();
           if (step.done) break;
           buffer += decoder.decode(step.value, { stream: true });
           var lines = buffer.split(/\r?\n/);
@@ -965,6 +1099,7 @@
             processSseLine(lines[i]);
           }
         }
+        if (isAbortedNow()) throw makeAbortError();
         // Flush 解码器并处理可能无换行结尾的最后一行 SSE 数据
         buffer += decoder.decode();
         if (buffer.trim()) {
@@ -973,10 +1108,27 @@
             processSseLine(tailLines[ti]);
           }
         }
+      } catch (eStream) {
+        streamFailed = true;
+        if (!idleTimedOut && isAbortedNow()) throw makeAbortError();
+        throw eStream;
       } finally {
+        cleanupOuterSignal();
+        if (activeReader === reader) activeReader = null;
         if (currentAbort === ctrl) currentAbort = null;
+        if (streamFailed || isAbortedNow()) {
+          try {
+            var cpEnd = reader.cancel();
+            if (cpEnd && typeof cpEnd.catch === "function") cpEnd.catch(function () {});
+          } catch (e) {}
+        } else {
+          try {
+            if (typeof reader.releaseLock === "function") reader.releaseLock();
+          } catch (e) {}
+        }
       }
 
+      if (isAbortedNow()) throw makeAbortError();
       if (!fullText.trim()) {
         throw new Error("模型未返回有效回答（可能触发上下文限制或服务异常，请重试或缩短问题）");
       }
@@ -1000,6 +1152,7 @@
     async function solveEssayStepByStep(params) {
       abort();
       var myRunId = activeRunId;
+      var outerSignal = params.signal || null;
       var ragRes = params.ragResult;
       var subs = ragRes.subQuestions || [];
       var subEvs = ragRes.subEvidenceLists || [];
@@ -1011,8 +1164,8 @@
       var completedSections = [];
 
       for (var i = 0; i < totalSubs; i++) {
-        if (myRunId !== activeRunId || (params.isStale && params.isStale())) {
-          var ae = new Error("Aborted"); ae.name = "AbortError"; throw ae;
+        if (myRunId !== activeRunId || (outerSignal && outerSignal.aborted) || (params.isStale && params.isStale())) {
+          throw makeAbortError();
         }
         var sq = subs[i];
         var shortQ = sq.text.replace(/\s+/g, " ").trim();
@@ -1026,9 +1179,11 @@
           qType: "essay_sub",
           maxTokens: params.maxTokensPerSub,
           messages: msgs,
+          signal: outerSignal,
+          isStale: params.isStale,
           _preserveRunId: true,
           onDelta: function (subText, subTtft, _subSec, subTps) {
-            if (myRunId !== activeRunId || (params.isStale && params.isStale())) return;
+            if (myRunId !== activeRunId || (outerSignal && outerSignal.aborted) || (params.isStale && params.isStale())) return;
             if (firstTtft === null) firstTtft = subTtft;
             var curBlock = secHeader + "\n" + subText;
             var combined = completedSections.length ? (completedSections.join("\n\n") + "\n\n" + curBlock) : curBlock;
@@ -1036,8 +1191,8 @@
           }
         });
 
-        if (myRunId !== activeRunId || (params.isStale && params.isStale())) {
-          var ae2 = new Error("Aborted"); ae2.name = "AbortError"; throw ae2;
+        if (myRunId !== activeRunId || (outerSignal && outerSignal.aborted) || (params.isStale && params.isStale())) {
+          throw makeAbortError();
         }
         if (firstTtft === null) firstTtft = subRes.ttft || 0;
         totalTokens += subRes.tokens || 0;

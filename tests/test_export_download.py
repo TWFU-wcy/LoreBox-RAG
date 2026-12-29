@@ -95,7 +95,7 @@ def test_strict_selection_and_missing_shard_guard():
 
         raised = False
         try:
-            exp.export_portable_zip([broken_model], [], tmp / "out.zip", base_dir=tmp, check_space=False)
+            exp.export_portable_zip([broken_model], [], tmp / "out.zip", base_dir=tmp, check_space=False, verify_checksums=False)
         except RuntimeError:
             raised = True
         assert_true(raised and not (tmp / "out.zip").exists(), "export must reject incomplete shards")
@@ -110,18 +110,24 @@ def test_required_files_and_atomic_export():
         _create_fake_base(tmp)
         # 缺失关键文件必须报错
         (tmp / "web/assets/ort-wasm-simd.wasm").unlink()
-        errs = exp.validate_export_prerequisites([], [], base_dir=tmp)
+        errs = exp.validate_export_prerequisites([], [], base_dir=tmp, verify_checksums=False)
         assert_true(any("ort-wasm-simd.wasm" in e for e in errs), f"missing wasm must fail: {errs}")
 
-        # 补齐后模拟中途写 ZIP 失败 -> 不得留半成品，也不得覆盖已有目标文件
+        # 缺失核心 DLL 必须报错
         (tmp / "web/assets/ort-wasm-simd.wasm").write_bytes(b"wasm-ok")
+        (tmp / "bin/llama-server-impl.dll").unlink()
+        errs_dll = exp.validate_export_prerequisites([], [], base_dir=tmp, verify_checksums=False)
+        assert_true(any("llama-server-impl.dll" in e for e in errs_dll), f"missing DLL must fail: {errs_dll}")
+
+        # 补齐后模拟中途写 ZIP 失败 -> 不得留半成品，也不得覆盖已有目标文件
+        (tmp / "bin/llama-server-impl.dll").write_bytes(b"dll-ok")
         out_zip = tmp / "target.zip"
         out_zip.write_bytes(b"OLD-CONTENT")
 
         with mock.patch.object(exp, "add_dir_to_zip", side_effect=OSError("disk full simulated")):
             failed = False
             try:
-                exp.export_portable_zip([], [], out_zip, base_dir=tmp, check_space=False)
+                exp.export_portable_zip([], [], out_zip, base_dir=tmp, check_space=False, verify_checksums=False)
             except OSError:
                 failed = True
         assert_true(failed, "simulated write failure should propagate")
@@ -130,7 +136,7 @@ def test_required_files_and_atomic_export():
         assert_true(len(leftovers) == 0, f"temp zip leaked: {leftovers}")
 
         # 正常原子写入
-        exp.export_portable_zip([], [], out_zip, base_dir=tmp, check_space=False)
+        exp.export_portable_zip([], [], out_zip, base_dir=tmp, check_space=False, verify_checksums=False)
         with zipfile.ZipFile(out_zip, "r") as zf:
             names = set(zf.namelist())
             assert_true("LoreBox_RAG/web/knowledges_index.json" in names, "index written")
@@ -245,7 +251,7 @@ $cut = $content.LastIndexOf('switch ($Action.ToLower())')
 $tmp = Join-Path $env:TEMP ("lb_ps_fix_" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
-    # 1. Test-RuntimeStatus catches truncated onnx & missing core DLL
+    # 1. Test-RuntimeStatus catches truncated/missing core DLLs and ONNX
     New-Item -ItemType Directory -Force -Path (Join-Path $tmp "bin") | Out-Null
     New-Item -ItemType Directory -Force -Path (Join-Path $tmp "web\assets") | Out-Null
     [System.IO.File]::WriteAllBytes((Join-Path $tmp "bin\llama-server.exe"), (New-Object byte[] 12000))
@@ -254,6 +260,49 @@ try {
     if ($rt.LlamaStatus -ne "corrupt") { throw ("Expected llama corrupt, got " + $rt.LlamaStatus) }
     if ($rt.BgeStatus -ne "corrupt") { throw ("Expected bge corrupt, got " + $rt.BgeStatus) }
     if ($rt.OrtStatus -ne "missing") { throw ("Expected ort missing, got " + $rt.OrtStatus) }
+
+    # 1b. Test-RuntimeStatus -VerifyHash catches 1-byte tampered DLL with exact length
+    $realRoot = '__REAL_ROOT__'
+    Copy-Item -LiteralPath (Join-Path $realRoot "bin") -Destination (Join-Path $tmp "bin_real") -Recurse -Force
+    Copy-Item -LiteralPath (Join-Path $realRoot "web\assets") -Destination (Join-Path $tmp "assets_real") -Recurse -Force
+    New-Item -ItemType Directory -Force -Path (Join-Path $tmp "okroot\web") -ErrorAction SilentlyContinue | Out-Null
+    Move-Item -LiteralPath (Join-Path $tmp "bin_real") -Destination (Join-Path $tmp "okroot\bin") -Force
+    Move-Item -LiteralPath (Join-Path $tmp "assets_real") -Destination (Join-Path $tmp "okroot\web\assets") -Force
+    $rtReal = Test-RuntimeStatus -BaseRoot $realRoot -VerifyHash
+    if ($rtReal.BadCount -ne 0) { throw ("Real workspace runtime failed verify: " + ($rtReal.LlamaBadFiles -join ", ")) }
+    $tamperDll = Join-Path $tmp "okroot\bin\ggml.dll"
+    $dllBytes = [System.IO.File]::ReadAllBytes($tamperDll)
+    $dllBytes[0] = $dllBytes[0] -bxor 0xFF
+    [System.IO.File]::WriteAllBytes($tamperDll, $dllBytes)
+    $rtTamper = Test-RuntimeStatus -BaseRoot (Join-Path $tmp "okroot") -VerifyHash
+    if ($rtTamper.LlamaStatus -ne "corrupt" -or -not ($rtTamper.LlamaBadFiles -join "," -match "ggml\.dll")) {
+        throw ("Expected tampered ggml.dll corrupt, got " + ($rtTamper.LlamaBadFiles -join ","))
+    }
+
+    # 1c. Get-RecommendedModelTier covers all 3 tiers
+    if ((Get-RecommendedModelTier -Gpu @{ DevTier = 2; Vram = 8192; VramFree = 7000 } -RamGb 16) -ne "7b") { throw "tier 7b failed" }
+    if ((Get-RecommendedModelTier -Gpu @{ DevTier = 2; Vram = 4096; VramFree = 3500 } -RamGb 16) -ne "3b") { throw "tier 4G dGPU->3b failed" }
+    if ((Get-RecommendedModelTier -Gpu @{ DevTier = 1; Vram = 2048; VramFree = 1800 } -RamGb 8) -ne "3b") { throw "tier iGPU+8G->3b failed" }
+    if ((Get-RecommendedModelTier -Gpu @{ DevTier = 0; Vram = 0; VramFree = 0 } -RamGb 8) -ne "3b") { throw "tier CPU+8G->3b failed" }
+    if ((Get-RecommendedModelTier -Gpu @{ DevTier = 1; Vram = 512; VramFree = 400 } -RamGb 4) -ne "1.5b") { throw "tier 4G->1.5b failed" }
+    if ((Get-RecommendedModelTier -Gpu @{ DevTier = 0; Vram = 0; VramFree = 0 } -RamGb 4) -ne "1.5b") { throw "tier CPU+4G->1.5b failed" }
+
+    # 1d. Test-ModelEntryIntegrity catches corrupt custom, truncated 3B, and accepts valid GGUF header custom
+    $mBad = Join-Path $tmp "custom_bad.gguf"
+    [System.IO.File]::WriteAllBytes($mBad, [System.Text.Encoding]::ASCII.GetBytes("NOTGGUF01234567890123456"))
+    $cBad = Test-ModelEntryIntegrity -Entry ([PSCustomObject]@{ DisplayName = "custom_bad.gguf"; Files = @(Get-Item $mBad); MissingShards = @() }) -VerifyHash
+    if ($cBad.Ok -or $cBad.Repairable) { throw "bad magic custom gguf must fail and not be repairable" }
+
+    $mOk = Join-Path $tmp "custom_ok.gguf"
+    $hdrOk = [byte[]](0x47,0x47,0x55,0x46,0x03,0x00,0x00,0x00) + (New-Object byte[] 24)
+    [System.IO.File]::WriteAllBytes($mOk, $hdrOk)
+    $cOk = Test-ModelEntryIntegrity -Entry ([PSCustomObject]@{ DisplayName = "custom_ok.gguf"; Files = @(Get-Item $mOk); MissingShards = @() }) -VerifyHash
+    if (-not $cOk.Ok -or -not $cOk.IsCustom) { throw "valid GGUF custom model should pass" }
+
+    $m3bBad = Join-Path $tmp "qwen2.5-3b-instruct-q4_k_m.gguf"
+    [System.IO.File]::WriteAllBytes($m3bBad, $hdrOk)
+    $c3b = Test-ModelEntryIntegrity -Entry ([PSCustomObject]@{ DisplayName = "qwen2.5-3b-instruct-q4_k_m.gguf"; Files = @(Get-Item $m3bBad); MissingShards = @() }) -VerifyHash
+    if ($c3b.Ok -or -not $c3b.Repairable) { throw "truncated official 3B must fail and be marked repairable" }
 
     # 2. Test-FreeDiskSpace rejects absurd requirement
     $spOk = Test-FreeDiskSpace -TargetPath $tmp -RequiredBytes ([int64]1TB * 1000) -Label "test"
@@ -282,7 +331,7 @@ try {
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
-'''.replace("__HELPER__", str(BASE_DIR / "tools" / "lorebox_helper.ps1"))
+'''.replace("__HELPER__", str(BASE_DIR / "tools" / "lorebox_helper.ps1")).replace("__REAL_ROOT__", str(BASE_DIR))
     r = subprocess.run(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -298,7 +347,7 @@ $cut = $content.LastIndexOf('switch ($Action.ToLower())')
 $items = @(@{ Label = "opt1" }, @{ Label = "opt2" })
 $idx = Invoke-TuiSelect -Title "t" -Items $items -DefaultIndex 0
 Write-Output ("PICKED=" + $idx)
-'''.replace("__HELPER__", str(BASE_DIR / "tools" / "lorebox_helper.ps1"))
+'''.replace("__HELPER__", str(BASE_DIR / "tools" / "lorebox_helper.ps1")).replace("__REAL_ROOT__", str(BASE_DIR))
     r2 = subprocess.run(
         ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_input],
         input="abc\n99\n2\n",
@@ -306,6 +355,139 @@ Write-Output ("PICKED=" + $idx)
     )
     assert_true("PICKED=1" in r2.stdout and "无效编号" in r2.stdout, f"invalid input should reprompt and return 1: {r2.stdout}\n{r2.stderr}")
     print("[OK] 8. PowerShell runtime integrity, disk check, sync-kb dedup & strict select")
+
+
+def test_checksum_manifest_consistency():
+    """校验 tools/lorebox_helper.ps1、tools/lorebox_export.py、docs/CHECKSUMS.md 三处清单完全一致。"""
+    ps_txt = (BASE_DIR / "tools" / "lorebox_helper.ps1").read_text(encoding="utf-8-sig")
+    md_txt = (BASE_DIR / "docs" / "CHECKSUMS.md").read_text(encoding="utf-8")
+
+    # 核对全部 10 个 bin 核心文件
+    for rel, (exp_bytes, exp_sha) in exp.RUNTIME_CHECKSUM_MANIFEST.items():
+        if rel.startswith("bin/"):
+            fn = rel.split("/", 1)[1]
+            assert_true(
+                re.search(rf'"{re.escape(fn)}"\s*=\s*@\{{\s*Bytes\s*=\s*\[int64\]{exp_bytes}\s*;\s*Sha256\s*=\s*"{exp_sha}"', ps_txt) is not None,
+                f"PS manifest mismatch for {rel}",
+            )
+            assert_true(f"`{fn}`" in md_txt and f"`{exp_bytes}`" in md_txt and f"`{exp_sha}`" in md_txt, f"CHECKSUMS.md mismatch for {rel}")
+        else:
+            assert_true(exp_sha in ps_txt and str(exp_bytes) in ps_txt, f"PS asset mismatch for {rel}")
+            assert_true(exp_sha in md_txt and f"`{exp_bytes}`" in md_txt, f"CHECKSUMS.md asset mismatch for {rel}")
+
+    # 核对全部 4 个官方模型文件（7B 1/2, 3B, 1.5B）
+    for fname, spec in exp.MODEL_CHECKSUM_MANIFEST.items():
+        assert_true(spec["sha256"] in ps_txt and f"[int64]{spec['bytes']}" in ps_txt, f"PS model mismatch for {fname}")
+        assert_true(f"`{fname}`" in md_txt and f"`{spec['bytes']}`" in md_txt and f"`{spec['sha256']}`" in md_txt, f"CHECKSUMS.md model mismatch for {fname}")
+
+    # 核对关键文件编码与换行符
+    bat_raw = (BASE_DIR / "LoreBox_启动.bat").read_bytes()
+    assert_true(not bat_raw.startswith(b"\xef\xbb\xbf") and b"\n" in bat_raw and bat_raw.count(b"\n") == bat_raw.count(b"\r\n"), "bat must be CRLF without BOM")
+    bat_raw.decode("gbk")  # 必须合法 GBK
+    ps_raw = (BASE_DIR / "tools" / "lorebox_helper.ps1").read_bytes()
+    assert_true(ps_raw.startswith(b"\xef\xbb\xbf") and ps_raw.count(b"\n") == ps_raw.count(b"\r\n"), "ps1 must be UTF-8 BOM + CRLF")
+    guide_raw = (BASE_DIR / "使用前请看.txt").read_bytes()
+    assert_true(guide_raw.startswith(b"\xef\xbb\xbf") and guide_raw.count(b"\n") == guide_raw.count(b"\r\n"), "使用前请看.txt must be UTF-8 BOM + CRLF")
+    print("[OK] 9. checksum manifest consistency & file encodings")
+
+
+def test_export_integrity_verification():
+    """真实校验模式：拦截缺 DLL、同大小篡改 DLL/资产/模型、坏魔数自定义模型，并放行真实工作区与合法 GGUF。"""
+    # 真实工作区运行组件应通过全量 SHA-256 校验
+    real_errs = exp.validate_export_prerequisites([], [], base_dir=BASE_DIR, verify_checksums=True)
+    assert_true(real_errs == [], f"real workspace should pass checksum validation: {real_errs}")
+
+    tmp = Path(tempfile.mkdtemp(prefix="lb_integ_"))
+    try:
+        # 复制最小完整运行环境（硬链接/复制）
+        for rel in exp.REQUIRED_BASE_FILES:
+            src = BASE_DIR / rel
+            dst = tmp / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+
+        # 缺失 ggml-vulkan.dll 必须报错
+        (tmp / "bin/ggml-vulkan.dll").unlink()
+        errs_miss = exp.validate_export_prerequisites([], [], base_dir=tmp, verify_checksums=True)
+        assert_true(any("ggml-vulkan.dll" in e for e in errs_miss), f"missing vulkan DLL must fail: {errs_miss}")
+        shutil.copy2(BASE_DIR / "bin/ggml-vulkan.dll", tmp / "bin/ggml-vulkan.dll")
+
+        # 同大小篡改 1 字节的 ggml.dll 必须报错
+        tamper = tmp / "bin/ggml.dll"
+        data = bytearray(tamper.read_bytes())
+        data[0] ^= 0xFF
+        tamper.write_bytes(bytes(data))
+        errs_tamper = exp.validate_export_prerequisites([], [], base_dir=tmp, verify_checksums=True)
+        assert_true(any("ggml.dll" in e and "SHA-256" in e for e in errs_tamper), f"tampered DLL must fail sha256: {errs_tamper}")
+        shutil.copy2(BASE_DIR / "bin/ggml.dll", tamper)
+
+        # 坏文件头自定义模型 -> 拒绝
+        bad_custom = tmp / "bad_custom.gguf"
+        bad_custom.write_bytes(b"NOTGGUF" + b"\x00" * 32)
+        errs_bad_m = exp.validate_export_prerequisites(
+            [{"name": "bad_custom.gguf", "files": [bad_custom], "path": bad_custom, "size": 39, "kind": "单文件", "missing_shards": []}],
+            [], base_dir=tmp, verify_checksums=True,
+        )
+        assert_true(any("bad_custom.gguf" in e for e in errs_bad_m), f"bad GGUF header must fail: {errs_bad_m}")
+
+        # 合法文件头自定义模型 -> 通过
+        ok_custom = tmp / "ok_custom.gguf"
+        ok_custom.write_bytes(b"GGUF" + (3).to_bytes(4, "little") + b"\x00" * 24)
+        errs_ok_m = exp.validate_export_prerequisites(
+            [{"name": "ok_custom.gguf", "files": [ok_custom], "path": ok_custom, "size": 32, "kind": "单文件", "missing_shards": []}],
+            [], base_dir=tmp, verify_checksums=True,
+        )
+        assert_true(errs_ok_m == [], f"valid GGUF custom model should pass: {errs_ok_m}")
+
+        # 截断/假官方 3B 模型 -> 必须报错
+        fake_3b = tmp / exp.MODEL_3B_FILENAME
+        fake_3b.write_bytes(b"GGUF" + (3).to_bytes(4, "little") + b"\x00" * 24)
+        errs_3b = exp.validate_export_prerequisites(
+            [{"name": exp.MODEL_3B_FILENAME, "files": [fake_3b], "path": fake_3b, "size": 32, "kind": "单文件", "missing_shards": []}],
+            [], base_dir=tmp, verify_checksums=True,
+        )
+        assert_true(any("大小异常" in e and exp.MODEL_3B_FILENAME in e for e in errs_3b), f"truncated 3B must fail: {errs_3b}")
+        print("[OK] 10. export integrity verification (DLLs, SHA-256, GGUF header, 3B)")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_3b_option_and_license_notice():
+    """验证 3B 识别、非商用许可提醒及步骤 1 返回 DOWNLOAD_3B 保留原选 7B。"""
+    m_7b = {"name": "qwen2.5-7b-instruct-q4_k_m.gguf", "files": [], "path": Path("7b"), "size": 4 * 1024 ** 3, "kind": "分卷 2 卷", "missing_shards": []}
+    m_3b = {"name": exp.MODEL_3B_FILENAME, "files": [], "path": Path("3b"), "size": exp.MODEL_3B_BYTES, "kind": "单文件", "missing_shards": []}
+    assert_true(exp.has_3b_model([m_3b]), "has_3b_model should detect 3B")
+    assert_true(not exp.has_3b_model([m_7b]), "has_3b_model should be False for 7B only")
+
+    # 步骤 1 选 download_3b
+    with mock.patch.object(exp, "tui_multiselect", return_value=("next", [0])), \
+         mock.patch.object(exp, "tui_confirm", return_value="download_3b"):
+        res = exp.run_interactive_wizard(
+            tui=mock.MagicMock(get_window_height=lambda: 30),
+            models=[m_7b],
+            kbs=[],
+            out_path=Path("dummy.zip"),
+        )
+    assert_true(isinstance(res, tuple) and res[0] == "DOWNLOAD_3B" and res[1] == [m_7b["name"]], f"expected DOWNLOAD_3B keeping 7B, got {res}")
+
+    # 步骤 3 确认页勾选了 3B 时必须展示非商用许可提醒
+    captured_info = []
+    def fake_confirm(**kwargs):
+        captured_info.extend(kwargs.get("info_lines") or [])
+        return "start"
+    with mock.patch.object(exp, "tui_confirm", side_effect=fake_confirm):
+        exp.run_interactive_wizard(
+            tui=mock.MagicMock(get_window_height=lambda: 30),
+            models=[m_3b],
+            kbs=[],
+            out_path=Path("dummy.zip"),
+            initial_step=3,
+            initial_model_names=[m_3b["name"]],
+            initial_kb_sel=[],
+            light_asked=True,
+        )
+    assert_true(any("非商用" in line[0] for line in captured_info), f"step 3 confirm must warn non-commercial for 3B: {captured_info}")
+    print("[OK] 11. 3B export option & non-commercial license notice")
 
 
 def main():
@@ -317,7 +499,10 @@ def main():
     test_scan_knowledges_bad_and_duplicate()
     test_tui_viewport_scroll()
     test_powershell_helpers()
-    print("[ALL 8 EXPORT/DOWNLOAD TESTS PASSED]")
+    test_checksum_manifest_consistency()
+    test_export_integrity_verification()
+    test_3b_option_and_license_notice()
+    print("[ALL 11 EXPORT/DOWNLOAD TESTS PASSED]")
 
 
 if __name__ == "__main__":

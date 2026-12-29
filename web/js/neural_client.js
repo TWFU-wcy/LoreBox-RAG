@@ -36,6 +36,12 @@
       scoreCache.set(key, val);
     }
 
+    function makeAbortError() {
+      var ae = new Error("Aborted");
+      ae.name = "AbortError";
+      return ae;
+    }
+
     function rejectAllPending(err) {
       var keys = Object.keys(pending);
       for (var i = 0; i < keys.length; i++) {
@@ -43,33 +49,58 @@
         delete pending[keys[i]];
         if (slot) {
           if (slot.timer) clearTimeout(slot.timer);
+          if (slot.cleanupAbort) slot.cleanupAbort();
           slot.reject(err);
         }
       }
     }
 
-    function callWorker(type, payload, timeoutMs) {
+    function callWorker(type, payload, timeoutMs, signal) {
       return new Promise(function (resolve, reject) {
+        if (signal && signal.aborted) {
+          reject(makeAbortError());
+          return;
+        }
         if (!worker) {
           reject(new Error("语义引擎未初始化"));
           return;
         }
         var id = ++msgSeq;
         var timer = null;
+        var onAbort = null;
+        function cleanupAbort() {
+          if (signal && onAbort) {
+            signal.removeEventListener("abort", onAbort);
+            onAbort = null;
+          }
+        }
         if (timeoutMs && timeoutMs > 0) {
           timer = setTimeout(function () {
             if (!pending[id]) return;
             delete pending[id];
+            cleanupAbort();
             var te = new Error("语义编码超时");
             te.name = "TimeoutError";
             reject(te);
           }, timeoutMs);
         }
-        pending[id] = { resolve: resolve, reject: reject, timer: timer };
+        if (signal) {
+          onAbort = function () {
+            if (!pending[id]) return;
+            delete pending[id];
+            if (timer) clearTimeout(timer);
+            cleanupAbort();
+            try { worker.postMessage({ id: 0, type: "CANCEL", payload: { targetId: id } }); } catch (e) {}
+            reject(makeAbortError());
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+        pending[id] = { resolve: resolve, reject: reject, timer: timer, cleanupAbort: cleanupAbort };
         try {
           worker.postMessage({ id: id, type: type, payload: payload });
         } catch (err) {
           if (timer) clearTimeout(timer);
+          cleanupAbort();
           delete pending[id];
           reject(err);
         }
@@ -88,6 +119,7 @@
           var slot = pending[d.id];
           if (!slot) return;
           if (slot.timer) clearTimeout(slot.timer);
+          if (slot.cleanupAbort) slot.cleanupAbort();
           delete pending[d.id];
           if (d.ok) slot.resolve(d.result);
           else slot.reject(new Error(d.error || "语义引擎执行失败"));
@@ -148,17 +180,22 @@
       return res;
     }
 
-    async function encodeQueryAndScore(queryText) {
+    async function encodeQueryAndScore(queryText, optsArg) {
+      var signal = (optsArg && optsArg.signal) || null;
+      if (signal && signal.aborted) throw makeAbortError();
       if (!modelReady || !vectorsReady || !queryText) return null;
       var k = activePackKey + "::" + queryText.trim();
       var cached = cacheGet(k);
       if (cached) return cached;
-      var scores = await callWorker("ENCODE_ONE", { query: queryText }, 15000);
+      var scores = await callWorker("ENCODE_ONE", { query: queryText }, 15000, signal);
+      if (signal && signal.aborted) throw makeAbortError();
       if (scores) cacheSet(k, scores);
       return scores;
     }
 
-    async function encodeBatchAndScore(queries) {
+    async function encodeBatchAndScore(queries, optsArg) {
+      var signal = (optsArg && optsArg.signal) || null;
+      if (signal && signal.aborted) throw makeAbortError();
       if (!modelReady || !vectorsReady || !queries || !queries.length) return null;
       var result = new Array(queries.length);
       var missIndices = [];
@@ -174,7 +211,8 @@
         }
       }
       if (missQueries.length > 0) {
-        var computed = await callWorker("ENCODE_BATCH", { queries: missQueries }, 20000);
+        var computed = await callWorker("ENCODE_BATCH", { queries: missQueries }, 20000, signal);
+        if (signal && signal.aborted) throw makeAbortError();
         for (var j = 0; j < missIndices.length; j++) {
           var idx = missIndices[j];
           var sc = computed ? computed[j] : null;
@@ -198,4 +236,7 @@
   }
 
   root.createNeuralClient = createNeuralClient;
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = { createNeuralClient: createNeuralClient };
+  }
 })(typeof self !== "undefined" ? self : this);

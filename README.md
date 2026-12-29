@@ -13,7 +13,7 @@
 
 ## 核心特性
 
-- **不用联网、不用装数据库**：提问、检索和保存都在本机完成。首次启动如果缺少运行组件或模型，会按终端提示直接从官方上游渠道（优先国内镜像）自动下载，并自动校验 SHA-256，防止下载损坏或被掉包。
+- **不用联网、不用装数据库**：提问、检索和保存都在本机完成。首次启动或检测到已有组件/模型缺失、截断或哈希不符时，会按 [docs/CHECKSUMS.md](./docs/CHECKSUMS.md) 校验值清单核对，并引导从官方上游渠道（优先国内镜像）自动下载修复，避免带着坏文件启动或打包。
 - **回答先给原文出处，点一下能定位**：提问后先列出命中的知识库原文，再由本地大模型结合原文生成回答；回答里的出处标记点一下就能定位到右侧对应原文。不想等模型生成时，可随时切换到「**只搜原文**」。
 - **没独显也能跑，自动推荐合适模型**：启动时自动检测显卡、显存和内存，推荐更适合当前电脑的模型并估算运行参数；有独显优先使用显卡加速，核显或纯 CPU 也能运行。
 - **知识库可热切换，也可打包带走**：顶栏直接切换多个本地知识库，无需重启服务；把现成知识库文件夹放进 `knowledges\` 就会自动识别；也支持勾选模型和知识库打包为离线便携包，拷到其他电脑解压即可使用。
@@ -23,10 +23,11 @@
 | 项目 | 要求 / 建议 |
 | :--- | :--- |
 | **操作系统** | 仅支持 **Windows 10 / 11（64 位）** |
-| **使用 7B 模型** | 建议 **8 GB 显存 + 16 GB 内存**及以上（回答质量更高） |
-| **使用 1.5B 模型** | 核显与轻薄本可运行（体积更小，资源占用低） |
-| **无独显（纯 CPU）** | 能用但生成速度较慢，建议选 1.5B 模型，或直接用「只搜原文」模式 |
-| **首次下载流量** | 运行组件约 **63 MB**（`llama.cpp` 约 30 MB + 中文语义模型约 23 MB + WASM 运行库约 10 MB，仅首次下载）+ 本地模型约 **1.0 GB**（1.5B）或 **4.4 GB**（7B）；同时下载两个模型约 **5.4 GB** |
+| **使用 7B 模型（主力档）** | 建议 **8 GB 显存独显或 16 GB 内存**及以上，正确率最高（约 4.4 GB） |
+| **使用 3B 模型（均衡档）** | **8 GB 内存或核显**优先推荐，正确率明显好于 1.5B（约 1.9 GB，非商用研究许可） |
+| **使用 1.5B 模型（保底档）** | **4 GB 内存、纯 CPU** 就能跑，老办公本可用（约 1.0 GB） |
+| **无独显（纯 CPU）** | 8 GB 内存可优先选 3B，4 GB 老办公本选 1.5B，或直接用「只搜原文」模式 |
+| **首次下载流量** | 运行组件约 **63 MB**（`llama.cpp` 约 30 MB + 中文语义模型约 23 MB + WASM 运行库约 10 MB，仅首次下载）+ 本地模型约 **1.0 GB**（1.5B）、**1.9 GB**（3B）或 **4.4 GB**（7B）；同时下载 7B+1.5B 约 **5.4 GB** |
 
 ## 快速开始（3 步上手）
 
@@ -58,9 +59,11 @@
 - **本地推理引擎 `llama.cpp`（`b13559`，约 30 MB）**：下载 `llama-b13559-bin-win-vulkan-x64.zip`，将 `llama-server.exe` 与 `*.dll` 解压到 `bin\` 目录。[官方 Release](https://github.com/ggml-org/llama.cpp/releases/tag/b13559) · [国内镜像直链](https://gh-proxy.org/https://github.com/ggml-org/llama.cpp/releases/download/b13559/llama-b13559-bin-win-vulkan-x64.zip)
 - **中文语义检索模型 `Xenova/bge-small-zh-v1.5`（约 23 MB）**：下载 `onnx/model_quantized.onnx`，重命名为 `bge_model_quantized.onnx` 放入 `web\assets\` 目录。[魔搭下载](https://modelscope.cn/models/Xenova/bge-small-zh-v1.5/files) · [Hugging Face 备用](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/main/onnx)
 - **ONNX Runtime WASM 运行库（`1.18.0`，约 10 MB）**：下载 `ort-wasm-simd.wasm` 放入 `web\assets\` 目录。[国内镜像直链](https://registry.npmmirror.com/onnxruntime-web/1.18.0/files/dist/ort-wasm-simd.wasm) · [unpkg 官方直链](https://unpkg.com/onnxruntime-web@1.18.0/dist/ort-wasm-simd.wasm)
-- **推荐本地大模型**（均为 Apache 2.0 协议，手动下载后放入 `models\` 目录）：
-  - **`Qwen2.5-7B-Instruct (Q4_K_M)`**：约 4.4 GB（2 个分卷都要下载），建议 8 GB 显存 + 16 GB 内存及以上。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/files)
-  - **`Qwen2.5-1.5B-Instruct (Q4_K_M)`**：约 1.0 GB（单文件），核显与轻薄本可运行。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/files)
+- **推荐本地大模型**（手动下载后放入 `models\` 目录）：
+  - **`Qwen2.5-7B-Instruct (Q4_K_M)`（约 4.4 GB，2 个分卷都要下载 · Apache 2.0）**：主力档，建议 8GB 显存独显或 16GB 内存，正确率最高。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/files)
+  - **`Qwen2.5-3B-Instruct (Q4_K_M)`（约 1.9 GB，单文件 · 非商用研究许可）**：均衡档，8GB 内存或核显优先推荐，正确率明显好于 1.5B。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-3B-Instruct-GGUF/files)  
+    > **许可提示**：`Qwen2.5-3B-Instruct` 采用 **Qwen Research License 非商用研究许可**（非 Apache 2.0），仅供个人学习与研究评估，请用户按需自行从官方上游下载使用，勿用于商业用途。
+  - **`Qwen2.5-1.5B-Instruct (Q4_K_M)`（约 1.0 GB，单文件 · Apache 2.0）**：保底档，4GB 内存、纯 CPU 就能跑，老办公本可用。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/files)
 
 ## 常见问题
 

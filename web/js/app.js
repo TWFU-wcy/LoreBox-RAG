@@ -107,6 +107,8 @@
   var neuralMode = true;
   var activeCat = "all";
   var activeRunSeq = 0;
+  var activeRunAbort = null;
+  var activeTurnCleanup = null;
   var mountSeq = 0;
   var isGenerating = false;
   var isImeComposing = false;
@@ -119,6 +121,7 @@
   var latestHighlightTerms = [];
   var selectedEvidenceIdx = -1;
   var quickSearchTimer = null;
+  var quickSearchAbort = null;
 
   var solver = createRagSolver({ baseUrl: "", contextWindow: 4096 });
   var neural = createNeuralClient({
@@ -155,18 +158,29 @@
   }
 
   function cancelActiveRun(statusLabel) {
-    solver.abort();
     activeRunSeq++;
+    var runCtrl = activeRunAbort;
+    activeRunAbort = null;
+    if (runCtrl) {
+      try { runCtrl.abort(); } catch (e) {}
+    }
+    solver.abort();
     if (activeSlowTimer) {
       clearTimeout(activeSlowTimer);
       activeSlowTimer = null;
     }
-    if (activeTurnBodyEl) {
-      var cursors = activeTurnBodyEl.querySelectorAll(".stream-cursor");
-      for (var ci = 0; ci < cursors.length; ci++) cursors[ci].remove();
-    }
-    if (activeTurnMetaEl && statusLabel) {
-      activeTurnMetaEl.textContent = statusLabel;
+    var cleanup = activeTurnCleanup;
+    activeTurnCleanup = null;
+    if (cleanup) {
+      try { cleanup(statusLabel); } catch (e) {}
+    } else {
+      if (activeTurnBodyEl) {
+        var cursors = activeTurnBodyEl.querySelectorAll(".stream-cursor");
+        for (var ci = 0; ci < cursors.length; ci++) cursors[ci].remove();
+      }
+      if (activeTurnMetaEl && statusLabel) {
+        activeTurnMetaEl.textContent = statusLabel;
+      }
     }
     activeTurnMetaEl = null;
     activeTurnBodyEl = null;
@@ -1093,9 +1107,13 @@
     }
   });
 
-  // 右侧直搜原文（不触发 LLM）
+  // 右侧直搜原文（不触发 LLM，支持新输入自动取消旧检索）
   async function runQuickSearch(q) {
     if (!disclaimerAccepted) return;
+    if (quickSearchAbort) {
+      try { quickSearchAbort.abort(); } catch (e) {}
+      quickSearchAbort = null;
+    }
     var trimmed = (q || "").trim();
     if (!lexicalEngine || !trimmed) return;
     var terms = extractHighlightTerms(trimmed);
@@ -1107,9 +1125,11 @@
     setDrawerOpen(true);
 
     if (neuralMode && neural.isReady()) {
+      var qCtrl = new AbortController();
+      quickSearchAbort = qCtrl;
       try {
-        var cos = await neural.encodeQueryAndScore(trimmed);
-        if (!cos || quickSearchInput.value.trim() !== trimmed) return;
+        var cos = await neural.encodeQueryAndScore(trimmed, { signal: qCtrl.signal });
+        if (qCtrl.signal.aborted || !cos || quickSearchInput.value.trim() !== trimmed) return;
         var lexAll = lexicalEngine.search(trimmed, { maxResults: currentItems.length });
         var fused = lexicalEngine.fuseWithNeural(trimmed, lexAll, cos, { maxResults: 15 });
         var fList = fused.results.map(function (r, idx) {
@@ -1118,8 +1138,11 @@
         activeEvidenceOwner = null;
         renderEvidencePanel(fList, "原文直搜（混合语义重排）· 命中 " + fList.length + " 条", terms);
       } catch (nErr) {
+        if ((nErr && nErr.name === "AbortError") || qCtrl.signal.aborted) return;
         if (quickSearchInput.value.trim() !== trimmed) return;
         renderEvidencePanel(list, "原文直搜（词法检索，语义重排暂不可用）· 命中 " + list.length + " 条", terms);
+      } finally {
+        if (quickSearchAbort === qCtrl) quickSearchAbort = null;
       }
     }
   }
@@ -1298,9 +1321,21 @@
     setDrawerOpen(true);
 
     if (neuralMode && neural.isReady()) {
+      var searchCtrl = new AbortController();
+      activeRunAbort = searchCtrl;
+      isGenerating = true;
+      stopBtn.hidden = false;
+      sendBtn.disabled = true;
+      activeTurnCleanup = function (statusLabel) {
+        var metaText = statusLabel ? ("只搜原文（" + statusLabel + "）· 命中 " + list.length + " 条") : ("只搜原文 · 命中 " + list.length + " 条");
+        turnEl._evidenceSnapshot = { evidence: list, meta: metaText, terms: terms };
+        activeEvidenceOwner = turnEl;
+        renderInlineHits(hitsEl, list, terms, 6, metaText);
+        renderEvidencePanel(list, metaText, terms);
+      };
       try {
-        var cos = await neural.encodeQueryAndScore(raw);
-        if (mySeq !== activeRunSeq || !cos) return;
+        var cos = await neural.encodeQueryAndScore(raw, { signal: searchCtrl.signal });
+        if (mySeq !== activeRunSeq || searchCtrl.signal.aborted || !cos) return;
         var lexAll = lexicalEngine.search(raw, { maxResults: currentItems.length });
         var fused = lexicalEngine.fuseWithNeural(raw, lexAll, cos, { maxResults: 15 });
         var fList = fused.results.map(function (r, idx) {
@@ -1313,11 +1348,22 @@
         renderEvidencePanel(fList, fMeta, terms);
       } catch (nErr) {
         if (mySeq !== activeRunSeq) return;
-        var fbMeta = "只搜原文（词法检索，语义重排暂不可用）· 命中 " + list.length + " 条";
+        var isAborted = (nErr && nErr.name === "AbortError") || searchCtrl.signal.aborted;
+        var fbMeta = isAborted
+          ? ("只搜原文（已取消语义重排）· 命中 " + list.length + " 条")
+          : ("只搜原文（词法检索，语义重排暂不可用）· 命中 " + list.length + " 条");
         turnEl._evidenceSnapshot = { evidence: list, meta: fbMeta, terms: terms };
         activeEvidenceOwner = turnEl;
         renderInlineHits(hitsEl, list, terms, 6, fbMeta);
         renderEvidencePanel(list, fbMeta, terms);
+      } finally {
+        if (mySeq === activeRunSeq) {
+          activeRunAbort = null;
+          activeTurnCleanup = null;
+          isGenerating = false;
+          stopBtn.hidden = true;
+          sendBtn.disabled = !disclaimerAccepted;
+        }
       }
     } else {
       turnEl._evidenceSnapshot = { evidence: list, meta: "只搜原文 · 命中 " + list.length + " 条", terms: terms };
@@ -1436,16 +1482,33 @@
       slowTipEl.hidden = true;
     });
 
+    var runCtrl = new AbortController();
+    activeRunAbort = runCtrl;
     activeTurnMetaEl = metaEl;
     activeTurnBodyEl = bodyEl;
     isGenerating = true;
     stopBtn.hidden = false;
     sendBtn.disabled = true;
 
-    // rAF 节流渲染器（不阻塞用户阅读上方已到达的原文）
+    // rAF 节流渲染器（不阻塞用户阅读上方已到达的原文，取消后立即停更）
     var pendingMd = null;
     var rafScheduled = false;
+    var rafId = 0;
+    var throttleTimer = null;
     var lastRenderTs = 0;
+
+    function clearPendingRenders() {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (throttleTimer) {
+        clearTimeout(throttleTimer);
+        throttleTimer = null;
+      }
+      rafScheduled = false;
+      pendingMd = null;
+    }
 
     function renderNow(mdText, streaming) {
       var shouldStick = isNearBottom(120);
@@ -1458,6 +1521,7 @@
     }
 
     function scheduleRender(mdText, force) {
+      if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
       finalText = mdText;
       pendingMd = mdText;
       if (slowTimer) {
@@ -1466,39 +1530,65 @@
         slowTipEl.hidden = true;
       }
       if (force) {
-        rafScheduled = false;
-        renderNow(pendingMd, false);
+        var mdOut = pendingMd;
+        clearPendingRenders();
+        renderNow(mdOut, false);
         return;
       }
       if (rafScheduled) return;
       rafScheduled = true;
-      requestAnimationFrame(function (now) {
+      rafId = requestAnimationFrame(function (now) {
+        rafId = 0;
         rafScheduled = false;
-        if (now - lastRenderTs < 55 && pendingMd !== null) {
-          setTimeout(function () {
-            if (mySeq === activeRunSeq && pendingMd !== null) {
-              renderNow(pendingMd, isGenerating);
+        if (mySeq !== activeRunSeq || runCtrl.signal.aborted || pendingMd === null) return;
+        if (now - lastRenderTs < 55) {
+          throttleTimer = setTimeout(function () {
+            throttleTimer = null;
+            if (mySeq === activeRunSeq && !runCtrl.signal.aborted && pendingMd !== null) {
+              var snap = pendingMd;
+              pendingMd = null;
+              renderNow(snap, isGenerating && mySeq === activeRunSeq);
               lastRenderTs = performance.now();
             }
           }, 55);
           return;
         }
-        if (pendingMd !== null) {
-          renderNow(pendingMd, isGenerating);
-          lastRenderTs = now;
-        }
+        var snapNow = pendingMd;
+        pendingMd = null;
+        renderNow(snapNow, isGenerating && mySeq === activeRunSeq);
+        lastRenderTs = now;
       });
     }
 
     function armSlowWatcher() {
       if (slowTimer) clearTimeout(slowTimer);
       slowTimer = setTimeout(function () {
-        if (mySeq === activeRunSeq && isGenerating && !finalText) {
+        if (mySeq === activeRunSeq && !runCtrl.signal.aborted && isGenerating && !finalText) {
           slowTipEl.hidden = false;
         }
       }, 5000);
       activeSlowTimer = slowTimer;
     }
+
+    activeTurnCleanup = function (statusLabel) {
+      clearPendingRenders();
+      if (slowTimer) {
+        clearTimeout(slowTimer);
+        slowTimer = null;
+      }
+      slowTipEl.hidden = true;
+      if (finalText) {
+        renderNow(finalText, false);
+      } else {
+        var cursors = bodyEl.querySelectorAll(".stream-cursor");
+        for (var ci = 0; ci < cursors.length; ci++) cursors[ci].remove();
+        var label = statusLabel || "已取消本次操作";
+        bodyEl.innerHTML = '<div class="thinking-tip">' + esc(label) + '</div>';
+      }
+      if (statusLabel) {
+        metaEl.textContent = statusLabel;
+      }
+    };
 
     try {
       function fmtTps(tps) {
@@ -1513,13 +1603,15 @@
         var donePure = await solver.streamSolve({
           qType: "qa",
           messages: msgsPure,
+          signal: runCtrl.signal,
+          isStale: function () { return mySeq !== activeRunSeq; },
           onDelta: function (txt, ttft, sec, tps) {
-            if (mySeq !== activeRunSeq) return;
+            if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
             scheduleRender(txt, false);
             metaEl.textContent = "纯本地对话" + fmtTps(tps) + " · 首字 " + ttft.toFixed(1) + "s · " + sec.toFixed(1) + "s";
           }
         });
-        if (mySeq !== activeRunSeq) return;
+        if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
         isGenerating = false;
         scheduleRender(donePure.text || "（未返回内容）", true);
         metaEl.textContent = "完成（纯本地对话）" + fmtTps(donePure.tps) + " · 首字 " + donePure.ttft.toFixed(1) + "s · 总计 " + donePure.totalSec.toFixed(1) + "s";
@@ -1538,9 +1630,9 @@
           lexicalEngine,
           neuralMode ? neural : null,
           currentItems,
-          { maxPerSub: 5, anchorsConfig: currentAnchors, isStale: function () { return mySeq !== activeRunSeq; } }
+          { maxPerSub: 5, anchorsConfig: currentAnchors, signal: runCtrl.signal, isStale: function () { return mySeq !== activeRunSeq; } }
         );
-        if (mySeq !== activeRunSeq) return;
+        if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
         negEl.hidden = !subRag.isNegated;
 
         // 检索完成立刻呈现原文，不等模型首字，并绑定该回合独立快照
@@ -1556,18 +1648,19 @@
         var doneSub = await solver.solveEssayStepByStep({
           ragResult: subRag,
           profile: currentProfile,
+          signal: runCtrl.signal,
           isStale: function () { return mySeq !== activeRunSeq; },
           onSubStart: function (cur, total) {
-            if (mySeq !== activeRunSeq) return;
+            if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
             metaEl.textContent = "分步作答 · 第 " + cur + "/" + total + " 问…";
           },
           onDelta: function (txt, ttft, sec, cur, total, tps) {
-            if (mySeq !== activeRunSeq) return;
+            if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
             scheduleRender(txt, false);
             metaEl.textContent = "分步作答第 " + cur + "/" + total + " 问" + fmtTps(tps) + " · 首字 " + ttft.toFixed(1) + "s · " + sec.toFixed(1) + "s";
           }
         });
-        if (mySeq !== activeRunSeq) return;
+        if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
         isGenerating = false;
         scheduleRender(doneSub.text || "（未返回内容）", true);
         metaEl.textContent = "完成（" + doneSub.subCount + " 小问分步）" + fmtTps(doneSub.tps) + " · 首字 " + doneSub.ttft.toFixed(1) + "s · 总计 " + doneSub.totalSec.toFixed(1) + "s";
@@ -1581,9 +1674,9 @@
         lexicalEngine,
         neuralMode ? neural : null,
         currentItems,
-        { anchorsConfig: currentAnchors, isStale: function () { return mySeq !== activeRunSeq; } }
+        { anchorsConfig: currentAnchors, signal: runCtrl.signal, isStale: function () { return mySeq !== activeRunSeq; } }
       );
-      if (mySeq !== activeRunSeq) return;
+      if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
       negEl.hidden = !ragRes.isNegated;
 
       var baseModeLabel = ragRes.neuralUsed ? "混合语义检索" : "词法检索";
@@ -1607,30 +1700,40 @@
       var done = await solver.streamSolve({
         qType: qType,
         messages: msgs,
+        signal: runCtrl.signal,
+        isStale: function () { return mySeq !== activeRunSeq; },
         onDelta: function (txt, ttft, sec, tps) {
-          if (mySeq !== activeRunSeq) return;
+          if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
           scheduleRender(txt, false);
           metaEl.textContent = pathDesc + fmtTps(tps) + " · 首字 " + ttft.toFixed(1) + "s · " + sec.toFixed(1) + "s";
         }
       });
-      if (mySeq !== activeRunSeq) return;
+      if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
       isGenerating = false;
       scheduleRender(done.text || "（未返回内容）", true);
       var lenTag = done.finishReason === "length" ? "（已达长度上限，内容可能未完）" : "";
       metaEl.textContent = "完成 · " + pathDesc + lenTag + fmtTps(done.tps) + " · 首字 " + done.ttft.toFixed(1) + "s · 总计 " + done.totalSec.toFixed(1) + "s";
     } catch (err) {
       if (mySeq !== activeRunSeq) return;
+      clearPendingRenders();
       isGenerating = false;
       if (err && err.name === "AbortError") {
         metaEl.textContent = "已停止生成";
-        if (finalText) renderNow(finalText, false);
+        if (finalText) {
+          renderNow(finalText, false);
+        } else {
+          bodyEl.innerHTML = '<div class="thinking-tip">已停止生成</div>';
+        }
       } else {
         metaEl.textContent = (err && err.name === "TimeoutError") ? "模型响应超时" : "模型请求异常";
         bodyEl.innerHTML = '<div class="error-tip">' + esc(humanizeError(err)) + '</div>';
       }
     } finally {
+      clearPendingRenders();
       if (slowTimer) { clearTimeout(slowTimer); slowTimer = null; }
       if (mySeq === activeRunSeq) {
+        activeRunAbort = null;
+        activeTurnCleanup = null;
         activeSlowTimer = null;
         activeTurnMetaEl = null;
         activeTurnBodyEl = null;

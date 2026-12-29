@@ -12,6 +12,7 @@ var docVecsI8 = null;
 var docCount = 0;
 var dim = 512;
 var queryPrefix = "为这个句子生成表示以用于检索相关文章：";
+var cancelledIds = new Set();
 
 function buildWordPieceTokenizer(vocabText) {
   var vocab = Object.create(null);
@@ -185,6 +186,11 @@ self.onmessage = async function (ev) {
   var msg = ev.data || {};
   var id = msg.id;
   try {
+    if (msg.type === "CANCEL") {
+      var targetId = msg.payload && msg.payload.targetId;
+      if (targetId) cancelledIds.add(targetId);
+      return;
+    }
     if (msg.type === "INIT") {
       var r1 = await initModel(msg.payload);
       self.postMessage({ id: id, ok: true, result: r1 });
@@ -192,7 +198,15 @@ self.onmessage = async function (ev) {
       var r2 = await loadVectors(msg.payload);
       self.postMessage({ id: id, ok: true, result: r2 });
     } else if (msg.type === "ENCODE_ONE") {
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
       var sc = await encodeAndScore(msg.payload.query);
+      if (cancelledIds.has(id)) {
+        cancelledIds.delete(id);
+        return;
+      }
       if (sc) {
         self.postMessage({ id: id, ok: true, result: sc }, [sc.buffer]);
       } else {
@@ -203,7 +217,15 @@ self.onmessage = async function (ev) {
       var out = [];
       var transfers = [];
       for (var i = 0; i < qs.length; i++) {
+        if (cancelledIds.has(id)) {
+          cancelledIds.delete(id);
+          return;
+        }
         var s = await encodeAndScore(qs[i]);
+        if (cancelledIds.has(id)) {
+          cancelledIds.delete(id);
+          return;
+        }
         out.push(s);
         if (s) transfers.push(s.buffer);
       }
@@ -212,6 +234,7 @@ self.onmessage = async function (ev) {
       self.postMessage({ id: id, ok: false, error: "Unknown worker command: " + msg.type });
     }
   } catch (err) {
+    cancelledIds.delete(id);
     self.postMessage({ id: id, ok: false, error: err && err.message ? err.message : String(err) });
   }
 };

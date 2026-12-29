@@ -229,7 +229,7 @@ echo.
 if exist "%HELPER%" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind err -Text "启动失败，请按下面三项排查："
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "1. 确认 models\ 里的 .gguf 模型下载完整（分卷模型两个都要在）；"
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "2. 关闭占内存的大程序后再试（7B 模型建议 16GB 内存，低配可改用 1.5B）；"
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "2. 关闭占内存的大程序后再试（7B 建议 16GB 内存，8GB 内存/核显可用 3B，老办公本可用 1.5B）；"
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "3. 确认杀毒软件没有拦截 bin\llama-server.exe。"
     if exist "%LOG_FILE%" powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "排查日志 [GPU]：%LOG_FILE%"
     if exist "%LOG_CPU_FILE%" powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "排查日志 [CPU]：%LOG_CPU_FILE%"

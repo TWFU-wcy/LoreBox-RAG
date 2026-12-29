@@ -69,20 +69,57 @@ $ORT_WASM_URLS          = @(
 $ORT_WASM_SHA256        = "f533b5f21790563d7556c611c3835ac65848ee326da2689aac54ed7d9cc8c6a4"
 $ORT_WASM_BYTES         = [int64]10595041
 
-$LLAMA_CORE_FILES       = @("llama-server.exe", "llama.dll", "ggml.dll", "ggml-base.dll")
+$LLAMA_CORE_MANIFEST    = [ordered]@{
+    "llama-server.exe"      = @{ Bytes = [int64]10240;    Sha256 = "c411a9dcb733c1445107df83e439315e6838181c46be0349aa94bc208fb3c9ef" }
+    "llama-server-impl.dll" = @{ Bytes = [int64]10654208; Sha256 = "55ec123488d1fcaa5f40ef57ef7808530aee16d9bbbf8a53c14e1230b8d0dcaf" }
+    "llama-common.dll"      = @{ Bytes = [int64]8945152;  Sha256 = "45843ec748331db051f25adbfe14e4d98cb1a08bce244b9f9c630dbedac42fe7" }
+    "llama.dll"             = @{ Bytes = [int64]4700672;  Sha256 = "785f892304e4abe5d3afb09e92abe2a82df5c10e8b70c2607eceb20285a3ed7e" }
+    "mtmd.dll"              = @{ Bytes = [int64]3515904;  Sha256 = "adc32ae765418e41e58e73e8e070afd22b713018cddb8e6a4e1270e390fd69b8" }
+    "ggml.dll"              = @{ Bytes = [int64]78848;    Sha256 = "89c21eda5224ec31819cb83d5f48a5286d46270c0c1c27627274e3c7d487a3ec" }
+    "ggml-base.dll"         = @{ Bytes = [int64]889856;   Sha256 = "dc4c05d2e2eb3525dfc12910642a4fb7b338bbaab05f418bb71bfd0dc39d8fef" }
+    "ggml-vulkan.dll"       = @{ Bytes = [int64]8462336;  Sha256 = "27e41ee522890a3dc8e8799ded3c01068e3eef5d605a9ea02bd75f1acb78dcfa" }
+    "ggml-cpu-x64.dll"      = @{ Bytes = [int64]1002496;  Sha256 = "6664e3fd55d496bb850b9b1e3de526eb4ccecaef492ac284ea57b4a8b583c629" }
+    "libomp.dll"            = @{ Bytes = [int64]856064;   Sha256 = "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40" }
+}
+$LLAMA_CORE_FILES       = @($LLAMA_CORE_MANIFEST.Keys)
 $DISK_SAFETY_MARGIN     = [int64](256 * 1024 * 1024)
 
 # 推荐模型官方 SHA-256 与精确字节数（来源：魔搭 ModelScope 官方仓库，经 hf-mirror 交叉验证）
 $MODEL_SHA256_MAP = @{
     "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db"
     "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf" = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a"
+    "qwen2.5-3b-instruct-q4_k_m.gguf"                = "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d"
     "qwen2.5-1.5b-instruct-q4_k_m.gguf"              = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
 }
 $MODEL_BYTES_MAP = @{
     "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" = [int64]3993201344
     "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf" = [int64]689872288
+    "qwen2.5-3b-instruct-q4_k_m.gguf"                = [int64]2104932768
     "qwen2.5-1.5b-instruct-q4_k_m.gguf"              = [int64]1117320736
 }
+$MODEL_META_MAP = @{
+    "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" = @{
+        Repo = "Qwen2.5-7B-Instruct-GGUF"; Label = "7B 分卷 1/2"; Tier = "7b"
+        Note = "主力档，建议 8GB 显存独显或 16GB 内存，正确率最高"
+        NonCommercial = $false
+    }
+    "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf" = @{
+        Repo = "Qwen2.5-7B-Instruct-GGUF"; Label = "7B 分卷 2/2"; Tier = "7b"
+        Note = "主力档，建议 8GB 显存独显或 16GB 内存，正确率最高"
+        NonCommercial = $false
+    }
+    "qwen2.5-3b-instruct-q4_k_m.gguf" = @{
+        Repo = "Qwen2.5-3B-Instruct-GGUF"; Label = "3B 单文件"; Tier = "3b"
+        Note = "均衡档，8GB 内存或核显优先推荐，正确率明显好于 1.5B（非商用研究许可）"
+        NonCommercial = $true
+    }
+    "qwen2.5-1.5b-instruct-q4_k_m.gguf" = @{
+        Repo = "Qwen2.5-1.5B-Instruct-GGUF"; Label = "1.5B 单文件"; Tier = "1.5b"
+        Note = "保底档，4GB 内存、纯 CPU 即可运行，老办公本可用"
+        NonCommercial = $false
+    }
+}
+$MODEL_3B_LICENSE_NOTICE = "注意：Qwen2.5-3B 为 Qwen Research License 非商用研究许可，仅供个人学习与研究评估，请勿用于商业用途。"
 
 function Get-DisplayWidth {
     param([string]$Text)
@@ -1383,7 +1420,7 @@ function Test-FileSha256 {
     }
     $expected = $ExpectedSha256.Trim().ToLowerInvariant()
     try {
-        $actual = (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant()
+        $actual = Get-Sha256Hex -FilePath $FilePath
     } catch {
         Write-Msg "err" ($Label + " 计算 SHA-256 失败，已拒绝使用并删除异常文件：" + $_.Exception.Message)
         Remove-Item -LiteralPath $FilePath -Force -ErrorAction SilentlyContinue
@@ -1433,6 +1470,344 @@ function Test-FreeDiskSpace {
     return $true
 }
 
+function Get-RecommendedModelTier {
+    param($Gpu, [double]$RamGb = 0)
+    $tier = if ($Gpu -and $null -ne $Gpu.DevTier) { [int]$Gpu.DevTier } else { 0 }
+    $vram = if ($Gpu -and $null -ne $Gpu.Vram) { [int]$Gpu.Vram } else { 0 }
+    $vramFree = if ($Gpu -and $null -ne $Gpu.VramFree) { [int]$Gpu.VramFree } else { 0 }
+
+    if ($tier -eq 2 -and ($vram -ge 6000 -or $vramFree -ge 5400) -and ($RamGb -ge 12 -or $RamGb -le 0)) {
+        return "7b"
+    }
+    if ($RamGb -gt 0 -and $RamGb -lt 7.5) {
+        return "1.5b"
+    }
+    if ($tier -eq 1 -and ($RamGb -ge 7.5 -or $vram -ge 2500)) {
+        return "3b"
+    }
+    if ($tier -eq 2 -and ($RamGb -ge 7.5 -or $RamGb -le 0)) {
+        return "3b"
+    }
+    if ($tier -eq 0 -and $RamGb -ge 7.5) {
+        return "3b"
+    }
+    return "1.5b"
+}
+
+function Get-Sha256Hex {
+    param([string]$FilePath)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $fs = $null
+    try {
+        $fs = [System.IO.File]::OpenRead($FilePath)
+        $hashBytes = $sha.ComputeHash($fs)
+        return ([System.BitConverter]::ToString($hashBytes).Replace("-", "").ToLowerInvariant())
+    } finally {
+        if ($fs) { $fs.Dispose() }
+        if ($sha) { $sha.Dispose() }
+    }
+}
+
+function Test-GgufHeader {
+    param([string]$FilePath)
+    if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath)) {
+        return $false
+    }
+    try {
+        $fi = Get-Item -LiteralPath $FilePath -ErrorAction Stop
+        if ($fi.Length -lt 24) { return $false }
+        $fs = [System.IO.File]::OpenRead($FilePath)
+        try {
+            $buf = New-Object byte[] 24
+            $read = $fs.Read($buf, 0, 24)
+            if ($read -lt 24) { return $false }
+        } finally {
+            $fs.Close()
+        }
+        # Magic bytes: 'GGUF' (0x47 0x47 0x55 0x46), version 2 or 3
+        if ($buf[0] -ne 0x47 -or $buf[1] -ne 0x47 -or $buf[2] -ne 0x55 -or $buf[3] -ne 0x46) {
+            return $false
+        }
+        $ver = [BitConverter]::ToUInt32($buf, 4)
+        if ($ver -ne 2 -and $ver -ne 3) {
+            return $false
+        }
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Test-ModelEntryIntegrity {
+    param($Entry, [switch]$VerifyHash)
+    $badFiles = @()
+    $repairPlan = @()
+    $repairable = $false
+    $isCustom = $true
+    $status = "ok"
+    $messages = @()
+
+    $missing = if ($Entry.MissingShards) { @($Entry.MissingShards) } else { @() }
+    if ($missing.Count -gt 0) {
+        $status = "incomplete"
+        $allMissingOfficial = $true
+        foreach ($ms in $missing) {
+            $msLow = ([string]$ms).ToLowerInvariant()
+            $badFiles += "$ms (缺失分卷)"
+            if ($MODEL_META_MAP.ContainsKey($msLow)) {
+                $isCustom = $false
+                $meta = $MODEL_META_MAP[$msLow]
+                $repairPlan += @{
+                    Label = $meta.Label
+                    File = $msLow
+                    Repo = $meta.Repo
+                }
+            } else {
+                $allMissingOfficial = $false
+            }
+        }
+        if ($allMissingOfficial -and $repairPlan.Count -gt 0) {
+            $repairable = $true
+        }
+        $messages += ("缺少分卷：" + ($missing -join ", "))
+    }
+
+    $files = if ($Entry.Files) { @($Entry.Files) } else { @() }
+    $checkedOfficial = $false
+    $seenRepair = @{}
+    foreach ($rp in $repairPlan) { $seenRepair[$rp.File] = $true }
+
+    foreach ($fi in $files) {
+        if (-not $fi) { continue }
+        $fPath = if ($fi -is [System.IO.FileInfo]) { $fi.FullName } else { [string]$fi }
+        $fName = [System.IO.Path]::GetFileName($fPath)
+        $fLow = $fName.ToLowerInvariant()
+        $official = $MODEL_BYTES_MAP.ContainsKey($fLow)
+        if ($official) {
+            $checkedOfficial = $true
+            $isCustom = $false
+        }
+
+        if (-not (Test-Path -LiteralPath $fPath)) {
+            if ($status -eq "ok") { $status = "incomplete" }
+            $badFiles += "$fName (缺失)"
+            $messages += "$fName 不存在"
+            if ($official -and -not $seenRepair.ContainsKey($fLow)) {
+                $meta = $MODEL_META_MAP[$fLow]
+                $repairPlan += @{ Label = $meta.Label; File = $fLow; Repo = $meta.Repo }
+                $seenRepair[$fLow] = $true
+            }
+            continue
+        }
+
+        $itemLen = (Get-Item -LiteralPath $fPath).Length
+        $hdrOk = ($itemLen -gt 0) -and (Test-GgufHeader -FilePath $fPath)
+        if (-not $hdrOk) {
+            $status = "corrupt"
+            $badFiles += "$fName (文件头损坏/非有效 GGUF)"
+            $messages += "$fName 不是有效的 GGUF 文件或已损坏"
+            if ($official -and -not $seenRepair.ContainsKey($fLow)) {
+                $meta = $MODEL_META_MAP[$fLow]
+                $repairPlan += @{ Label = $meta.Label; File = $fLow; Repo = $meta.Repo }
+                $seenRepair[$fLow] = $true
+            }
+            continue
+        }
+
+        if ($official) {
+            $expBytes = $MODEL_BYTES_MAP[$fLow]
+            if ($itemLen -ne $expBytes) {
+                $status = "corrupt"
+                $badFiles += "$fName (大小不符: $itemLen != $expBytes)"
+                $messages += ("$fName 大小异常（当前 " + (Format-FileSize $itemLen) + "，期望 " + (Format-FileSize $expBytes) + "）")
+                if (-not $seenRepair.ContainsKey($fLow)) {
+                    $meta = $MODEL_META_MAP[$fLow]
+                    $repairPlan += @{ Label = $meta.Label; File = $fLow; Repo = $meta.Repo }
+                    $seenRepair[$fLow] = $true
+                }
+                continue
+            }
+            if ($VerifyHash -and $MODEL_SHA256_MAP.ContainsKey($fLow)) {
+                $expSha = $MODEL_SHA256_MAP[$fLow].Trim().ToLowerInvariant()
+                Write-Line ("  正在校验已有模型 " + $fName + " 的 SHA-256（大文件可能需要数秒）...") "DarkGray"
+                $actual = ""
+                try {
+                    $actual = Get-Sha256Hex -FilePath $fPath
+                } catch {
+                    $actual = ""
+                }
+                if (-not $actual -or $actual -ne $expSha) {
+                    $status = "corrupt"
+                    $badFiles += "$fName (SHA-256 校验失败)"
+                    $messages += "$fName SHA-256 校验不通过"
+                    if (-not $seenRepair.ContainsKey($fLow)) {
+                        $meta = $MODEL_META_MAP[$fLow]
+                        $repairPlan += @{ Label = $meta.Label; File = $fLow; Repo = $meta.Repo }
+                        $seenRepair[$fLow] = $true
+                    }
+                    continue
+                }
+            }
+        }
+    }
+
+    if ($status -ne "ok" -and $checkedOfficial -and $repairPlan.Count -gt 0 -and -not ($missing | Where-Object { -not $MODEL_META_MAP.ContainsKey(([string]$_).ToLowerInvariant()) })) {
+        $repairable = $true
+    }
+
+    return [PSCustomObject]@{
+        Status     = $status
+        Ok         = ($status -eq "ok")
+        BadFiles   = $badFiles
+        Messages   = $messages
+        Repairable = $repairable
+        RepairPlan = $repairPlan
+        IsCustom   = $isCustom
+    }
+}
+
+function Invoke-DownloadPlanFiles {
+    param([string]$ModelsDir, [array]$PlanFiles)
+    $needModelBytes = [int64]0
+    foreach ($pf in $PlanFiles) {
+        $expB = if ($MODEL_BYTES_MAP.ContainsKey($pf.File)) { $MODEL_BYTES_MAP[$pf.File] } else { [int64]0 }
+        if ($expB -le 0) { continue }
+        $df = Join-Path $ModelsDir $pf.File
+        $dp = $df + ".part"
+        if (Test-Path -LiteralPath $df) {
+            $dLen = (Get-Item -LiteralPath $df).Length
+            if ($dLen -eq $expB) { continue }
+        }
+        $pLen = if (Test-Path -LiteralPath $dp) { (Get-Item -LiteralPath $dp).Length } else { [int64]0 }
+        if ($pLen -lt $expB) {
+            $needModelBytes += ($expB - $pLen)
+        }
+    }
+    if ($needModelBytes -gt 0 -and -not (Test-FreeDiskSpace -TargetPath $ModelsDir -RequiredBytes $needModelBytes -Label "下载本地模型")) {
+        return $false
+    }
+
+    foreach ($pf in $PlanFiles) {
+        $destFinal = Join-Path $ModelsDir $pf.File
+        $expectedSha = if ($MODEL_SHA256_MAP.ContainsKey($pf.File)) { $MODEL_SHA256_MAP[$pf.File] } else { "" }
+        $expectedBytes = if ($MODEL_BYTES_MAP.ContainsKey($pf.File)) { $MODEL_BYTES_MAP[$pf.File] } else { [int64]0 }
+        $manualUrl = "https://modelscope.cn/models/Qwen/" + $pf.Repo + "/resolve/master/" + $pf.File
+        if (Test-Path -LiteralPath $destFinal) {
+            $curSize = (Get-Item -LiteralPath $destFinal).Length
+            $sizeMatches = if ($expectedBytes -gt 0) { $curSize -eq $expectedBytes } else { $curSize -ge 104857600 }
+            if ($sizeMatches) {
+                if ($expectedSha) {
+                    $existingOk = Test-FileSha256 -FilePath $destFinal -ExpectedSha256 $expectedSha -Label ($pf.Label + " " + $pf.File) -ManualUrl $manualUrl
+                    if ($existingOk) {
+                        Write-Msg "ok" ("已存在且校验通过，跳过：" + $pf.File)
+                        continue
+                    }
+                    Write-Msg "warn" ("检测到已有模型文件损坏，已删除并重新下载：" + $pf.File)
+                } else {
+                    Write-Msg "ok" ("已存在，跳过：" + $pf.File)
+                    continue
+                }
+            } else {
+                Write-Msg "warn" ("检测到已有模型文件大小异常（" + (Format-FileSize $curSize) + "），已删除并重新下载：" + $pf.File)
+                Remove-Item -LiteralPath $destFinal -Force -ErrorAction SilentlyContinue
+            }
+        }
+        $destPart = $destFinal + ".part"
+        $urls = @(
+            $manualUrl,
+            ("https://hf-mirror.com/Qwen/" + $pf.Repo + "/resolve/main/" + $pf.File),
+            ("https://huggingface.co/Qwen/" + $pf.Repo + "/resolve/main/" + $pf.File)
+        )
+        Write-Host ""
+        $ok = Invoke-DownloadWithMirrors -Urls $urls -PartPath $destPart -MinBytes 104857600 -ExpectedBytes $expectedBytes -Label ($pf.Label + " " + $pf.File) -ExpectedSha256 $expectedSha -ManualUrl $manualUrl
+        if (-not $ok) {
+            Write-Host ""
+            Write-Msg "err" ("下载或校验失败：" + $pf.File)
+            if (Test-Path -LiteralPath $destPart) {
+                Write-Line ("  下载中断，已下载进度保留在 " + $destPart + "，重新双击启动可断点续传。") "Yellow"
+            } else {
+                Write-Line "  校验失败的临时文件已删除，请重新双击 LoreBox_启动.bat 重新下载，或手动下载后放入 models\ 目录。" "Yellow"
+            }
+            Write-Line ("  国内手动直链：" + $manualUrl) "Cyan"
+            return $false
+        }
+        Move-Item -LiteralPath $destPart -Destination $destFinal -Force
+        Write-Msg "ok" ("已就绪：" + $pf.File)
+    }
+    return $true
+}
+
+function Repair-OfficialModelEntry {
+    param([string]$ModelsDir, $Entry, $CheckResult)
+    if (-not $CheckResult.Repairable -or -not $CheckResult.RepairPlan -or $CheckResult.RepairPlan.Count -eq 0) {
+        Write-Msg "err" ("模型不完整或已损坏，且不在自动修复清单内：" + $Entry.DisplayName)
+        foreach ($m in $CheckResult.Messages) {
+            Write-Line ("    - " + $m) "Yellow"
+        }
+        Write-Line "  请手动删除损坏文件并重新放入完整 .gguf 模型后再启动。" "Gray"
+        return $false
+    }
+    Write-Host ""
+    Write-Line ("-" * 72) "Yellow"
+    Write-Msg "warn" ("检测到已有模型文件异常，无法安全启动：" + $Entry.DisplayName)
+    foreach ($bf in $CheckResult.BadFiles) {
+        Write-Line ("    - " + $bf) "Yellow"
+    }
+    Write-Line ("-" * 72) "Yellow"
+    $confirmed = Invoke-TuiConfirm -Prompt "是否从官方上游重新下载补齐/修复以上文件并校验 SHA-256？" -YesText "立即修复并校验" -NoText "取消启动"
+    if (-not $confirmed) {
+        Write-Msg "warn" "已取消修复与启动。"
+        return $false
+    }
+    foreach ($rp in $CheckResult.RepairPlan) {
+        $badPath = Join-Path $ModelsDir $rp.File
+        if (Test-Path -LiteralPath $badPath) {
+            Remove-Item -LiteralPath $badPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Write-Msg "step" "开始重新下载并校验模型文件..."
+    $dlOk = Invoke-DownloadPlanFiles -ModelsDir $ModelsDir -PlanFiles $CheckResult.RepairPlan
+    if (-not $dlOk) {
+        return $false
+    }
+    # 修复后确保目标入口文件存在，并再次全量校验
+    $allFiles = @()
+    $stillMissing = @()
+    foreach ($rp in $CheckResult.RepairPlan) {
+        $fp = Join-Path $ModelsDir $rp.File
+        if (Test-Path -LiteralPath $fp) {
+            $allFiles += (Get-Item -LiteralPath $fp)
+        } else {
+            $stillMissing += $rp.File
+        }
+    }
+    if ($stillMissing.Count -gt 0) {
+        Write-Msg "err" ("修复后仍缺失文件：" + ($stillMissing -join ", "))
+        return $false
+    }
+    if ($Entry.Files) {
+        foreach ($origF in $Entry.Files) {
+            if (-not $origF) { continue }
+            $op = if ($origF -is [System.IO.FileInfo]) { $origF.FullName } else { [string]$origF }
+            $on = [System.IO.Path]::GetFileName($op).ToLowerInvariant()
+            if ((Test-Path -LiteralPath $op) -and -not ($allFiles | Where-Object { $_.Name.ToLowerInvariant() -eq $on })) {
+                $allFiles += (Get-Item -LiteralPath $op)
+            }
+        }
+    }
+    $recheckEntry = [PSCustomObject]@{
+        DisplayName = $Entry.DisplayName
+        Files = $allFiles
+        MissingShards = $stillMissing
+    }
+    $recheck = Test-ModelEntryIntegrity -Entry $recheckEntry -VerifyHash
+    if (-not $recheck.Ok) {
+        Write-Msg "err" ("修复后校验仍未通过：" + ($recheck.BadFiles -join ", "))
+        return $false
+    }
+    return $true
+}
+
 function Test-RuntimeStatus {
     param([string]$BaseRoot, [switch]$VerifyHash)
     $binDir = Join-Path $BaseRoot "bin"
@@ -1440,14 +1815,40 @@ function Test-RuntimeStatus {
     $ortPath = Join-Path $BaseRoot "web\assets\ort-wasm-simd.wasm"
 
     $llamaBad = @()
-    foreach ($cf in $LLAMA_CORE_FILES) {
+    $llamaMissingCount = 0
+    foreach ($cf in $LLAMA_CORE_MANIFEST.Keys) {
+        $spec = $LLAMA_CORE_MANIFEST[$cf]
         $cp = Join-Path $binDir $cf
-        if (-not (Test-Path -LiteralPath $cp) -or (Get-Item -LiteralPath $cp).Length -lt 8192) {
-            $llamaBad += $cf
+        if (-not (Test-Path -LiteralPath $cp)) {
+            $llamaBad += "$cf (缺失)"
+            $llamaMissingCount++
+            continue
+        }
+        $actualLen = (Get-Item -LiteralPath $cp).Length
+        if ($actualLen -ne $spec.Bytes) {
+            $llamaBad += "$cf (大小异常)"
+            continue
+        }
+        if ($VerifyHash) {
+            $ch = ""
+            try {
+                $ch = Get-Sha256Hex -FilePath $cp
+            } catch {
+                $ch = ""
+            }
+            if (-not $ch -or $ch -ne $spec.Sha256) {
+                $llamaBad += "$cf (哈希校验失败)"
+            }
         }
     }
     $needLlama = ($llamaBad.Count -gt 0)
-    $llamaStatus = if (-not $needLlama) { "ok" } elseif (-not (Test-Path -LiteralPath (Join-Path $binDir "llama-server.exe"))) { "missing" } else { "corrupt" }
+    $llamaStatus = if (-not $needLlama) {
+        "ok"
+    } elseif ($llamaMissingCount -eq $LLAMA_CORE_MANIFEST.Count -and -not (Test-Path -LiteralPath (Join-Path $binDir "llama-server.exe"))) {
+        "missing"
+    } else {
+        "corrupt"
+    }
 
     $needBge = $false
     $bgeStatus = "ok"
@@ -1456,8 +1857,9 @@ function Test-RuntimeStatus {
     } elseif ((Get-Item -LiteralPath $bgePath).Length -ne $BGE_ONNX_BYTES) {
         $needBge = $true; $bgeStatus = "corrupt"
     } elseif ($VerifyHash) {
-        $bh = (Get-FileHash -LiteralPath $bgePath -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash
-        if (-not $bh -or $bh.ToLowerInvariant() -ne $BGE_ONNX_SHA256) {
+        $bh = ""
+        try { $bh = Get-Sha256Hex -FilePath $bgePath } catch { $bh = "" }
+        if (-not $bh -or $bh -ne $BGE_ONNX_SHA256) {
             $needBge = $true; $bgeStatus = "corrupt"
         }
     }
@@ -1469,8 +1871,9 @@ function Test-RuntimeStatus {
     } elseif ((Get-Item -LiteralPath $ortPath).Length -ne $ORT_WASM_BYTES) {
         $needOrt = $true; $ortStatus = "corrupt"
     } elseif ($VerifyHash) {
-        $oh = (Get-FileHash -LiteralPath $ortPath -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash
-        if (-not $oh -or $oh.ToLowerInvariant() -ne $ORT_WASM_SHA256) {
+        $oh = ""
+        try { $oh = Get-Sha256Hex -FilePath $ortPath } catch { $oh = "" }
+        if (-not $oh -or $oh -ne $ORT_WASM_SHA256) {
             $needOrt = $true; $ortStatus = "corrupt"
         }
     }
@@ -1706,10 +2109,19 @@ function Invoke-EnsureRuntime {
             Get-ChildItem -LiteralPath $srcRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
                 Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stagingDir $_.Name) -Force
             }
-            foreach ($cf in $LLAMA_CORE_FILES) {
+            foreach ($cf in $LLAMA_CORE_MANIFEST.Keys) {
+                $spec = $LLAMA_CORE_MANIFEST[$cf]
                 $stFile = Join-Path $stagingDir $cf
-                if (-not (Test-Path -LiteralPath $stFile) -or (Get-Item -LiteralPath $stFile).Length -lt 8192) {
+                if (-not (Test-Path -LiteralPath $stFile)) {
                     throw ("压缩包解压后缺少核心文件：" + $cf)
+                }
+                $stLen = (Get-Item -LiteralPath $stFile).Length
+                if ($stLen -ne $spec.Bytes) {
+                    throw ("压缩包解压后文件大小异常：" + $cf + "（实际 " + $stLen + "，期望 " + $spec.Bytes + "）")
+                }
+                $stHash = Get-Sha256Hex -FilePath $stFile
+                if ($stHash -ne $spec.Sha256) {
+                    throw ("压缩包解压后文件 SHA-256 校验失败：" + $cf)
                 }
             }
 
@@ -1829,7 +2241,7 @@ function Invoke-DetectHw {
                 }
             } catch {}
             if ($modelMb -gt 0 -and $layers -eq 0) {
-                $layers = if ($modelMb -le 2200) { 24 } else { 28 }
+                $layers = if ($modelMb -le 1500) { 28 } elseif ($modelMb -le 2600) { 36 } else { 28 }
             }
         }
     }
@@ -1928,6 +2340,7 @@ function Invoke-SelectOrDownloadModel {
             $entries += [PSCustomObject]@{
                 RelPath = "models\" + $f.Name
                 DisplayName = $f.Name
+                Files = @($f)
                 TotalBytes = [int64]$f.Length
                 Size = Format-FileSize $f.Length
                 Kind = "单文件"
@@ -1940,10 +2353,12 @@ function Invoke-SelectOrDownloadModel {
         $missingShards = @()
         $totBytes = [int64]0
         $firstFile = $null
+        $shardFiles = @()
         for ($si = 1; $si -le $grp.TotNum; $si++) {
             if ($grp.Shards.ContainsKey($si)) {
                 $sf = $grp.Shards[$si]
                 $totBytes += [int64]$sf.Length
+                $shardFiles += $sf
                 if (-not $firstFile) { $firstFile = $sf }
             } else {
                 $missingShards += ("{0}-{1:D5}-of-{2}.gguf" -f $grp.Prefix, $si, $grp.TotStr)
@@ -1952,6 +2367,7 @@ function Invoke-SelectOrDownloadModel {
         $entries += [PSCustomObject]@{
             RelPath = if ($firstFile) { "models\" + $firstFile.Name } else { "" }
             DisplayName = $grp.Prefix + ".gguf"
+            Files = $shardFiles
             TotalBytes = $totBytes
             Size = Format-FileSize $totBytes
             Kind = ("分卷 " + $grp.TotNum + " 卷")
@@ -1962,12 +2378,28 @@ function Invoke-SelectOrDownloadModel {
 
     if ($entries.Count -eq 1) {
         $sel = $entries[0]
-        if ($sel.MissingShards.Count -gt 0) {
-            Write-Msg "warn" ("检测到分卷模型不完整，缺少：" + ($sel.MissingShards -join ", "))
-            Write-Line "  请把缺失分卷放入 models\ 目录后再启动。" "Yellow"
-            exit 1
+        $check = Test-ModelEntryIntegrity -Entry $sel -VerifyHash:(-not $IsDryRun)
+        if (-not $check.Ok) {
+            if ($IsDryRun) {
+                Write-Msg "err" ("检测到模型不完整或损坏：" + ($check.BadFiles -join ", "))
+                exit 1
+            }
+            $repaired = Repair-OfficialModelEntry -ModelsDir $modelsDir -Entry $sel -CheckResult $check
+            if (-not $repaired) {
+                exit 1
+            }
+            if (-not $sel.RelPath -and $check.RepairPlan.Count -gt 0) {
+                $sortedPlan = @($check.RepairPlan | Sort-Object { $_.File })
+                $sel.RelPath = "models\" + $sortedPlan[0].File
+            }
+            Write-Msg "ok" ("模型已修复并校验通过：" + $sel.DisplayName)
+        } else {
+            $okTag = if ($check.IsCustom) { "GGUF 结构校验通过" } elseif ($IsDryRun) { "大小与文件头校验通过" } else { "SHA-256 校验通过" }
+            Write-Line ("  已发现模型：" + $sel.DisplayName + "（" + $sel.Size + " · " + $sel.Kind + " · " + $okTag + "）") "DarkGray"
         }
-        Write-Line ("  已发现模型：" + $sel.DisplayName + "（" + $sel.Size + " · " + $sel.Kind + "）") "DarkGray"
+        if ($sel.DisplayName.ToLowerInvariant() -match 'qwen2\.5-3b') {
+            Write-Msg "warn" $MODEL_3B_LICENSE_NOTICE
+        }
         if ($OutCfg) {
             [System.IO.File]::WriteAllLines($OutCfg, @("MODEL=" + $sel.RelPath), (Get-GbkEncoding))
         }
@@ -1975,31 +2407,66 @@ function Invoke-SelectOrDownloadModel {
     }
 
     if ($entries.Count -gt 1) {
-        # 根据当前电脑配置自动推荐最适配的模型作为默认选项
+        # 列表展示前快速校验（缺分卷 + 官方精确大小 + GGUF 文件头）
+        $checks = @()
+        for ($i = 0; $i -lt $entries.Count; $i++) {
+            $checks += (Test-ModelEntryIntegrity -Entry $entries[$i])
+        }
+        $anyHealthy = @($checks | Where-Object { $_.Ok }).Count -gt 0
+
+        # 根据当前电脑配置自动推荐最适配的模型作为默认选项（7B / 3B / 1.5B 三档）
         $ramGb = Get-RamGb
         $gpu = Get-GpuInfo -BinPath $BinPath
-        $preferLarge = ($gpu.DevTier -eq 2 -and ($gpu.Vram -ge 6000 -or $gpu.VramFree -ge 5400) -and $ramGb -ge 12)
+        $recTier = Get-RecommendedModelTier -Gpu $gpu -RamGb $ramGb
 
-        $recIdx = 0
-        $foundRec = $false
-        $bestBytes = if ($preferLarge) { [int64]-1 } else { [int64]::MaxValue }
+        $recIdx = -1
+        $healthyIndices = @()
         for ($i = 0; $i -lt $entries.Count; $i++) {
-            if ($entries[$i].MissingShards.Count -gt 0) { continue }
-            $b = [int64]$entries[$i].TotalBytes
-            if ($preferLarge) {
-                if ($b -gt $bestBytes) { $bestBytes = $b; $recIdx = $i; $foundRec = $true }
+            if ($checks[$i].Ok) { $healthyIndices += $i }
+        }
+        if ($healthyIndices.Count -gt 0) {
+            if ($recTier -eq "7b") {
+                $bestB = [int64]-1
+                foreach ($hi in $healthyIndices) {
+                    if ([int64]$entries[$hi].TotalBytes -gt $bestB) { $bestB = [int64]$entries[$hi].TotalBytes; $recIdx = $hi }
+                }
+            } elseif ($recTier -eq "3b") {
+                # 优先 3B 区间（文件名含 3b 或 1.5GB < size <= 3.0GB），次选 <=3.0GB 中最大，最后回退最小健康模型
+                $midCands = @($healthyIndices | Where-Object {
+                    ($entries[$_].DisplayName.ToLowerInvariant() -match '3b') -or
+                    ($entries[$_].TotalBytes -gt [int64](1.5 * 1GB) -and $entries[$_].TotalBytes -le [int64](3.0 * 1GB))
+                })
+                if ($midCands.Count -gt 0) {
+                    $recIdx = $midCands[0]
+                } else {
+                    $le3 = @($healthyIndices | Where-Object { $entries[$_].TotalBytes -le [int64](3.0 * 1GB) })
+                    if ($le3.Count -gt 0) {
+                        $bestB = [int64]-1
+                        foreach ($hi in $le3) {
+                            if ([int64]$entries[$hi].TotalBytes -gt $bestB) { $bestB = [int64]$entries[$hi].TotalBytes; $recIdx = $hi }
+                        }
+                    } else {
+                        $bestB = [int64]::MaxValue
+                        foreach ($hi in $healthyIndices) {
+                            if ([int64]$entries[$hi].TotalBytes -lt $bestB) { $bestB = [int64]$entries[$hi].TotalBytes; $recIdx = $hi }
+                        }
+                    }
+                }
             } else {
-                if ($b -lt $bestBytes) { $bestBytes = $b; $recIdx = $i; $foundRec = $true }
+                $bestB = [int64]::MaxValue
+                foreach ($hi in $healthyIndices) {
+                    if ([int64]$entries[$hi].TotalBytes -lt $bestB) { $bestB = [int64]$entries[$hi].TotalBytes; $recIdx = $hi }
+                }
             }
         }
-        if (-not $foundRec) { $recIdx = 0 }
+        if ($recIdx -lt 0) { $recIdx = 0 }
 
         $subInfo = if ($gpu.DevLabel) {
             $tierTxt = if ($gpu.DevTier -eq 2) { "独显" } else { "核显/其他" }
             $vTxt = if ($gpu.Vram -gt 0) { "$($gpu.Vram) MB" } else { "显存未知" }
-            "本机配置：$($gpu.DevLabel) [$tierTxt · $vTxt]  |  内存 $ramGb GB"
+            "本机配置：$($gpu.DevLabel) [$tierTxt · $vTxt]  |  内存 $ramGb GB  |  推荐档位：$recTier"
         } else {
-            "本机配置：未检测到独显（纯 CPU 模式）  |  内存 $ramGb GB"
+            "本机配置：未检测到独显（纯 CPU 模式）  |  内存 $ramGb GB  |  推荐档位：$recTier"
         }
         $headers = @(
             @{ Label = "模型名称"; Width = 34; Align = "left" },
@@ -2009,12 +2476,35 @@ function Invoke-SelectOrDownloadModel {
         $menuItems = @()
         for ($i = 0; $i -lt $entries.Count; $i++) {
             $e = $entries[$i]
-            $badge = if ($e.MissingShards.Count -gt 0) { "[缺分卷!]" } elseif ($i -eq $recIdx) { "[推荐]" } else { "" }
-            $col = if ($e.MissingShards.Count -gt 0) { "Yellow" } elseif ($i -eq $recIdx) { "Green" } else { "White" }
+            $ck = $checks[$i]
+            $lowName = $e.DisplayName.ToLowerInvariant()
+            $suitNote = ""
+            if ($lowName -match 'qwen2\.5-7b') {
+                $suitNote = "主力档，建议 8GB 显存独显或 16GB 内存，正确率最高"
+            } elseif ($lowName -match 'qwen2\.5-3b') {
+                $suitNote = "均衡档，8GB 内存或核显优先推荐，正确率明显好于 1.5B（非商用研究许可）"
+            } elseif ($lowName -match 'qwen2\.5-1\.5b') {
+                $suitNote = "保底档，4GB 内存、纯 CPU 即可运行，老办公本可用"
+            }
+            $badge = if ($ck.Status -eq "incomplete") {
+                if ($ck.Repairable) { "[缺分卷·可修复]" } else { "[缺分卷!]" }
+            } elseif (-not $ck.Ok) {
+                if ($ck.Repairable) { "[已损坏·可修复]" } else { "[已损坏!]" }
+            } elseif ($i -eq $recIdx) {
+                "[推荐]"
+            } else {
+                ""
+            }
+            $isDisabled = (-not $ck.Ok) -and ($anyHealthy -or -not $ck.Repairable)
+            if ($ck.Status -ne "ok" -and $ck.Repairable -and -not $anyHealthy) {
+                $isDisabled = $false
+            }
+            $col = if (-not $ck.Ok) { "Yellow" } elseif ($i -eq $recIdx) { "Green" } else { "White" }
             $menuItems += @{
                 Cells = @($e.DisplayName, $e.Size, $e.Kind)
                 Badge = $badge
-                Disabled = ($e.MissingShards.Count -gt 0)
+                Note = $suitNote
+                Disabled = $isDisabled
                 Color = $col
                 Summary = "$($e.DisplayName) ($($e.Size) · $($e.Kind))"
             }
@@ -2034,6 +2524,7 @@ function Invoke-SelectOrDownloadModel {
                 $mk = if ($i -eq $recIdx) { "> (*) " } else { "  ( ) " }
                 $row = "  " + $mk + (Format-PadRightWidth $mi.Cells[0] 34) + "  " + (Format-PadLeftWidth $mi.Cells[1] 10) + "  " + (Format-PadRightWidth $mi.Cells[2] 9) + "  " + $mi.Badge
                 Write-Line $row $mi.Color
+                if ($mi.Note) { Write-Line ("        " + $mi.Note) "DarkGray" }
             }
             Write-Line ("-" * 72) "Cyan"
             Write-Line ("  [DryRun] 默认推荐第 " + ($recIdx + 1) + " 项：" + $entries[$recIdx].DisplayName) "DarkGray"
@@ -2045,9 +2536,20 @@ function Invoke-SelectOrDownloadModel {
             exit 1
         }
         $sel = $entries[$pickIdx]
-        if ($sel.MissingShards.Count -gt 0) {
-            Write-Msg "err" ("所选分卷模型不完整，缺少：" + ($sel.MissingShards -join ", "))
-            exit 1
+        $finalCheck = Test-ModelEntryIntegrity -Entry $sel -VerifyHash
+        if (-not $finalCheck.Ok) {
+            $repaired = Repair-OfficialModelEntry -ModelsDir $modelsDir -Entry $sel -CheckResult $finalCheck
+            if (-not $repaired) {
+                exit 1
+            }
+            if (-not $sel.RelPath -and $finalCheck.RepairPlan.Count -gt 0) {
+                $sortedPlan = @($finalCheck.RepairPlan | Sort-Object { $_.File })
+                $sel.RelPath = "models\" + $sortedPlan[0].File
+            }
+            Write-Msg "ok" ("模型已修复并校验通过：" + $sel.DisplayName)
+        }
+        if ($sel.DisplayName.ToLowerInvariant() -match 'qwen2\.5-3b') {
+            Write-Msg "warn" $MODEL_3B_LICENSE_NOTICE
         }
         if ($OutCfg) {
             [System.IO.File]::WriteAllLines($OutCfg, @("MODEL=" + $sel.RelPath), (Get-GbkEncoding))
@@ -2055,14 +2557,12 @@ function Invoke-SelectOrDownloadModel {
         exit 0
     }
 
-    # models\ 为空 -> 扫描电脑配置 -> 智能推荐 -> 国内魔搭直连下载
+    # models\ 为空 -> 扫描电脑配置 -> 智能推荐（7B / 3B / 1.5B 三档）-> 国内魔搭直连下载
     $ramGb = Get-RamGb
     $gpu = Get-GpuInfo -BinPath $BinPath
 
-    $recChoice = 2
-    if ($gpu.DevTier -eq 2 -and ($gpu.Vram -ge 6000 -or $gpu.VramFree -ge 5400) -and $ramGb -ge 12) {
-        $recChoice = 1
-    }
+    $recTier = Get-RecommendedModelTier -Gpu $gpu -RamGb $ramGb
+    $recChoice = if ($recTier -eq "7b") { 1 } elseif ($recTier -eq "3b") { 2 } else { 3 }
 
     Write-Host ""
     Write-Line ("-" * 72) "Yellow"
@@ -2086,30 +2586,37 @@ function Invoke-SelectOrDownloadModel {
         @{
             Label = "Qwen2.5-7B-Instruct (Q4_K_M · 约 4.4 GB · 2 分卷)"
             Badge = if ($recChoice -eq 1) { "[推荐]" } else { "" }
-            Note = "回答质量更高，适合 8G 显存 / 16G 内存及以上的电脑"
+            Note = "主力档，建议 8GB 显存独显或 16GB 内存，正确率最高"
             Color = if ($recChoice -eq 1) { "Green" } else { "White" }
             Choice = "1"
         },
         @{
-            Label = "Qwen2.5-1.5B-Instruct (Q4_K_M · 约 1.0 GB · 单文件)"
+            Label = "Qwen2.5-3B-Instruct (Q4_K_M · 约 1.9 GB · 单文件 · 非商用研究许可)"
             Badge = if ($recChoice -eq 2) { "[推荐]" } else { "" }
-            Note = "体积小、启动快，适合核显 / 轻薄本 / 低配置电脑"
+            Note = "均衡档，8GB 内存或核显优先推荐，正确率明显好于 1.5B（非商用研究许可，仅供学习研究）"
             Color = if ($recChoice -eq 2) { "Green" } else { "White" }
             Choice = "2"
         },
         @{
-            Label = "同时下载 7B + 1.5B（共约 5.4 GB）"
-            Badge = ""
-            Note = "同时保留标准版与轻量版，方便在不同配置的电脑上切换使用"
-            Color = "White"
+            Label = "Qwen2.5-1.5B-Instruct (Q4_K_M · 约 1.0 GB · 单文件)"
+            Badge = if ($recChoice -eq 3) { "[推荐]" } else { "" }
+            Note = "保底档，4GB 内存、纯 CPU 即可运行，老办公本可用"
+            Color = if ($recChoice -eq 3) { "Green" } else { "White" }
             Choice = "3"
+        },
+        @{
+            Label = "同时下载 7B + 1.5B（共约 5.4 GB · Apache 2.0）"
+            Badge = ""
+            Note = "同时保留主力档与保底档，方便在不同配置电脑上切换"
+            Color = "White"
+            Choice = "4"
         },
         @{
             Label = "打开魔搭网页手动下载（下载后放到 models\ 目录）"
             Badge = ""
             Note = ""
             Color = "White"
-            Choice = "4"
+            Choice = "5"
         },
         @{
             Label = "退出启动"
@@ -2131,10 +2638,12 @@ function Invoke-SelectOrDownloadModel {
             if ($di.Note) { Write-Line ("        " + $di.Note) "DarkGray" }
         }
         Write-Line ("-" * 72) "Cyan"
-        Write-Msg "info" ("推荐选项：[$recChoice]")
+        Write-Msg "info" ("推荐选项：[$recChoice]（档位：$recTier）")
         Write-Line "  [DryRun] 7B 国内直连源：https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/resolve/master/qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" "DarkGray"
         Write-Line ("  [DryRun] 7B 分卷 1/2 SHA-256：" + $MODEL_SHA256_MAP["qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"]) "DarkGray"
         Write-Line ("  [DryRun] 7B 分卷 2/2 SHA-256：" + $MODEL_SHA256_MAP["qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"]) "DarkGray"
+        Write-Line "  [DryRun] 3B 国内直连源：https://modelscope.cn/models/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/master/qwen2.5-3b-instruct-q4_k_m.gguf" "DarkGray"
+        Write-Line ("  [DryRun] 3B 单文件 SHA-256：" + $MODEL_SHA256_MAP["qwen2.5-3b-instruct-q4_k_m.gguf"]) "DarkGray"
         Write-Line "  [DryRun] 1.5B 国内直连源：https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/qwen2.5-1.5b-instruct-q4_k_m.gguf" "DarkGray"
         Write-Line ("  [DryRun] 1.5B 单文件 SHA-256：" + $MODEL_SHA256_MAP["qwen2.5-1.5b-instruct-q4_k_m.gguf"]) "DarkGray"
         exit 0
@@ -2147,9 +2656,11 @@ function Invoke-SelectOrDownloadModel {
         Write-Msg "info" "已取消启动。"
         exit 1
     }
-    if ($choice -eq "4") {
-        $pageUrl = if ($recChoice -eq 1) {
+    if ($choice -eq "5") {
+        $pageUrl = if ($recTier -eq "7b") {
             "https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/files"
+        } elseif ($recTier -eq "3b") {
+            "https://modelscope.cn/models/Qwen/Qwen2.5-3B-Instruct-GGUF/files"
         } else {
             "https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/files"
         }
@@ -2177,6 +2688,16 @@ function Invoke-SelectOrDownloadModel {
         )
         $targetEntry = "models\qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
     } elseif ($choice -eq "2") {
+        Write-Msg "warn" $MODEL_3B_LICENSE_NOTICE
+        $planFiles = @(
+            @{
+                Label = "3B 单文件"
+                File = "qwen2.5-3b-instruct-q4_k_m.gguf"
+                Repo = "Qwen2.5-3B-Instruct-GGUF"
+            }
+        )
+        $targetEntry = "models\qwen2.5-3b-instruct-q4_k_m.gguf"
+    } elseif ($choice -eq "3") {
         $planFiles = @(
             @{
                 Label = "1.5B 单文件"
@@ -2185,7 +2706,7 @@ function Invoke-SelectOrDownloadModel {
             }
         )
         $targetEntry = "models\qwen2.5-1.5b-instruct-q4_k_m.gguf"
-    } elseif ($choice -eq "3") {
+    } elseif ($choice -eq "4") {
         $planFiles = @(
             @{
                 Label = "7B 分卷 1/2"
@@ -2203,7 +2724,7 @@ function Invoke-SelectOrDownloadModel {
                 Repo = "Qwen2.5-1.5B-Instruct-GGUF"
             }
         )
-        $targetEntry = if ($recChoice -eq 1) {
+        $targetEntry = if ($recTier -eq "7b") {
             "models\qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
         } else {
             "models\qwen2.5-1.5b-instruct-q4_k_m.gguf"
@@ -2213,74 +2734,10 @@ function Invoke-SelectOrDownloadModel {
         exit 1
     }
 
-    # 下载前预检磁盘空间（抵扣已存在的目标文件与断点文件）
-    $needModelBytes = [int64]0
-    foreach ($pf in $planFiles) {
-        $expB = if ($MODEL_BYTES_MAP.ContainsKey($pf.File)) { $MODEL_BYTES_MAP[$pf.File] } else { [int64]0 }
-        if ($expB -le 0) { continue }
-        $df = Join-Path $modelsDir $pf.File
-        $dp = $df + ".part"
-        if (Test-Path -LiteralPath $df) {
-            $dLen = (Get-Item -LiteralPath $df).Length
-            if ($dLen -eq $expB) { continue }
-        }
-        $pLen = if (Test-Path -LiteralPath $dp) { (Get-Item -LiteralPath $dp).Length } else { [int64]0 }
-        if ($pLen -lt $expB) {
-            $needModelBytes += ($expB - $pLen)
-        }
-    }
-    if ($needModelBytes -gt 0 -and -not (Test-FreeDiskSpace -TargetPath $modelsDir -RequiredBytes $needModelBytes -Label "下载本地模型")) {
-        exit 1
-    }
-
     Write-Host ""
     Write-Msg "step" "开始自动下载模型（中断后重新运行会自动断点续传）..."
-    foreach ($pf in $planFiles) {
-        $destFinal = Join-Path $modelsDir $pf.File
-        $expectedSha = if ($MODEL_SHA256_MAP.ContainsKey($pf.File)) { $MODEL_SHA256_MAP[$pf.File] } else { "" }
-        $expectedBytes = if ($MODEL_BYTES_MAP.ContainsKey($pf.File)) { $MODEL_BYTES_MAP[$pf.File] } else { [int64]0 }
-        $manualUrl = "https://modelscope.cn/models/Qwen/" + $pf.Repo + "/resolve/master/" + $pf.File
-        if (Test-Path -LiteralPath $destFinal) {
-            $curSize = (Get-Item -LiteralPath $destFinal).Length
-            $sizeMatches = if ($expectedBytes -gt 0) { $curSize -eq $expectedBytes } else { $curSize -ge 104857600 }
-            if ($sizeMatches) {
-                if ($expectedSha) {
-                    $existingOk = Test-FileSha256 -FilePath $destFinal -ExpectedSha256 $expectedSha -Label ($pf.Label + " " + $pf.File) -ManualUrl $manualUrl
-                    if ($existingOk) {
-                        Write-Msg "ok" ("已存在且校验通过，跳过：" + $pf.File)
-                        continue
-                    }
-                    Write-Msg "warn" ("检测到已有模型文件损坏，已删除并重新下载：" + $pf.File)
-                } else {
-                    Write-Msg "ok" ("已存在，跳过：" + $pf.File)
-                    continue
-                }
-            } else {
-                Write-Msg "warn" ("检测到已有模型文件大小异常（" + (Format-FileSize $curSize) + "），已删除并重新下载：" + $pf.File)
-                Remove-Item -LiteralPath $destFinal -Force -ErrorAction SilentlyContinue
-            }
-        }
-        $destPart = $destFinal + ".part"
-        $urls = @(
-            $manualUrl,
-            ("https://hf-mirror.com/Qwen/" + $pf.Repo + "/resolve/main/" + $pf.File),
-            ("https://huggingface.co/Qwen/" + $pf.Repo + "/resolve/main/" + $pf.File)
-        )
-        Write-Host ""
-        $ok = Invoke-DownloadWithMirrors -Urls $urls -PartPath $destPart -MinBytes 104857600 -ExpectedBytes $expectedBytes -Label ($pf.Label + " " + $pf.File) -ExpectedSha256 $expectedSha -ManualUrl $manualUrl
-        if (-not $ok) {
-            Write-Host ""
-            Write-Msg "err" ("下载或校验失败：" + $pf.File)
-            if (Test-Path -LiteralPath $destPart) {
-                Write-Line ("  下载中断，已下载进度保留在 " + $destPart + "，重新双击启动可断点续传。") "Yellow"
-            } else {
-                Write-Line "  校验失败的临时文件已删除，请重新双击 LoreBox_启动.bat 重新下载，或手动下载后放入 models\ 目录。" "Yellow"
-            }
-            Write-Line ("  国内手动直链：" + $manualUrl) "Cyan"
-            exit 1
-        }
-        Move-Item -LiteralPath $destPart -Destination $destFinal -Force
-        Write-Msg "ok" ("已就绪：" + $pf.File)
+    if (-not (Invoke-DownloadPlanFiles -ModelsDir $modelsDir -PlanFiles $planFiles)) {
+        exit 1
     }
 
     if ($OutCfg) {

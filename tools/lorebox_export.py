@@ -34,15 +34,81 @@ CANVAS_WIDTH = 78
 SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 
 # 官方上游轻量模型校验信息（与 tools/lorebox_helper.ps1 及 docs/CHECKSUMS.md 保持一致）
+MODEL_3B_FILENAME = "qwen2.5-3b-instruct-q4_k_m.gguf"
+MODEL_3B_SHA256 = "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d"
+MODEL_3B_BYTES = 2104932768
+MODEL_3B_LICENSE_NOTICE = "许可提醒：已勾选 Qwen2.5-3B（Qwen Research License 非商用研究许可），仅供个人学习与研究评估，请勿用于商业用途。"
+
 MODEL_15B_FILENAME = "qwen2.5-1.5b-instruct-q4_k_m.gguf"
 MODEL_15B_SHA256 = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
 MODEL_15B_BYTES = 1117320736
+
+# 官方运行组件精确字节数与 SHA-256 清单（与 tools/lorebox_helper.ps1 及 docs/CHECKSUMS.md 保持一致）
+RUNTIME_CHECKSUM_MANIFEST = {
+    "bin/llama-server.exe": (10240, "c411a9dcb733c1445107df83e439315e6838181c46be0349aa94bc208fb3c9ef"),
+    "bin/llama-server-impl.dll": (10654208, "55ec123488d1fcaa5f40ef57ef7808530aee16d9bbbf8a53c14e1230b8d0dcaf"),
+    "bin/llama-common.dll": (8945152, "45843ec748331db051f25adbfe14e4d98cb1a08bce244b9f9c630dbedac42fe7"),
+    "bin/llama.dll": (4700672, "785f892304e4abe5d3afb09e92abe2a82df5c10e8b70c2607eceb20285a3ed7e"),
+    "bin/mtmd.dll": (3515904, "adc32ae765418e41e58e73e8e070afd22b713018cddb8e6a4e1270e390fd69b8"),
+    "bin/ggml.dll": (78848, "89c21eda5224ec31819cb83d5f48a5286d46270c0c1c27627274e3c7d487a3ec"),
+    "bin/ggml-base.dll": (889856, "dc4c05d2e2eb3525dfc12910642a4fb7b338bbaab05f418bb71bfd0dc39d8fef"),
+    "bin/ggml-vulkan.dll": (8462336, "27e41ee522890a3dc8e8799ded3c01068e3eef5d605a9ea02bd75f1acb78dcfa"),
+    "bin/ggml-cpu-x64.dll": (1002496, "6664e3fd55d496bb850b9b1e3de526eb4ccecaef492ac284ea57b4a8b583c629"),
+    "bin/libomp.dll": (856064, "1e4222f195d84e7355109d778e751dfe3c085e42c947f7fe3d7853181329dd40"),
+    "web/assets/bge_model_quantized.onnx": (24010842, "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"),
+    "web/assets/ort-wasm-simd.wasm": (10595041, "f533b5f21790563d7556c611c3835ac65848ee326da2689aac54ed7d9cc8c6a4"),
+}
+
+# 官方模型精确字节数、SHA-256 与选档说明（小写文件名 -> 元数据）
+MODEL_CHECKSUM_MANIFEST = {
+    "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf": {
+        "bytes": 3993201344,
+        "sha256": "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db",
+        "repo": "Qwen2.5-7B-Instruct-GGUF",
+        "tier": "7b",
+        "non_commercial": False,
+        "suitability": "主力档，建议 8GB 显存独显或 16GB 内存，正确率最高",
+    },
+    "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf": {
+        "bytes": 689872288,
+        "sha256": "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a",
+        "repo": "Qwen2.5-7B-Instruct-GGUF",
+        "tier": "7b",
+        "non_commercial": False,
+        "suitability": "主力档，建议 8GB 显存独显或 16GB 内存，正确率最高",
+    },
+    MODEL_3B_FILENAME: {
+        "bytes": MODEL_3B_BYTES,
+        "sha256": MODEL_3B_SHA256,
+        "repo": "Qwen2.5-3B-Instruct-GGUF",
+        "tier": "3b",
+        "non_commercial": True,
+        "suitability": "均衡档，8GB 内存或核显优先推荐，正确率明显好于 1.5B（非商用研究许可）",
+    },
+    MODEL_15B_FILENAME: {
+        "bytes": MODEL_15B_BYTES,
+        "sha256": MODEL_15B_SHA256,
+        "repo": "Qwen2.5-1.5B-Instruct-GGUF",
+        "tier": "1.5b",
+        "non_commercial": False,
+        "suitability": "保底档，4GB 内存、纯 CPU 即可运行，老办公本可用",
+    },
+}
 
 # 导出便携包必需的核心文件（缺失任何一项则中止导出，绝不静默跳过报成功）
 REQUIRED_BASE_FILES = [
     "LoreBox_启动.bat",
     "LoreBox_停止.bat",
     "bin/llama-server.exe",
+    "bin/llama-server-impl.dll",
+    "bin/llama-common.dll",
+    "bin/llama.dll",
+    "bin/mtmd.dll",
+    "bin/ggml.dll",
+    "bin/ggml-base.dll",
+    "bin/ggml-vulkan.dll",
+    "bin/ggml-cpu-x64.dll",
+    "bin/libomp.dll",
     "tools/lorebox_helper.ps1",
     "web/index.html",
     "web/assets/ort.wasm.min.js",
@@ -184,8 +250,67 @@ def check_free_disk_space(target_dir, required_bytes, label="操作", safety_mar
     return True, free_b, needed
 
 
+def verify_gguf_header(path):
+    """快速校验 GGUF 文件头（至少 24 字节、magic=GGUF、version 为 2 或 3）。"""
+    try:
+        p = Path(path)
+        if not p.is_file() or p.stat().st_size < 24:
+            return False
+        with open(p, "rb") as f:
+            hdr = f.read(8)
+        if len(hdr) < 8 or hdr[:4] != b"GGUF":
+            return False
+        ver = int.from_bytes(hdr[4:8], "little")
+        return ver in (2, 3)
+    except OSError:
+        return False
+
+
+def has_3b_model(selected_models):
+    """检测已选模型列表中是否包含 Qwen2.5-3B（非商用研究许可）。"""
+    for m in (selected_models or []):
+        name = str(m.get("name") or "").lower()
+        if "qwen2.5-3b" in name:
+            return True
+        for fp in (m.get("files") or []):
+            if "qwen2.5-3b" in Path(fp).name.lower():
+                return True
+    return False
+
+
+def get_model_suitability_tag(name, size=0):
+    low = str(name or "").lower()
+    if "qwen2.5-7b" in low:
+        return "主力档 · 8G显存/16G内存"
+    if "qwen2.5-3b" in low:
+        return "均衡档 · 8G内存/核显 · 非商用"
+    if "qwen2.5-1.5b" in low:
+        return "保底档 · 4G内存/纯CPU"
+    if size >= int(3.2 * 1024 ** 3):
+        return "大体积模型"
+    if size >= int(1.6 * 1024 ** 3):
+        return "中等体积模型"
+    return "轻量模型"
+
+
+def _quick_check_model_integrity(files, missing_shards):
+    """扫描阶段快速完整性检查（缺分卷 / 官方精确大小 / GGUF 文件头）。"""
+    if missing_shards:
+        return f"缺少分卷 {', '.join(missing_shards)}"
+    for fp in files:
+        p = Path(fp)
+        if not p.is_file() or p.stat().st_size == 0:
+            return f"文件不存在或为空：{p.name}"
+        if not verify_gguf_header(p):
+            return f"文件头损坏（非有效 GGUF）：{p.name}"
+        spec = MODEL_CHECKSUM_MANIFEST.get(p.name.lower())
+        if spec and p.stat().st_size != spec["bytes"]:
+            return f"大小异常（期望 {fmt_size(spec['bytes'])}，实际 {fmt_size(p.stat().st_size)}）：{p.name}"
+    return ""
+
+
 def scan_models():
-    """扫描 models/*.gguf，自动将分卷模型合并为一条逻辑模型记录。"""
+    """扫描 models/*.gguf，自动将分卷模型合并为一条逻辑模型记录，并执行快速完整性预检。"""
     if not MODELS_DIR.exists():
         return []
     files = [p for p in sorted(MODELS_DIR.glob("*.gguf")) if p.is_file()]
@@ -207,6 +332,7 @@ def scan_models():
                 }
             shard_groups[key]["shards"][idx] = p
         else:
+            integrity_err = _quick_check_model_integrity([p], [])
             singles.append({
                 "name": p.name,
                 "files": [p],
@@ -214,6 +340,7 @@ def scan_models():
                 "size": p.stat().st_size,
                 "kind": "单文件",
                 "missing_shards": [],
+                "integrity_error": integrity_err,
             })
 
     out = []
@@ -227,6 +354,7 @@ def scan_models():
         for i in range(1, total + 1):
             if i not in shards:
                 missing.append(f"{prefix}-{i:05d}-of-{total:05d}.gguf")
+        integrity_err = _quick_check_model_integrity(present_files, missing)
         out.append({
             "name": f"{prefix}.gguf",
             "files": present_files,
@@ -234,6 +362,7 @@ def scan_models():
             "size": sum(fp.stat().st_size for fp in present_files),
             "kind": f"分卷 {total} 卷",
             "missing_shards": missing,
+            "integrity_error": integrity_err,
         })
 
     out.extend(singles)
@@ -306,21 +435,34 @@ def scan_knowledges(warnings_out=None):
     return out
 
 
-def download_lightweight_model():
-    """通过国内魔搭优先线路下载 Qwen2.5-1.5B-Instruct (Q4_K_M)，含磁盘检查、停滞超时与 SHA-256 校验。"""
+def download_official_model(model_key="1.5b"):
+    """通过国内魔搭优先线路下载官方推荐模型（'1.5b' 或 '3b'），含磁盘检查、停滞超时与 SHA-256 校验。"""
+    key = str(model_key or "1.5b").strip().lower()
+    if key == "3b":
+        fname = MODEL_3B_FILENAME
+        label = "均衡档 3B"
+    else:
+        fname = MODEL_15B_FILENAME
+        label = "保底档 1.5B"
+    spec = MODEL_CHECKSUM_MANIFEST[fname]
+    expected_sha = spec["sha256"]
+    expected_bytes = spec["bytes"]
+    repo = spec["repo"]
+
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    fname = MODEL_15B_FILENAME
     dest_final = MODELS_DIR / fname
     dest_part = MODELS_DIR / (fname + ".part")
-    expected_sha = MODEL_15B_SHA256
-    expected_bytes = MODEL_15B_BYTES
 
-    # 若目标文件已存在，先校验完整性
+    if spec.get("non_commercial"):
+        print(c(f"\n[提示] {MODEL_3B_LICENSE_NOTICE}", "33"))
+
+    # 若目标文件已存在，先校验大小与完整性
     if dest_final.exists():
-        print(c(f"\n  检测到本地已存在 {fname}，正在校验 SHA-256...", "90"))
-        ok_existing, _ = verify_file_sha256(dest_final, expected_sha)
+        print(c(f"\n  检测到本地已存在 {fname}，正在校验完整性与 SHA-256...", "90"))
+        size_ok = dest_final.stat().st_size == expected_bytes
+        ok_existing = size_ok and verify_file_sha256(dest_final, expected_sha)[0]
         if ok_existing:
-            print(c(f"[完成] 已有轻量模型校验通过：{fname}", "32"))
+            print(c(f"[完成] 已有{label}模型校验通过：{fname}", "32"))
             return {
                 "name": fname,
                 "files": [dest_final],
@@ -328,6 +470,7 @@ def download_lightweight_model():
                 "size": dest_final.stat().st_size,
                 "kind": "单文件",
                 "missing_shards": [],
+                "integrity_error": "",
             }
         print(c(f"[提示] 已有文件 {fname} 校验未通过，已删除并重新下载。", "33"))
         dest_final.unlink(missing_ok=True)
@@ -336,7 +479,7 @@ def download_lightweight_model():
     existing_part_size = dest_part.stat().st_size if dest_part.exists() else 0
     if existing_part_size >= expected_bytes:
         print(c(f"\n  检测到断点文件已达目标大小，正在校验 SHA-256：{dest_part.name}", "90"))
-        ok_part, _ = verify_file_sha256(dest_part, expected_sha)
+        ok_part = (existing_part_size == expected_bytes) and verify_file_sha256(dest_part, expected_sha)[0]
         if ok_part:
             os.replace(str(dest_part), str(dest_final))
             print(c(f"[完成] 断点文件校验通过，已就绪：{fname}", "32"))
@@ -347,6 +490,7 @@ def download_lightweight_model():
                 "size": dest_final.stat().st_size,
                 "kind": "单文件",
                 "missing_shards": [],
+                "integrity_error": "",
             }
         print(c(f"[提示] 断点文件异常（大小 {fmt_size(existing_part_size)} 但校验失败），已清理后重新下载。", "33"))
         dest_part.unlink(missing_ok=True)
@@ -354,18 +498,18 @@ def download_lightweight_model():
 
     # 检查磁盘剩余空间（抵扣已存在有效 .part 大小）
     need_more = max(0, expected_bytes - existing_part_size)
-    space_ok, free_b, needed_b = check_free_disk_space(MODELS_DIR, need_more, "下载轻量模型")
+    space_ok, free_b, needed_b = check_free_disk_space(MODELS_DIR, need_more, f"下载{label}模型")
     if not space_ok:
         print(c(f"[错误] 磁盘空间不足！需要约 {fmt_size(needed_b)}，当前可用 {fmt_size(free_b)}。", "31"))
         return None
 
     urls = [
-        f"https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/{fname}",
-        f"https://hf-mirror.com/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/{fname}",
-        f"https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/{fname}",
+        f"https://modelscope.cn/models/Qwen/{repo}/resolve/master/{fname}",
+        f"https://hf-mirror.com/Qwen/{repo}/resolve/main/{fname}",
+        f"https://huggingface.co/Qwen/{repo}/resolve/main/{fname}",
     ]
     for u in urls:
-        print(c(f"\n  正在下载轻量模型：{fname}", "36"))
+        print(c(f"\n  正在下载{label}模型：{fname}", "36"))
         print(c(f"  线路：{u}", "90"))
         curl_cmd = [
             "curl.exe", "-fL", "--progress-bar", "-C", "-",
@@ -382,7 +526,7 @@ def download_lightweight_model():
 
         # Range 错误（33）或 HTTP 416/22 且存在旧 .part 时：先验哈希，未通过则删 .part 从头重试一次
         if rc in (33, 22) and dest_part.exists():
-            if dest_part.stat().st_size >= expected_bytes:
+            if dest_part.stat().st_size == expected_bytes:
                 ok_p, _ = verify_file_sha256(dest_part, expected_sha)
                 if ok_p:
                     os.replace(str(dest_part), str(dest_final))
@@ -394,6 +538,7 @@ def download_lightweight_model():
                         "size": dest_final.stat().st_size,
                         "kind": "单文件",
                         "missing_shards": [],
+                        "integrity_error": "",
                     }
             print(c("[提示] 续传偏移异常，正在清理断点文件并从头重试当前线路...", "33"))
             dest_part.unlink(missing_ok=True)
@@ -419,6 +564,7 @@ def download_lightweight_model():
                     "size": dest_final.stat().st_size,
                     "kind": "单文件",
                     "missing_shards": [],
+                    "integrity_error": "",
                 }
             print(c("[错误] SHA-256 校验失败，已删除损坏文件！", "31"))
             print(c(f"  期望：{expected_sha}", "33"))
@@ -433,6 +579,11 @@ def download_lightweight_model():
     print(c(f"[错误] 下载或校验失败，已保留可用断点（如有）：{dest_part}", "31"))
     print(c(f"  国内手动直链：{urls[0]}", "36"))
     return None
+
+
+def download_lightweight_model():
+    """兼容旧调用：下载 Qwen2.5-1.5B-Instruct (Q4_K_M)。"""
+    return download_official_model("1.5b")
 
 
 def parse_selection_strict(raw, total, default_all=True):
@@ -503,8 +654,8 @@ def build_knowledges_index(selected_kbs):
     }
 
 
-def validate_export_prerequisites(selected_models, selected_kbs, base_dir=None):
-    """导出前强校验：核心文件齐全、已选模型无缺分卷且文件存在、已选知识库核心文件完整。"""
+def validate_export_prerequisites(selected_models, selected_kbs, base_dir=None, verify_checksums=True):
+    """导出前强校验：核心文件（含 DLL）齐全且大小/SHA-256 匹配、已选模型完整且未损坏、已选知识库核心文件完整。"""
     base = Path(base_dir) if base_dir is not None else BASE_DIR
     errors = []
 
@@ -512,6 +663,40 @@ def validate_export_prerequisites(selected_models, selected_kbs, base_dir=None):
         fp = base / rel
         if not fp.is_file() or fp.stat().st_size == 0:
             errors.append(f"缺少必需核心文件或文件为空：{rel}")
+
+    if verify_checksums:
+        for rel, (exp_bytes, exp_sha) in RUNTIME_CHECKSUM_MANIFEST.items():
+            fp = base / rel
+            if not fp.is_file():
+                # 缺失已在 REQUIRED_BASE_FILES 中报错，避免重复
+                if rel not in REQUIRED_BASE_FILES:
+                    errors.append(f"缺少运行组件：{rel}")
+                continue
+            actual_bytes = fp.stat().st_size
+            if actual_bytes != exp_bytes:
+                errors.append(
+                    f"运行组件大小异常（可能截断或版本不匹配）：{rel}（实际 {actual_bytes} B，期望 {exp_bytes} B）"
+                )
+                continue
+            ok_sha, actual_sha = verify_file_sha256(fp, exp_sha)
+            if not ok_sha:
+                errors.append(
+                    f"运行组件 SHA-256 校验失败：{rel}（实际 {actual_sha[:12]}...，期望 {exp_sha[:12]}...）"
+                )
+
+        # 额外检查 bin/ 下其他已存在的 DLL 不得为空或明显截断
+        bin_dir = base / "bin"
+        if bin_dir.is_dir():
+            for dll in sorted(bin_dir.glob("*.dll")):
+                rel_dll = f"bin/{dll.name}"
+                if rel_dll in RUNTIME_CHECKSUM_MANIFEST:
+                    continue
+                try:
+                    sz = dll.stat().st_size
+                except OSError:
+                    sz = 0
+                if sz < 8192:
+                    errors.append(f"推理引擎 DLL 异常或截断：{rel_dll}（大小 {sz} B）")
 
     for m in selected_models:
         if m.get("missing_shards"):
@@ -525,6 +710,25 @@ def validate_export_prerequisites(selected_models, selected_kbs, base_dir=None):
             p = Path(fp)
             if not p.is_file() or p.stat().st_size == 0:
                 errors.append(f"模型文件不存在或为空：{p}")
+                continue
+            if not verify_checksums:
+                continue
+            if not verify_gguf_header(p):
+                errors.append(f"模型文件头损坏（非有效 GGUF）：{p.name}")
+                continue
+            spec = MODEL_CHECKSUM_MANIFEST.get(p.name.lower())
+            if spec:
+                actual_bytes = p.stat().st_size
+                if actual_bytes != spec["bytes"]:
+                    errors.append(
+                        f"模型文件大小异常（可能截断）：{p.name}（实际 {actual_bytes} B，期望 {spec['bytes']} B）"
+                    )
+                    continue
+                ok_sha, actual_sha = verify_file_sha256(p, spec["sha256"])
+                if not ok_sha:
+                    errors.append(
+                        f"模型文件 SHA-256 校验失败：{p.name}（实际 {actual_sha[:12]}...，期望 {spec['sha256'][:12]}...）"
+                    )
 
     for k in selected_kbs:
         kpath = Path(k["path"])
@@ -540,8 +744,15 @@ def validate_export_prerequisites(selected_models, selected_kbs, base_dir=None):
         files_cfg = mf.get("files") if isinstance(mf.get("files"), dict) else {}
         for req_key, default_name in (("kb", "kb.json"), ("embeddings", "embeddings.int8.bin")):
             fn = files_cfg.get(req_key) or default_name
-            if not (kpath / fn).is_file():
-                errors.append(f"知识库缺少核心文件 {fn}：{k.get('name', kpath.name)}")
+            rf = kpath / fn
+            if not rf.is_file() or rf.stat().st_size == 0:
+                errors.append(f"知识库缺少核心文件或文件为空 {fn}：{k.get('name', kpath.name)}")
+                continue
+            if req_key == "kb":
+                try:
+                    json.loads(rf.read_text(encoding="utf-8"))
+                except Exception as e:
+                    errors.append(f"知识库 {fn} JSON 损坏：{k.get('name', kpath.name)}（{e}）")
 
     return errors
 
@@ -1259,9 +1470,12 @@ def print_static_overview(models, kbs):
         hdr = f"  {pad_right('编号', 6)}{pad_right('模型名称', 36)}  {pad_right('格式', 10)}  {pad_left('大小', 10)}"
         print(c(hdr, "90"))
         for i, m in enumerate(models, 1):
-            badge = " [缺分卷!]" if m["missing_shards"] else ""
+            badge = " [缺分卷!]" if m["missing_shards"] else (" [已损坏!]" if m.get("integrity_error") else "")
+            suit = get_model_suitability_tag(m["name"], m["size"])
             row = f"  {pad_right(f'[{i}]', 6)}{pad_right(m['name'], 36)}  {pad_right(m['kind'], 10)}  {pad_left(fmt_size(m['size']), 10)}{badge}"
             print(c(row, "33") if badge else row)
+            print(c(f"        {suit}", "90"))
+        print(c("  选档参考：1.5B(保底档:4GB/纯CPU) | 3B(均衡档:8GB/核显·非商用许可) | 7B(主力档:8G显存/16G内存)", "90"))
         print(c("  提示：若目标电脑已有相同模型（如增量更新），选择不带模型可跳过大文件。", "33"))
     else:
         print(c("  (未检测到 .gguf 模型，将生成不含模型的轻量包)", "90"))
@@ -1279,12 +1493,14 @@ def print_static_overview(models, kbs):
         print(c("  (未检测到知识库)", "90"))
 
 
-def export_portable_zip(selected_models, selected_kbs, out_path, base_dir=None, check_space=True):
-    """强校验必需文件与分卷完整性、检查磁盘空间，并以临时文件 + os.replace 原子写入 ZIP。"""
+def export_portable_zip(selected_models, selected_kbs, out_path, base_dir=None, check_space=True, verify_checksums=True):
+    """强校验必需文件（含 DLL 与模型 SHA-256）及分卷完整性、检查磁盘空间，并以临时文件 + os.replace 原子写入 ZIP。"""
     base = Path(base_dir) if base_dir is not None else BASE_DIR
     out_path = Path(out_path)
 
-    errors = validate_export_prerequisites(selected_models, selected_kbs, base_dir=base)
+    if verify_checksums:
+        print(c("\n  正在校验运行组件（含核心 DLL）与已选模型的大小及 SHA-256...", "90"))
+    errors = validate_export_prerequisites(selected_models, selected_kbs, base_dir=base, verify_checksums=verify_checksums)
     if errors:
         raise RuntimeError("打包前校验未通过：\n  - " + "\n  - ".join(errors))
 
@@ -1371,21 +1587,25 @@ def export_portable_zip(selected_models, selected_kbs, out_path, base_dir=None, 
     print(c("  [完成] 便携包已生成！", "32;1"))
     print(f"  文件位置：{out_path}")
     print(f"  压缩体积：{fmt_size(final_size)}")
+    if has_3b_model(selected_models):
+        print(c(f"  {MODEL_3B_LICENSE_NOTICE}", "33"))
     print(c("  下一步：拷给目标电脑 -> 完整解压 -> 双击 LoreBox_启动.bat（免 Python）", "90"))
     print(c("=" * LINE_WIDTH, "32"))
     return out_path
 
 
 def _build_model_items(models):
-    return [
-        {
+    items = []
+    for m in models:
+        err = m.get("integrity_error") or ""
+        badge = "[缺分卷!]" if m["missing_shards"] else ("[已损坏!]" if err else "")
+        items.append({
             "cells": [m["name"], m["kind"], fmt_size(m["size"])],
-            "badge": "[缺分卷!]" if m["missing_shards"] else "",
-            "disabled": bool(m["missing_shards"]),
-            "disabled_reason": f"缺少分卷 {', '.join(m['missing_shards'])}，无法打包。" if m["missing_shards"] else "",
-        }
-        for m in models
-    ]
+            "badge": badge,
+            "disabled": bool(m["missing_shards"] or err),
+            "disabled_reason": (err or f"缺少分卷 {', '.join(m['missing_shards'])}，无法打包。") if (m["missing_shards"] or err) else "",
+        })
+    return items
 
 
 def _build_kb_items(kbs):
@@ -1427,9 +1647,9 @@ def run_interactive_wizard(
 
     if initial_model_names is not None:
         want = {n.lower() for n in initial_model_names}
-        model_sel = [i for i, m in enumerate(models) if m["name"].lower() in want and not m["missing_shards"]]
+        model_sel = [i for i, m in enumerate(models) if m["name"].lower() in want and not m["missing_shards"] and not m.get("integrity_error")]
     else:
-        model_sel = [i for i, m in enumerate(models) if not m["missing_shards"]]
+        model_sel = [i for i, m in enumerate(models) if not m["missing_shards"] and not m.get("integrity_error")]
 
     kb_sel = list(initial_kb_sel) if initial_kb_sel is not None else list(range(len(kbs)))
     step = initial_step
@@ -1453,7 +1673,7 @@ def run_interactive_wizard(
                 initial_selected=model_sel,
                 buttons=model_buttons,
                 summary_fn=lambda s: f"已选：{len(s)} 个模型（约 {fmt_size(sum(models[i]['size'] for i in s))}）" if s else "已选：0 个模型（将生成不含模型的轻量更新包）",
-                hint_text="提示：若目标电脑已有相同模型，点击「不选/跳过」可只打轻量更新包。",
+                hint_text="1.5B保底(4G/CPU) | 3B均衡(8G/核显·非商用许可) | 7B主力(8G显存/16G内存)",
                 esc_action="cancel",
             )
             if action == "cancel":
@@ -1461,28 +1681,29 @@ def run_interactive_wizard(
 
             chosen_models = [models[i] for i in model_sel]
             has_large = any(m["size"] >= int(2.5 * 1024 ** 3) for m in chosen_models)
-            has_light = any(m["size"] <= int(1.6 * 1024 ** 3) and not m["missing_shards"] for m in chosen_models)
-            if has_large and not has_light and not extra_light_choice_asked:
+            has_light_or_mid = any(m["size"] <= int(2.4 * 1024 ** 3) and not m["missing_shards"] and not m.get("integrity_error") for m in chosen_models)
+            if has_large and not has_light_or_mid and not extra_light_choice_asked:
                 extra_light_choice_asked = True
-                unselected_light_idx = next(
+                unselected_alt_idx = next(
                     (
                         i for i, m in enumerate(models)
                         if i not in model_sel
                         and not m["missing_shards"]
-                        and m["size"] <= int(1.6 * 1024 ** 3)
+                        and not m.get("integrity_error")
+                        and m["size"] <= int(2.4 * 1024 ** 3)
                     ),
                     None,
                 )
-                if unselected_light_idx is not None:
-                    cand = models[unselected_light_idx]
+                if unselected_alt_idx is not None:
+                    cand = models[unselected_alt_idx]
                     ans = tui_confirm(
                         tui=tui,
                         step_tag="步骤 1/3",
-                        title="是否顺便附带轻量模型？",
-                        subtitle="兼容低配置电脑 / 无独显笔记本",
+                        title="是否顺便附带中轻量模型？",
+                        subtitle="兼容 8GB 内存/核显或老办公本",
                         info_lines=[
-                            ("本次仅勾选了较大体积模型，在无独显或内存较小的电脑上运行可能偏慢。", "33"),
-                            (f"检测到本地已有轻量模型：{cand['name']}（{fmt_size(cand['size'])}）", "37"),
+                            ("本次仅勾选了较大体积主力模型，在核显或内存较小的电脑上运行可能偏慢。", "33"),
+                            (f"检测到本地已有：{cand['name']}（{fmt_size(cand['size'])} · {get_model_suitability_tag(cand['name'], cand['size'])}）", "37"),
                         ],
                         buttons=[
                             {"id": "yes", "label": "一并打包 (Y)", "code": "1;32", "active_code": "30;42", "hotkey": "y"},
@@ -1494,26 +1715,31 @@ def run_interactive_wizard(
                     if ans == "cancel":
                         return None
                     if ans == "yes":
-                        model_sel = sorted(set(model_sel) | {unselected_light_idx})
+                        model_sel = sorted(set(model_sel) | {unselected_alt_idx})
                 else:
                     ans = tui_confirm(
                         tui=tui,
                         step_tag="步骤 1/3",
-                        title="是否顺便下载并附带轻量模型？",
-                        subtitle="兼容低配置电脑 / 无独显笔记本",
+                        title="是否顺便下载并附带 3B 或 1.5B 模型？",
+                        subtitle="兼容核显 / 8GB 内存或老办公本",
                         info_lines=[
-                            ("本次仅勾选了较大体积模型，在无独显或内存较小的电脑上运行可能偏慢。", "33"),
-                            ("可现在通过国内魔搭下载 Qwen2.5-1.5B-Instruct（约 1.0 GB）一并打包。", "37"),
+                            ("本次仅勾选了主力 7B 模型，低配电脑运行可能偏慢。", "33"),
+                            ("3B（约 1.9GB）：均衡档，8GB 内存或核显，正确率明显好于 1.5B（非商用研究许可）", "37"),
+                            ("1.5B（约 1.0GB）：保底档，4GB 内存、纯 CPU 即可运行，老办公本可用", "37"),
                         ],
                         buttons=[
-                            {"id": "yes", "label": "下载并附带 (Y)", "code": "1;32", "active_code": "30;42", "hotkey": "y"},
+                            {"id": "download_3b", "label": "下载 3B 均衡档 (3)", "code": "36", "active_code": "30;46", "hotkey": "3"},
+                            {"id": "yes", "label": "下载 1.5B 保底档 (1)", "code": "1;32", "active_code": "30;42", "hotkey": "1"},
                             {"id": "no", "label": "跳过，继续 (N)", "code": "37", "active_code": "30;47", "hotkey": "n"},
                         ],
-                        default_btn=1,
+                        default_btn=2,
                         esc_action="no",
                     )
                     if ans == "cancel":
                         return None
+                    if ans == "download_3b":
+                        saved_names = [models[i]["name"] for i in model_sel]
+                        return ("DOWNLOAD_3B", saved_names, kb_sel)
                     if ans == "yes":
                         # 按逻辑名称保存已选模型，防止下载后重新扫描导致索引漂移丢失 7B！
                         saved_names = [models[i]["name"] for i in model_sel]
@@ -1563,6 +1789,8 @@ def run_interactive_wizard(
                 (f"预计体积  ：约 {fmt_size(est_total)}（未含基础运行环境与前端）", "37"),
                 (f"输出文件  ：{out_path}", "36"),
             ]
+            if has_3b_model(sel_m):
+                info_lines.append((MODEL_3B_LICENSE_NOTICE, "33"))
             note = "注意：目标文件已存在，继续将会在确认后询问是否覆盖。" if (out_path.exists() and not force_overwrite) else ""
             action = tui_confirm(
                 tui=tui,
@@ -1683,9 +1911,10 @@ def main():
                         initial_kb_sel=saved_kb_sel,
                         light_asked=light_asked,
                     )
-                if isinstance(res, tuple) and len(res) == 3 and res[0] == "DOWNLOAD_LIGHT":
-                    _, saved_names, saved_kb_sel = res
-                    dl = download_lightweight_model()
+                if isinstance(res, tuple) and len(res) == 3 and res[0] in ("DOWNLOAD_LIGHT", "DOWNLOAD_3B"):
+                    tag, saved_names, saved_kb_sel = res
+                    dl_key = "3b" if tag == "DOWNLOAD_3B" else "1.5b"
+                    dl = download_official_model(dl_key)
                     models = scan_models()
                     if dl and dl["name"].lower() not in {n.lower() for n in saved_names}:
                         saved_names.append(dl["name"])
@@ -1708,9 +1937,9 @@ def main():
         # 非交互参数模式 / 非标准终端回退模式
         print_static_overview(models, kbs)
         disabled_models = {
-            i: f"{m['name']} 缺少分卷 {', '.join(m['missing_shards'])}"
+            i: (m.get("integrity_error") or f"{m['name']} 缺少分卷 {', '.join(m['missing_shards'])}")
             for i, m in enumerate(models)
-            if m["missing_shards"]
+            if m["missing_shards"] or m.get("integrity_error")
         }
 
         if args.models is not None:
@@ -1740,27 +1969,33 @@ def main():
 
         if args.models is None and sel_models:
             has_large = any(m["size"] >= int(2.5 * 1024 ** 3) for m in sel_models)
-            has_light = any(m["size"] <= int(1.6 * 1024 ** 3) and not m["missing_shards"] for m in sel_models)
-            if has_large and not has_light:
+            has_light_or_mid = any(m["size"] <= int(2.4 * 1024 ** 3) and not m["missing_shards"] and not m.get("integrity_error") for m in sel_models)
+            if has_large and not has_light_or_mid:
                 sel_names = {m["name"] for m in sel_models}
-                unselected_light = [
+                unselected_alt = [
                     m for m in models
                     if m["name"] not in sel_names
                     and not m["missing_shards"]
-                    and m["size"] <= int(1.6 * 1024 ** 3)
+                    and not m.get("integrity_error")
+                    and m["size"] <= int(2.4 * 1024 ** 3)
                 ]
                 print()
-                print(c("[提示] 本次仅勾选了较大体积模型，在无独显或内存较小的电脑上运行可能偏慢。", "33"))
-                if unselected_light:
-                    cand = unselected_light[0]
-                    ans = input(f"       检测到本地已有轻量模型 {cand['name']}（{fmt_size(cand['size'])}），是否一并打包？[y/N] (直接回车=跳过): ").strip().lower()
+                print(c("[提示] 本次仅勾选了较大体积主力模型，在核显或内存较小的电脑上运行可能偏慢。", "33"))
+                if unselected_alt:
+                    cand = unselected_alt[0]
+                    ans = input(f"       检测到本地已有 {cand['name']}（{fmt_size(cand['size'])} · {get_model_suitability_tag(cand['name'], cand['size'])}），是否一并打包？[y/N] (直接回车=跳过): ").strip().lower()
                     if ans in ("y", "yes"):
                         sel_models.append(cand)
                 else:
-                    print(c("       如需兼容轻薄本或低配置电脑，可顺便附带一个轻量的 Qwen2.5-1.5B（约 1.0 GB）。", "33"))
-                    ans = input("是否现在通过国内魔搭下载 Qwen2.5-1.5B 并一并打包？[y/N] (直接回车=跳过): ").strip().lower()
-                    if ans in ("y", "yes"):
-                        dl = download_lightweight_model()
+                    print(c("       可选附带：3B（约 1.9GB，均衡档，8GB 内存/核显，非商用研究许可）", "33"))
+                    print(c("                 1.5B（约 1.0GB，保底档，4GB 内存/纯 CPU，老办公本可用）", "33"))
+                    ans = input("请输入要顺便下载并附带的档位 [3=下载3B / 1=下载1.5B / 直接回车=跳过]: ").strip().lower()
+                    if ans in ("3", "3b"):
+                        dl = download_official_model("3b")
+                        if dl:
+                            sel_models.append(dl)
+                    elif ans in ("1", "1.5b", "y", "yes"):
+                        dl = download_official_model("1.5b")
                         if dl:
                             sel_models.append(dl)
 
@@ -1790,6 +2025,8 @@ def main():
     print()
     print(c("-" * LINE_WIDTH, "90"))
     print("  已选模型  : " + (c(", ".join(m["name"] for m in sel_models), "32") if sel_models else c("（不带模型 · 轻量更新包）", "33")))
+    if has_3b_model(sel_models):
+        print(c(f"  {MODEL_3B_LICENSE_NOTICE}", "33"))
     print("  已选知识库: " + (c(", ".join(k["name"] for k in sel_kbs), "32") if sel_kbs else c("（无）", "90")))
     print(c("-" * LINE_WIDTH, "90"))
 

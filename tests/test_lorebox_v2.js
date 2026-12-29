@@ -337,7 +337,186 @@ console.log("[ALL 12 LOREBOX TESTS PASSED]");
     global.fetch = origFetch;
   }
 
-  console.log("[ALL 18 LOREBOX TESTS PASSED]");
+  // 19. 真取消：streamSolve 调用 abort() 立即掐断 fetch signal + reader.cancel + 不等 idleTimeout + 不再冒字
+  const origFetch19 = global.fetch;
+  try {
+    let capturedSignal = null;
+    let readerCancelled = false;
+    let deltasAfterAbort = 0;
+    let abortedFlag = false;
+    const cancelSolver = createRagSolver({ baseUrl: "", contextWindow: 4096 });
+    global.fetch = async (_url, opts) => {
+      capturedSignal = opts && opts.signal;
+      let reads = 0;
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          getReader() {
+            return {
+              cancel() {
+                readerCancelled = true;
+                return Promise.resolve();
+              },
+              releaseLock() {},
+              async read() {
+                reads++;
+                if (reads === 1) {
+                  return { done: false, value: new TextEncoder().encode('data: {"choices":[{"delta":{"content":"第一段"}}]}\n') };
+                }
+                return new Promise(() => {});
+              }
+            };
+          }
+        }
+      };
+    };
+    const t0 = Date.now();
+    const pStream = cancelSolver.streamSolve({
+      qType: "qa",
+      messages: [{ role: "user", content: "hi" }],
+      idleTimeoutMs: 5000,
+      onDelta: () => {
+        if (abortedFlag) deltasAfterAbort++;
+        else {
+          abortedFlag = true;
+          cancelSolver.abort();
+        }
+      }
+    });
+    let gotAbort = false;
+    try {
+      await pStream;
+    } catch (e) {
+      gotAbort = e && e.name === "AbortError";
+    }
+    const elapsed = Date.now() - t0;
+    assert(gotAbort, "streamSolve abort() must reject with AbortError");
+    assert(capturedSignal && capturedSignal.aborted === true, "fetch AbortSignal must be aborted immediately");
+    assert(readerCancelled === true, "stream reader.cancel() must be called on abort");
+    assert(elapsed < 500, `abort must finish promptly (<500ms), took ${elapsed}ms`);
+    assert(deltasAfterAbort === 0, `no onDelta may fire after abort, got ${deltasAfterAbort}`);
+    console.log("[OK] 19. streamSolve real abort (signal + reader.cancel + prompt finish)");
+  } finally {
+    global.fetch = origFetch;
+  }
+
+  // 20. 检索阶段取消 & 分步长问中途取消不启动后续小问
+  {
+    const retCtrl = new AbortController();
+    const hangingNeural = {
+      isReady: () => true,
+      encodeBatchAndScore: (_qs, opts) => new Promise((_resolve, reject) => {
+        if (opts && opts.signal) {
+          opts.signal.addEventListener("abort", () => {
+            const ae = new Error("Aborted");
+            ae.name = "AbortError";
+            reject(ae);
+          }, { once: true });
+        }
+      })
+    };
+    const retSolver = createRagSolver({ baseUrl: "", contextWindow: 4096 });
+    const tRet = Date.now();
+    setTimeout(() => retCtrl.abort(), 15);
+    let retAborted = false;
+    try {
+      await retSolver.collectRagEvidence("测试检索取消 docker", subLex, hangingNeural, placeholderItems, { signal: retCtrl.signal });
+    } catch (e) {
+      retAborted = e && e.name === "AbortError";
+    }
+    assert(retAborted && (Date.now() - tRet) < 500, "collectRagEvidence must propagate AbortError without swallowing/degrading");
+
+    const subCtrl = new AbortController();
+    setTimeout(() => subCtrl.abort(), 15);
+    let subRetAborted = false;
+    try {
+      await retSolver.collectSubQuestionRagEvidence(
+        { background: "", subQuestions: [{ label: "1.", text: "第一问" }, { label: "2.", text: "第二问" }] },
+        subLex, hangingNeural, placeholderItems, { signal: subCtrl.signal }
+      );
+    } catch (e) {
+      subRetAborted = e && e.name === "AbortError";
+    }
+    assert(subRetAborted, "collectSubQuestionRagEvidence must propagate AbortError without swallowing/degrading");
+
+    let startedSubCount = 0;
+    const origFetch2 = global.fetch;
+    global.fetch = async () => makeSseStream([
+      'data: {"choices":[{"delta":{"content":"小问内容"}}]}\n',
+      'data: [DONE]\n'
+    ]);
+    try {
+      const stepCtrl = new AbortController();
+      let stepAborted = false;
+      try {
+        await retSolver.solveEssayStepByStep({
+          ragResult: {
+            background: "",
+            subQuestions: [{ label: "1.", text: "第一问内容" }, { label: "2.", text: "第二问内容" }],
+            subEvidenceLists: [[], []]
+          },
+          profile,
+          signal: stepCtrl.signal,
+          onSubStart: (cur) => { startedSubCount = cur; },
+          onDelta: () => { stepCtrl.abort(); }
+        });
+      } catch (e) {
+        stepAborted = e && e.name === "AbortError";
+      }
+      assert(stepAborted && startedSubCount === 1, `solveEssayStepByStep must stop before sub-question 2 (started=${startedSubCount})`);
+    } finally {
+      global.fetch = origFetch2;
+    }
+    console.log("[OK] 20. retrieval cancellation & essay step-by-step abort");
+  }
+
+  // 21. neural_client.js：abort() 立即拒绝 AbortError 并向 Worker 发送 CANCEL 消息
+  {
+    const { createNeuralClient } = require("../web/js/neural_client.js");
+    const sentMsgs = [];
+    const origWorker = global.Worker;
+    const origWasm = global.WebAssembly;
+    global.Worker = function FakeWorker() {
+      this.onmessage = null;
+      this.onerror = null;
+      this.postMessage = (msg) => {
+        sentMsgs.push(msg);
+        if (msg.type === "INIT") {
+          setImmediate(() => this.onmessage && this.onmessage({ data: { id: msg.id, ok: true, result: { ok: true } } }));
+        } else if (msg.type === "LOAD_VECTORS") {
+          setImmediate(() => this.onmessage && this.onmessage({ data: { id: msg.id, ok: true, result: { docCount: 4, dim: 512 } } }));
+        }
+        // ENCODE_BATCH 刻意不回包，等待 CANCEL
+      };
+    };
+    global.WebAssembly = {};
+    try {
+      const nc = createNeuralClient({ workerUrl: "fake.js" });
+      await nc.init();
+      await nc.loadPackVectors("p1", "vec.bin", 512, "");
+      const ncCtrl = new AbortController();
+      const tNc = Date.now();
+      const pBatch = nc.encodeBatchAndScore(["q1", "q2"], { signal: ncCtrl.signal });
+      setTimeout(() => ncCtrl.abort(), 15);
+      let ncAborted = false;
+      try {
+        await pBatch;
+      } catch (e) {
+        ncAborted = e && e.name === "AbortError";
+      }
+      const batchMsg = sentMsgs.find((m) => m.type === "ENCODE_BATCH");
+      const cancelMsg = sentMsgs.find((m) => m.type === "CANCEL");
+      assert(ncAborted && (Date.now() - tNc) < 500, "neural_client encodeBatchAndScore must reject AbortError promptly");
+      assert(batchMsg && cancelMsg && cancelMsg.payload && cancelMsg.payload.targetId === batchMsg.id, "CANCEL message must carry matching targetId");
+    } finally {
+      global.Worker = origWorker;
+      global.WebAssembly = origWasm;
+    }
+    console.log("[OK] 21. neural_client AbortSignal sends CANCEL to Worker");
+  }
+
+  console.log("[ALL 21 LOREBOX TESTS PASSED]");
 })().catch((err) => {
   console.error("[FAIL]", err);
   process.exit(1);
