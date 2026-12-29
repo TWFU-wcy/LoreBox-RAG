@@ -25,7 +25,7 @@
 
 ## 3. 自动化与本地自检
 
-- [ ] 运行 `node tests\test_lorebox_v2.js`（确认 `[ALL 41 LOREBOX TESTS PASSED]`）、`python tests\test_export_download.py` 与 `python tests\test_pack_chunking.py`。
+- [ ] 运行 `node tests\test_lorebox_v2.js`（确认 `[ALL 42 LOREBOX TESTS PASSED]`）、`python tests\test_export_download.py` 与 `python tests\test_pack_chunking.py`。
 - [ ] 运行 `python tools\inspect_pack.py`，确认示例知识库校验通过。
 - [ ] 对空临时目录执行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools\lorebox_helper.ps1 ensure-runtime -Root <临时目录> -DryRun`，确认 3 个官方上游地址与 SHA-256 输出正确。
 - [ ] （升级上游后必测）在空临时目录真实走一遍 `ensure-runtime` 下载、校验与解压流程。
