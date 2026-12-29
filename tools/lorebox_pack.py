@@ -511,7 +511,15 @@ def _format_cont_title(sec, part_idx, total_parts):
 def _split_code_atomic(code_text, sec, lang, atomic_max):
     """代码块保护：<= atomic_max 整块保留；超长仅在行间拆分并标注（续），不截断单行。"""
     if len(code_text) <= atomic_max:
-        return [{"stype": "code", "sec": sec, "title": sec, "text": code_text, "lang": lang}]
+        return [{
+            "stype": "code",
+            "sec": sec,
+            "title": sec,
+            "text": f"【{sec}】\n{code_text}",
+            "lang": lang,
+            "_parts": [(sec, code_text)],
+            "_body": code_text,
+        }]
 
     lines = code_text.split("\n")
     parts = []
@@ -525,7 +533,6 @@ def _split_code_atomic(code_text, sec, lang, atomic_max):
             # 优先在当前块后半段的空行或注释行处断开，保持逻辑完整
             cut = len(cur_lines)
             min_cut_len = int(atomic_max * 0.5)
-            acc = cur_len
             for j in range(len(cur_lines) - 1, 0, -1):
                 prev = cur_lines[j - 1]
                 acc_before = sum(len(x) + 1 for x in cur_lines[:j]) - 1
@@ -552,12 +559,15 @@ def _split_code_atomic(code_text, sec, lang, atomic_max):
     total = len(parts)
     out = []
     for idx, p in enumerate(parts):
+        title = _format_cont_title(sec, idx, total)
         out.append({
             "stype": "code",
             "sec": sec,
-            "title": _format_cont_title(sec, idx, total),
-            "text": p,
+            "title": title,
+            "text": f"【{title}】\n{p}",
             "lang": lang,
+            "_parts": [(title, p)],
+            "_body": p,
         })
     return out
 
@@ -566,7 +576,14 @@ def _split_table_atomic(table_lines, sec, atomic_max):
     """表格保护：<= atomic_max 整表保留；超长仅在行间拆分并重复表头与标注（续）。"""
     full_text = "\n".join(table_lines).strip()
     if len(full_text) <= atomic_max or len(table_lines) <= 3:
-        return [{"stype": "table", "sec": sec, "title": sec, "text": f"【{sec}】\n{full_text}"}]
+        return [{
+            "stype": "table",
+            "sec": sec,
+            "title": sec,
+            "text": f"【{sec}】\n{full_text}",
+            "_parts": [(sec, full_text)],
+            "_body": full_text,
+        }]
 
     header_lines = table_lines[:2]
     header_block = "\n".join(header_lines)
@@ -597,6 +614,8 @@ def _split_table_atomic(table_lines, sec, atomic_max):
             "sec": sec,
             "title": title,
             "text": f"【{title}】\n{p}",
+            "_parts": [(title, p)],
+            "_body": p,
         })
     return out
 
@@ -638,8 +657,11 @@ def _render_block_parts(parts):
     return "\n\n".join(rendered)
 
 
-def _merge_short_chunks(chunks, min_chars, merge_cap):
-    """合并过短的正文碎片（不动代码块与表格），保留各自标题路径。"""
+def _merge_short_chunks(chunks, min_chars, merge_cap, atomic_merge_cap=None):
+    """合并过短的正文碎片（覆盖正文与代码块/表格相邻短段落，不拼接两个代码/表格），保留标题路径。"""
+    if atomic_merge_cap is None:
+        atomic_merge_cap = max(merge_cap, 960)
+
     # 过滤掉几乎为空的白块
     items = []
     for ch in chunks:
@@ -655,19 +677,45 @@ def _merge_short_chunks(chunks, min_chars, merge_cap):
     def body_len(ch):
         return sum(len(b) for _, b in ch.get("_parts", []))
 
+    def is_lead_in(ch):
+        body = ch.get("_body", "").rstrip()
+        return body.endswith(("：", ":"))
+
     def merge_into(left, right):
         merged_parts = list(left["_parts"]) + list(right["_parts"])
         sec_merged = _merge_sec_paths(left["sec"], right["sec"])
-        return {
-            "stype": "block",
+        # 保留非 block 块的类型（code / table）及语言标记
+        if left["stype"] != "block":
+            stype = left["stype"]
+            lang = left.get("lang")
+            title = left["title"] if left["sec"] == right["sec"] else sec_merged
+        elif right["stype"] != "block":
+            stype = right["stype"]
+            lang = right.get("lang")
+            title = right["title"] if left["sec"] == right["sec"] else sec_merged
+        else:
+            stype = "block"
+            lang = None
+            title = sec_merged
+
+        merged = {
+            "stype": stype,
             "sec": sec_merged,
-            "title": sec_merged,
+            "title": title,
             "text": _render_block_parts(merged_parts),
             "_parts": merged_parts,
             "_body": "\n\n".join(b for _, b in merged_parts),
         }
+        if lang is not None:
+            merged["lang"] = lang
+        return merged
 
-    # 第一遍：优先合并同章节内的相邻短块
+    def can_merge(left, right, cap):
+        if left["stype"] != "block" and right["stype"] != "block":
+            return False
+        return len(_render_block_parts(left["_parts"] + right["_parts"])) <= cap
+
+    # 第一遍：优先合并同章节内的相邻正文块
     changed = True
     while changed:
         changed = False
@@ -676,23 +724,21 @@ def _merge_short_chunks(chunks, min_chars, merge_cap):
         while i < len(items):
             cur = items[i]
             if cur["stype"] == "block" and body_len(cur) < min_chars:
-                # 优先尝试与同 sec 的前一块合并
                 if (
                     out
                     and out[-1]["stype"] == "block"
                     and out[-1]["sec"] == cur["sec"]
-                    and len(_render_block_parts(out[-1]["_parts"] + cur["_parts"])) <= merge_cap
+                    and can_merge(out[-1], cur, merge_cap)
                 ):
                     out[-1] = merge_into(out[-1], cur)
                     i += 1
                     changed = True
                     continue
-                # 其次尝试与同 sec 的后一块合并
                 if (
                     i + 1 < len(items)
                     and items[i + 1]["stype"] == "block"
                     and items[i + 1]["sec"] == cur["sec"]
-                    and len(_render_block_parts(cur["_parts"] + items[i + 1]["_parts"])) <= merge_cap
+                    and can_merge(cur, items[i + 1], merge_cap)
                 ):
                     out.append(merge_into(cur, items[i + 1]))
                     i += 2
@@ -702,7 +748,7 @@ def _merge_short_chunks(chunks, min_chars, merge_cap):
             i += 1
         items = out
 
-    # 第二遍：对仍过短的块，与紧邻的任意正文块合并并保留各自标题路径
+    # 第二遍：同章节内将过短正文块与相邻代码块/表格合并（引导句优先向后并入）
     changed = True
     while changed:
         changed = False
@@ -711,20 +757,62 @@ def _merge_short_chunks(chunks, min_chars, merge_cap):
         while i < len(items):
             cur = items[i]
             if cur["stype"] == "block" and body_len(cur) < min_chars:
-                if (
+                prev_ok = (
                     out
-                    and out[-1]["stype"] == "block"
-                    and len(_render_block_parts(out[-1]["_parts"] + cur["_parts"])) <= merge_cap
-                ):
+                    and out[-1]["stype"] != "block"
+                    and out[-1]["sec"] == cur["sec"]
+                    and can_merge(out[-1], cur, atomic_merge_cap)
+                )
+                next_ok = (
+                    i + 1 < len(items)
+                    and items[i + 1]["stype"] != "block"
+                    and items[i + 1]["sec"] == cur["sec"]
+                    and can_merge(cur, items[i + 1], atomic_merge_cap)
+                )
+                if next_ok and is_lead_in(cur):
+                    out.append(merge_into(cur, items[i + 1]))
+                    i += 2
+                    changed = True
+                    continue
+                if prev_ok:
                     out[-1] = merge_into(out[-1], cur)
                     i += 1
                     changed = True
                     continue
-                if (
-                    i + 1 < len(items)
-                    and items[i + 1]["stype"] == "block"
-                    and len(_render_block_parts(cur["_parts"] + items[i + 1]["_parts"])) <= merge_cap
-                ):
+                if next_ok:
+                    out.append(merge_into(cur, items[i + 1]))
+                    i += 2
+                    changed = True
+                    continue
+            out.append(cur)
+            i += 1
+        items = out
+
+    # 第三遍：对仍过短的正文块，跨章节与相邻块合并（优先正文块，其次代码/表格），保留各自标题路径
+    changed = True
+    while changed:
+        changed = False
+        out = []
+        i = 0
+        while i < len(items):
+            cur = items[i]
+            if cur["stype"] == "block" and body_len(cur) < min_chars:
+                if out and out[-1]["stype"] == "block" and can_merge(out[-1], cur, merge_cap):
+                    out[-1] = merge_into(out[-1], cur)
+                    i += 1
+                    changed = True
+                    continue
+                if i + 1 < len(items) and items[i + 1]["stype"] == "block" and can_merge(cur, items[i + 1], merge_cap):
+                    out.append(merge_into(cur, items[i + 1]))
+                    i += 2
+                    changed = True
+                    continue
+                if out and out[-1]["stype"] != "block" and can_merge(out[-1], cur, atomic_merge_cap):
+                    out[-1] = merge_into(out[-1], cur)
+                    i += 1
+                    changed = True
+                    continue
+                if i + 1 < len(items) and items[i + 1]["stype"] != "block" and can_merge(cur, items[i + 1], atomic_merge_cap):
                     out.append(merge_into(cur, items[i + 1]))
                     i += 2
                     changed = True
@@ -873,7 +961,12 @@ def chunk_markdown(raw_text, mod_id, mod_title, max_chars=480, overlap=60, min_c
             chunks.extend(_split_code_atomic(code_text, cur_sec(), code_lang, atomic_max))
     flush_prose()
 
-    merged = _merge_short_chunks(chunks, min_chars=min_chars, merge_cap=merge_cap)
+    merged = _merge_short_chunks(
+        chunks,
+        min_chars=min_chars,
+        merge_cap=merge_cap,
+        atomic_merge_cap=int(atomic_max * 1.25),
+    )
     result = []
     for ch in merged:
         ch.pop("_parts", None)

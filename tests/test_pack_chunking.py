@@ -69,7 +69,7 @@ def test_code_block_preservation_and_line_split():
     cs = lp.chunk_markdown(md_short, "mod-1", "测试", max_chars=480)
     code_chunks = [c for c in cs if c["stype"] == "code"]
     assert_true(len(code_chunks) == 1, "short code kept intact")
-    assert_true(code_chunks[0]["text"] == short_code, "code body untouched")
+    assert_true(code_chunks[0]["text"] == f"【脚本 > 示例】\n{short_code}", f"code text should include heading prefix: {code_chunks[0]['text']!r}")
     assert_true(code_chunks[0]["lang"] == "bash", "code lang preserved")
 
     # 超长代码块：按行拆，标注（续），绝不从行中间截断
@@ -81,9 +81,11 @@ def test_code_block_preservation_and_line_split():
     assert_true("（续" in lcodes[1]["title"], f"continuation label missing: {lcodes[1]['title']}")
     reconstructed = []
     for cc in lcodes:
-        reconstructed.extend(cc["text"].split("\n"))
+        prefix = f"【{cc['title']}】\n"
+        assert_true(cc["text"].startswith(prefix), f"split code missing prefix {prefix!r}: {cc['text'][:40]!r}")
+        reconstructed.extend(cc["text"][len(prefix):].split("\n"))
     assert_true(reconstructed == long_lines, "no line truncated or lost during code split")
-    print("[OK] 3. code preservation & line-boundary continuation split")
+    print("[OK] 3. code preservation, heading prefix & line-boundary continuation split")
 
 
 def test_table_preservation_and_header_repeat():
@@ -124,7 +126,56 @@ def test_fragment_merging_preserves_paths():
     assert_true("【第 1 页】" in joined_all and "项目背景" in joined_all, "page 1 path and content kept")
     assert_true("【第 2 页】" in joined_all and "核心目标" in joined_all, "page 2 path and content kept")
     assert_true("【第 3 页】" in joined_all, "page 3 path kept")
-    print("[OK] 5. short fragment merging preserves heading paths")
+
+    # 同章节：短引导句 + 代码块 + 短结尾句合并为 1 个 code 块
+    md_code_wrap = "\n".join([
+        "# 部署",
+        "## 启动命令",
+        "执行以下命令启动服务：",
+        "```bash",
+        "sudo systemctl restart app",
+        "sudo systemctl status app",
+        "```",
+        "若返回 active 则表示启动成功。",
+    ])
+    c_wrap = lp.chunk_markdown(md_code_wrap, "mod-1", "部署", max_chars=480, min_chars=100)
+    assert_true(len(c_wrap) == 1, f"code lead/tail fragments should merge into 1 chunk, got {len(c_wrap)}: {c_wrap}")
+    assert_true(c_wrap[0]["stype"] == "code" and c_wrap[0]["lang"] == "bash", "merged code metadata kept")
+    assert_true(c_wrap[0]["sec"] == "部署 > 启动命令", f"unexpected sec: {c_wrap[0]['sec']}")
+    assert_true(c_wrap[0]["text"].startswith("【部署 > 启动命令】\n"), "heading prefix kept")
+    assert_true("执行以下命令启动服务：" in c_wrap[0]["text"] and "sudo systemctl restart app" in c_wrap[0]["text"] and "若返回 active 则表示启动成功。" in c_wrap[0]["text"], "lead, code and tail preserved")
+
+    # 同章节：短引导句 + 表格 + 短结尾句合并为 1 个 table 块
+    md_tbl_wrap = "\n".join([
+        "# 参数",
+        "## 端口表",
+        "常用端口说明如下：",
+        "| 服务 | 端口 |",
+        "| --- | --- |",
+        "| HTTP | 8787 |",
+        "请确保防火墙未拦截上述端口。",
+    ])
+    t_wrap = lp.chunk_markdown(md_tbl_wrap, "mod-1", "参数", max_chars=480, min_chars=100)
+    assert_true(len(t_wrap) == 1, f"table lead/tail fragments should merge into 1 chunk, got {len(t_wrap)}: {t_wrap}")
+    assert_true(t_wrap[0]["stype"] == "table", "merged table stype kept")
+    assert_true(t_wrap[0]["text"].startswith("【参数 > 端口表】\n"), "table heading prefix kept")
+    assert_true("常用端口说明如下：" in t_wrap[0]["text"] and "| HTTP | 8787 |" in t_wrap[0]["text"] and "请确保防火墙未拦截上述端口。" in t_wrap[0]["text"], "table lead, body and tail preserved")
+
+    # 跨章节：短段落与相邻代码块合并时保留双方各自标题路径
+    md_cross_code = "\n".join([
+        "# 第四章",
+        "## 4.1 准备",
+        "先进入工作目录。",
+        "## 4.2 执行",
+        "```bash",
+        "python run.py",
+        "```",
+    ])
+    cc_wrap = lp.chunk_markdown(md_cross_code, "mod-1", "第四章", max_chars=480, min_chars=100)
+    assert_true(len(cc_wrap) == 1, f"cross-section short block should merge with adjacent code, got {len(cc_wrap)}: {cc_wrap}")
+    assert_true("【第四章 > 4.1 准备】" in cc_wrap[0]["text"] and "【第四章 > 4.2 执行】" in cc_wrap[0]["text"], f"both heading paths kept: {cc_wrap[0]['text']!r}")
+    assert_true(cc_wrap[0]["sec"] == "第四章 > 4.1 准备 / 4.2 执行", f"unexpected merged sec: {cc_wrap[0]['sec']}")
+    print("[OK] 5. short fragment merging (incl. code/table neighbors) preserves heading paths")
 
 
 def test_size_bounds_on_long_document():
