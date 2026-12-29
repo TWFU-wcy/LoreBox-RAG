@@ -221,3 +221,124 @@ const qGrep = lexOps.search("查看节点进程 grep -v grep connected +++ 日�
 assert(qGrep.results.some((r) => /grep -v grep/.test(r.item.text || "")), "standard process/log check command retrieved from placeholder KB");
 
 console.log("[ALL 12 LOREBOX TESTS PASSED]");
+
+// --- v0.4.3 审查回归测试（词法容错、选项解析、子串召回、弱命中过滤、长问题保证据、SSE 错误/尾行/超时） ---
+(async function runRegressionTests() {
+  // 13. 畸形知识库条目与畸形 anchors 不崩溃
+  const dirtyLex = createLexicalEngine(
+    [null, undefined, "bad", { id: 123, title: null, text: "正常文本测试 docker compose", mod: 99, sec: null }],
+    { stopwords: "not-array", domainDict: [null, 123, "docker"], synonyms: ["bad"], actionConflicts: [{}], exampleParenHints: [{ pattern: "[", clues: "bad" }] }
+  );
+  const rd = dirtyLex.search("docker compose", { maxResults: 3 });
+  assert(rd.results.length >= 1, "dirty KB & anchors should not crash");
+
+  // 14. 同行选项、跨行续行、E/F 选项解析
+  const inlineOpts = dirtyLex.parseQuestionOptions("下列哪项正确？ A. 甲方案 B. 乙方案 C. 丙方案 D. 丁方案");
+  assert(inlineOpts && inlineOpts.options.length === 4, `expected 4 inline options, got ${inlineOpts ? inlineOpts.options.length : 0}`);
+  assert(inlineOpts.options[0].text === "甲方案" && inlineOpts.options[3].text === "丁方案", "inline option text parsed accurately");
+
+  const multiOpts = dirtyLex.parseQuestionOptions([
+    "以下哪些选项符合规范？（多选）",
+    "A. 第一项内容",
+    "   这是第一项的续行说明",
+    "B. 第二项",
+    "C. 第三项",
+    "D. 第四项",
+    "E. 第五项",
+    "F. 第六项"
+  ].join("\n"));
+  assert(multiOpts && multiOpts.options.length === 6, `expected 6 options A-F, got ${multiOpts ? multiOpts.options.length : 0}`);
+  assert(multiOpts.options[0].text.includes("续行说明"), "multiline option continuation preserved");
+  assert(multiOpts.options[4].key === "E" && multiOpts.options[5].key === "F", "E/F options preserved");
+  assert(solver.detectQuestionType("请判断：A. 正确说法 B. 错误说法", "auto", profile) === "choice", "inline choice detected by solver");
+
+  // 15. 子串命中不丢失：《Dockerfile详解》在存在独立词 docker 的文档时仍可召回
+  const subLex = createLexicalEngine([
+    { id: "d0", modId: "m1", cat: "ops", mod: "容器", sec: "镜像", stype: "block", title: "Docker 基础", text: "使用 docker ps 查看运行中容器。" },
+    { id: "d1", modId: "m1", cat: "ops", mod: "容器", sec: "镜像", stype: "block", title: "Dockerfile详解", text: "编写构建脚本时常用 FROM、RUN、COPY 指令。" }
+  ], null);
+  const subRes = subLex.search("docker", { maxResults: 5 });
+  assert(subRes.results.some((r) => r.id === "d1"), "substring match Dockerfile详解 must be recalled for query 'docker'");
+  assert(subRes.results[0].id === "d0", "exact word boundary match still ranks above substring match");
+
+  // 16. 弱命中证据过滤（无关问题不得硬凑成证据）
+  const weakRag = await solver.collectRagEvidence("今天中午西红柿炒鸡蛋放多少盐合适", subLex, null, [
+    { id: "d0", title: "Docker 基础", text: "使用 docker ps 查看容器。" },
+    { id: "d1", title: "Dockerfile详解", text: "编写构建脚本。" }
+  ]);
+  assert(weakRag.evidence.length === 0, `unrelated query should yield 0 evidence, got ${weakRag.evidence.length}`);
+  assert(weakRag.neuralUsed === false && weakRag.neuralDegraded === false, "pure lexical reports neuralUsed=false");
+
+  // 17. 超长问题溢出上下文时保住证据，且绝不误导「未检索到高相关原文」
+  const longSolver = createRagSolver({ baseUrl: "", contextWindow: 2048 });
+  const hugeQ = "请结合下列背景分析问题：".repeat(320);
+  const msgsLong = longSolver.buildMessages(hugeQ, "qa", {
+    evidence: [{ evidenceId: 1, from: "全文", snippet: "核心事实：监听端口默认是 8787。" }],
+    isNegated: false
+  }, profile);
+  assert(!msgsLong[1].content.includes("未检索到高相关原文"), "long query must never falsely report no evidence found");
+  assert(msgsLong[1].content.includes("8787") || msgsLong[1].content.includes("上下文空间不足"), "must preserve evidence or honestly explain context limit");
+
+  // 18. Mock fetch 测试 SSE 尾行无换行、error 字段、finish_reason、空回答与空闲超时
+  const origFetch = global.fetch;
+  function makeSseStream(chunks) {
+    let idx = 0;
+    return {
+      ok: true,
+      status: 200,
+      body: {
+        getReader() {
+          return {
+            async read() {
+              if (idx >= chunks.length) return { done: true, value: undefined };
+              const c = chunks[idx++];
+              if (c instanceof Promise) return await c;
+              return { done: false, value: new TextEncoder().encode(c) };
+            }
+          };
+        }
+      }
+    };
+  }
+  try {
+    // 18a. 尾行无换行不丢 token + finish_reason 透出
+    global.fetch = async () => makeSseStream([
+      'data: {"choices":[{"delta":{"content":"你好"}}]}\n',
+      'data: {"choices":[{"delta":{"content":"世界"},"finish_reason":"length"}]}'
+    ]);
+    const rOk = await longSolver.streamSolve({ qType: "qa", messages: [{ role: "user", content: "hi" }] });
+    assert(rOk.text === "你好世界", `last SSE line without newline must not be dropped, got ${JSON.stringify(rOk.text)}`);
+    assert(rOk.finishReason === "length", `finishReason should be preserved, got ${rOk.finishReason}`);
+
+    // 18b. SSE error 字段必须抛错
+    global.fetch = async () => makeSseStream([
+      'data: {"error":{"message":"context overflow"}}\n'
+    ]);
+    let threwErr = false;
+    try { await longSolver.streamSolve({ qType: "qa", messages: [{ role: "user", content: "hi" }] }); } catch (e) { threwErr = e.message.includes("context overflow"); }
+    assert(threwErr, "SSE error payload must throw");
+
+    // 18c. 空回答必须抛错而非当成功
+    global.fetch = async () => makeSseStream(['data: [DONE]\n']);
+    let threwEmpty = false;
+    try { await longSolver.streamSolve({ qType: "qa", messages: [{ role: "user", content: "hi" }] }); } catch (e) { threwEmpty = true; }
+    assert(threwEmpty, "empty completion must throw");
+
+    // 18d. 流式空闲超时必须抛 TimeoutError
+    global.fetch = async () => makeSseStream([new Promise(() => {})]);
+    let threwTimeout = false;
+    try {
+      await longSolver.streamSolve({ qType: "qa", messages: [{ role: "user", content: "hi" }], idleTimeoutMs: 60 });
+    } catch (e) {
+      threwTimeout = e.name === "TimeoutError";
+    }
+    assert(threwTimeout, "stalled stream must throw TimeoutError");
+  } finally {
+    global.fetch = origFetch;
+  }
+
+  console.log("[ALL 18 LOREBOX TESTS PASSED]");
+})().catch((err) => {
+  console.error("[FAIL]", err);
+  process.exit(1);
+});

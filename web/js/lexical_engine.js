@@ -30,20 +30,51 @@
   }
 
   function createLexicalEngine(items, anchorsConfig) {
-    items = Array.isArray(items) ? items : [];
-    var cfg = anchorsConfig || {};
+    var safeItems = [];
+    if (Array.isArray(items)) {
+      for (var si0 = 0; si0 < items.length; si0++) {
+        var rawIt = items[si0];
+        if (!rawIt || typeof rawIt !== "object") continue;
+        rawIt.id = rawIt.id !== undefined && rawIt.id !== null ? String(rawIt.id) : ("item-" + si0);
+        rawIt.modId = rawIt.modId !== undefined && rawIt.modId !== null ? String(rawIt.modId) : "";
+        rawIt.cat = rawIt.cat !== undefined && rawIt.cat !== null ? String(rawIt.cat) : "";
+        rawIt.stype = rawIt.stype !== undefined && rawIt.stype !== null ? String(rawIt.stype) : "block";
+        rawIt.mod = rawIt.mod !== undefined && rawIt.mod !== null ? String(rawIt.mod) : "";
+        rawIt.sec = rawIt.sec !== undefined && rawIt.sec !== null ? String(rawIt.sec) : "";
+        rawIt.title = rawIt.title !== undefined && rawIt.title !== null ? String(rawIt.title) : "";
+        rawIt.text = rawIt.text !== undefined && rawIt.text !== null ? String(rawIt.text) : "";
+        safeItems.push(rawIt);
+      }
+    }
+    items = safeItems;
+    var cfg = (anchorsConfig && typeof anchorsConfig === "object") ? anchorsConfig : {};
 
-    var STOPWORDS = arrayToMap(DEFAULT_STOPWORDS.concat(cfg.stopwords || []));
-    var BACKGROUND_WORDS = arrayToMap(cfg.backgroundWords || []);
-    var DOMAIN_DICT = (cfg.domainDict || []).slice().sort(function (a, b) {
-      return b.length - a.length;
-    });
+    var extraStop = Array.isArray(cfg.stopwords) ? cfg.stopwords : [];
+    var STOPWORDS = arrayToMap(DEFAULT_STOPWORDS.concat(extraStop));
+    var BACKGROUND_WORDS = arrayToMap(cfg.backgroundWords);
+    var rawDict = Array.isArray(cfg.domainDict) ? cfg.domainDict : [];
+    var DOMAIN_DICT = rawDict
+      .filter(function (w) { return typeof w === "string" && w.trim().length > 0; })
+      .map(function (w) { return w.trim(); })
+      .sort(function (a, b) { return b.length - a.length; });
     var ZH_DICT = DOMAIN_DICT.filter(function (w) { return !/[a-z]/i.test(w); });
-    var SYNONYMS = Array.isArray(cfg.synonyms) ? cfg.synonyms : [];
-    var ACTION_CONFLICTS = Array.isArray(cfg.actionConflicts) ? cfg.actionConflicts : [];
-    var PAREN_HINTS = (cfg.exampleParenHints || []).map(function (h) {
+    var SYNONYMS = Array.isArray(cfg.synonyms)
+      ? cfg.synonyms.filter(function (p) { return Array.isArray(p) && p.length >= 2 && typeof p[0] === "string" && Array.isArray(p[1]); })
+          .map(function (p) { return [p[0].toLowerCase(), p[1].filter(function (x) { return typeof x === "string" && x.trim(); })]; })
+      : [];
+    var ACTION_CONFLICTS = Array.isArray(cfg.actionConflicts)
+      ? cfg.actionConflicts.filter(function (p) { return Array.isArray(p) && p.length >= 2 && Array.isArray(p[0]) && Array.isArray(p[1]); })
+          .map(function (p) {
+            return [
+              p[0].filter(function (x) { return typeof x === "string" && x.trim(); }).map(function (x) { return x.toLowerCase(); }),
+              p[1].filter(function (x) { return typeof x === "string" && x.trim(); }).map(function (x) { return x.toLowerCase(); })
+            ];
+          })
+      : [];
+    var PAREN_HINTS = (Array.isArray(cfg.exampleParenHints) ? cfg.exampleParenHints : []).map(function (h) {
+      if (!h || typeof h !== "object" || typeof h.pattern !== "string" || !h.pattern) return null;
       try {
-        return { re: new RegExp(h.pattern, "i"), clues: h.clues || [] };
+        return { re: new RegExp(h.pattern, "i"), clues: Array.isArray(h.clues) ? h.clues.filter(function (x) { return typeof x === "string"; }) : [] };
       } catch (e) {
         return null;
       }
@@ -53,13 +84,14 @@
     var N = items.length || 1;
     var docFreq = Object.create(null);
     var postingMap = Object.create(null);
+    var substringPostingsCache = Object.create(null);
 
     for (var idx = 0; idx < items.length; idx++) {
       var it = items[idx];
-      it._modLower = (it.mod || "").toLowerCase();
-      it._titleLower = (it.title || "").toLowerCase();
-      it._textLower = (it.text || "").toLowerCase();
-      it._secLower = (it.sec || "").toLowerCase();
+      it._modLower = it.mod.toLowerCase();
+      it._titleLower = it.title.toLowerCase();
+      it._textLower = it.text.toLowerCase();
+      it._secLower = it.sec.toLowerCase();
       it._allLower = it._modLower + " " + it._titleLower + " " + it._textLower + " " + it._secLower;
 
       var seenDoc = Object.create(null);
@@ -74,20 +106,52 @@
         }
       }
     }
+    var allAsciiKeys = Object.keys(postingMap);
 
     function getIdfAndPostings(term) {
-      var df = docFreq[term];
-      if (df === undefined) {
-        var list = [];
-        for (var i = 0; i < items.length; i++) {
-          if (items[i]._allLower.indexOf(term) !== -1) list.push(i);
+      var isAsciiSub = /^[a-z0-9_-]{3,}$/i.test(term);
+      var list;
+      if (isAsciiSub) {
+        if (substringPostingsCache[term] !== undefined) {
+          list = substringPostingsCache[term];
+        } else {
+          var seen = Object.create(null);
+          list = [];
+          var exact = postingMap[term];
+          if (exact) {
+            for (var ei = 0; ei < exact.length; ei++) {
+              seen[exact[ei]] = 1;
+              list.push(exact[ei]);
+            }
+          }
+          for (var ki = 0; ki < allAsciiKeys.length; ki++) {
+            var k = allAsciiKeys[ki];
+            if (k !== term && k.indexOf(term) !== -1) {
+              var subList = postingMap[k];
+              for (var si = 0; si < subList.length; si++) {
+                if (!seen[subList[si]]) {
+                  seen[subList[si]] = 1;
+                  list.push(subList[si]);
+                }
+              }
+            }
+          }
+          substringPostingsCache[term] = list;
         }
-        df = list.length;
-        docFreq[term] = df;
-        postingMap[term] = list;
+      } else {
+        if (postingMap[term] === undefined) {
+          list = [];
+          for (var i = 0; i < items.length; i++) {
+            if (items[i]._allLower.indexOf(term) !== -1) list.push(i);
+          }
+          postingMap[term] = list;
+        } else {
+          list = postingMap[term];
+        }
       }
+      var df = list.length;
       var idf = df === 0 ? 0.35 : (Math.log(1 + N / (1 + df)) + 0.55);
-      return { df: df, dfRatio: df / N, idf: idf, list: postingMap[term] || [] };
+      return { df: df, dfRatio: df / N, idf: idf, list: list };
     }
 
     function escapeRe(s) {
@@ -132,7 +196,7 @@
         .replace(/^\s*\d{1,3}\s*[\.．、\)]\s*/, "")
         .replace(/[\r\n\t]+/g, " ")
         .replace(/[（）()【】\[\]？?！!，,。；;、""''“”‘’·•√×]/g, " ")
-        .replace(/(?:^|\s)[A-D]\s*[\.．、\)]/g, " ");
+        .replace(/(?:^|\s)[A-F]\s*[\.、．\)）]/g, " ");
 
       var tokens = [];
       var seen = Object.create(null);
@@ -169,7 +233,7 @@
         var w = asciiMatches[i].replace(/^[:./=]+|[:.=]+$/g, "");
         if (!w) continue;
         if (/^-[a-zA-Z]{2,8}$/.test(w)) continue;
-        if (/^[a-d]$/i.test(w)) continue;
+        if (/^[a-f]$/i.test(w)) continue;
         if (w.length === 1 && !/[0-9]/.test(w)) continue;
         var wl = w.toLowerCase();
         var wBg = !!BACKGROUND_WORDS[wl];
@@ -399,23 +463,30 @@
           if (bestM === 0) continue;
 
           var termScore = 0;
+          var isAsciiWord = /^[a-z0-9_.:=-]+$/i.test(term);
+          var allowSubstringMatch = isAsciiWord && term.length >= 3;
           if (titleM === 2) {
-            termScore = w * (/^[a-z0-9_.:=-]+$/i.test(term) ? 13 : 5.6);
+            termScore = w * (isAsciiWord ? 13 : 5.6);
           } else if (titleM === 1) {
-            termScore = w * 0.35;
+            termScore = w * (allowSubstringMatch ? 4.0 : 0.35);
           } else if (textM === 2) {
-            termScore = w * (/^[a-z0-9_.:=-]+$/i.test(term) ? 6.4 : 3.0);
+            termScore = w * (isAsciiWord ? 6.4 : 3.0);
           } else if (textM === 1) {
-            termScore = w * 0.2;
+            termScore = w * (allowSubstringMatch ? 1.6 : 0.2);
           } else if (secM === 2) {
             termScore = w * 2.2;
+          } else if (secM === 1 && allowSubstringMatch) {
+            termScore = w * 1.8;
           } else if (modM === 2) {
             termScore = w * 1.6;
+          } else if (modM === 1 && allowSubstringMatch) {
+            termScore = w * 1.1;
           } else {
             termScore = w * 0.16;
           }
 
-          if (bestM === 1 && isShortAscii(term)) {
+          // 仅抑制极短（1~2 字符）ASCII 子串噪音；长度 >= 3 的复合词子串（如 Dockerfile 命中 docker）正常参与召回与计分
+          if (bestM === 1 && isShortAscii(term) && term.length <= 2) {
             score += termScore * 0.3;
             continue;
           }
@@ -612,18 +683,68 @@
     }
 
     function parseQuestionOptions(raw) {
-      if (!raw || raw.length < 10) return null;
+      if (!raw || typeof raw !== "string" || raw.length < 8) return null;
       var norm = raw.replace(/\r\n/g, "\n");
-      var re = /(?:^|[\s\n•·-])([A-D])[\.、．\)]\s*([^\n]+)/g;
-      var found = [];
+      var fenceRanges = [];
+      var fenceRe = /```[\s\S]*?```/g;
+      var fm;
+      while ((fm = fenceRe.exec(norm)) !== null) {
+        fenceRanges.push([fm.index, fm.index + fm[0].length]);
+      }
+      function inFence(pos) {
+        for (var fi = 0; fi < fenceRanges.length; fi++) {
+          if (pos >= fenceRanges[fi][0] && pos < fenceRanges[fi][1]) return true;
+        }
+        return false;
+      }
+
+      // 同时支持同行（A. 甲 B. 乙 C. 丙 D. 丁）、多行续行与 A-F 选项
+      var markerRe = /(?:^|[\s\n•·\-（(：:])([A-F])\s*[\.、．\)）]\s*/g;
+      var markers = [];
       var m;
-      var firstIdx = -1;
-      while ((m = re.exec(norm)) !== null) {
-        if (firstIdx === -1) firstIdx = m.index;
-        found.push({ key: m[1], text: m[2].trim() });
+      while ((m = markerRe.exec(norm)) !== null) {
+        var whole = m[0];
+        var key = m[1];
+        var leadLen = whole.indexOf(key);
+        var markerStart = m.index + leadLen;
+        if (inFence(markerStart)) continue;
+        markers.push({
+          key: key,
+          start: markerStart,
+          contentStart: m.index + whole.length
+        });
+      }
+      if (markers.length < 2) return null;
+
+      // 按递增唯一字母提取连续选项序列（从 A 开始或首个 A）
+      var startIdx = -1;
+      for (var si = 0; si < markers.length; si++) {
+        if (markers[si].key === "A") { startIdx = si; break; }
+      }
+      if (startIdx === -1) return null;
+
+      var seq = [markers[startIdx]];
+      var expectedCode = "A".charCodeAt(0) + 1;
+      for (var j = startIdx + 1; j < markers.length; j++) {
+        var code = markers[j].key.charCodeAt(0);
+        if (code === expectedCode) {
+          seq.push(markers[j]);
+          expectedCode++;
+          if (expectedCode > "F".charCodeAt(0)) break;
+        }
+      }
+      if (seq.length < 2) return null;
+
+      var found = [];
+      for (var k = 0; k < seq.length; k++) {
+        var endPos = (k + 1 < seq.length) ? seq[k + 1].start : norm.length;
+        var optText = norm.slice(seq[k].contentStart, endPos).replace(/[\s\n]+/g, " ").replace(/[\s•·-]+$/g, "").trim();
+        if (optText) {
+          found.push({ key: seq[k].key, text: optText });
+        }
       }
       if (found.length < 2) return null;
-      var stem = norm.slice(0, firstIdx).replace(/[\s\n•·-]+$/g, "").trim();
+      var stem = norm.slice(0, seq[0].start).replace(/[\s\n•·\-（(]+$/g, "").trim();
       return { stem: stem, options: found };
     }
 

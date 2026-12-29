@@ -34,7 +34,7 @@
     var CN_NUMS = "一二三四五六七八九十";
 
     function isChoiceLike(s) {
-      return /(?:^|[\s\n•·-])A[\.、．\)]\s*\S/.test(s) && /(?:^|[\s\n•·-])B[\.、．\)]\s*\S/.test(s);
+      return /(?:^|[\s\n•·\-（(：:])A\s*[\.、．\)）]\s*\S/.test(s) && /(?:^|[\s\n•·\-（(：:])B\s*[\.、．\)）]\s*\S/.test(s);
     }
 
     function parseEssaySubQuestions(raw) {
@@ -344,6 +344,72 @@
       return kept;
     }
 
+    function compressTextToTokenBudget(text, maxTokens) {
+      var s = String(text || "").trim();
+      if (!s || maxTokens <= 0) return "";
+      if (estimateTokens(s) <= maxTokens) return s;
+      // 粗略按每字符平均 token 估算目标字符数并收敛
+      var ratio = s.length / Math.max(1, estimateTokens(s));
+      var targetChars = Math.max(120, Math.floor(maxTokens * ratio * 0.92));
+      var marker = "\n...（问题过长已省略中间部分）...\n";
+      while (targetChars >= 120) {
+        var keep = Math.max(40, targetChars - marker.length);
+        var headLen = Math.floor(keep * 0.65);
+        var tailLen = keep - headLen;
+        var candidate = s.slice(0, headLen) + marker + s.slice(s.length - tailLen);
+        if (estimateTokens(candidate) <= maxTokens) return candidate;
+        targetChars = Math.floor(targetChars * 0.85);
+      }
+      return s.slice(0, 120) + "...";
+    }
+
+    function isEvidenceRelevant(r, meta, neuralUsed) {
+      if (!r || !r.item) return false;
+      var hasAnchors = !!(meta && meta.hasAnchors);
+      if (neuralUsed) {
+        if (hasAnchors && (r.anchorHits || 0) === 0 && (r.semSim || 0) < 0.64) return false;
+        if ((r.score || 0) < 22 && (r.semSim || 0) < 0.64 && !((r.lexScore || 0) >= 5 && (r.semSim || 0) >= 0.52)) return false;
+        return true;
+      }
+      if ((r.score || 0) < 3.5) return false;
+      if (hasAnchors && (r.anchorHits || 0) === 0 && (r.score || 0) < 12) return false;
+      return true;
+    }
+
+    async function fetchWithTimeout(url, options, timeoutMs, outerSignal) {
+      var ctrl = new AbortController();
+      var timedOut = false;
+      var timer = setTimeout(function () {
+        timedOut = true;
+        try { ctrl.abort(); } catch (e) {}
+      }, timeoutMs);
+      var onOuterAbort = null;
+      if (outerSignal) {
+        if (outerSignal.aborted) {
+          clearTimeout(timer);
+          var ae0 = new Error("Aborted"); ae0.name = "AbortError"; throw ae0;
+        }
+        onOuterAbort = function () { try { ctrl.abort(); } catch (e) {} };
+        outerSignal.addEventListener("abort", onOuterAbort, { once: true });
+      }
+      try {
+        var reqOpts = Object.assign({}, options || {}, { signal: ctrl.signal });
+        return await fetch(url, reqOpts);
+      } catch (err) {
+        if (timedOut) {
+          var te = new Error("请求超时（超过 " + Math.round(timeoutMs / 1000) + " 秒未响应）");
+          te.name = "TimeoutError";
+          throw te;
+        }
+        throw err;
+      } finally {
+        clearTimeout(timer);
+        if (outerSignal && onOuterAbort) {
+          outerSignal.removeEventListener("abort", onOuterAbort);
+        }
+      }
+    }
+
     async function collectRagEvidence(rawInput, engine, neuralEngine, indexItems, optsArg) {
       optsArg = optsArg || {};
       var maxEvidence = optsArg.maxEvidence || (contextWindow >= 8192 ? 8 : 5);
@@ -378,16 +444,32 @@
       }
 
       var cosList = null;
+      var neuralDegraded = false;
       if (neuralEngine && neuralEngine.isReady()) {
-        try { cosList = await neuralEngine.encodeBatchAndScore(queries); } catch (e) { cosList = null; }
+        try {
+          cosList = await neuralEngine.encodeBatchAndScore(queries);
+          if (!cosList) neuralDegraded = true;
+        } catch (e) {
+          cosList = null;
+          neuralDegraded = true;
+        }
+      }
+      if (optsArg.isStale && optsArg.isStale()) {
+        var ae = new Error("Aborted"); ae.name = "AbortError"; throw ae;
       }
 
+      var neuralUsedAny = false;
       var perQueryTop = [];
       for (var qi = 0; qi < queries.length; qi++) {
         var qText = queries[qi];
-        var lex = engine.search(qText, { maxResults: cosList ? indexItems.length : 12 });
-        var res = (cosList && cosList[qi]) ? engine.fuseWithNeural(qText, lex, cosList[qi], { maxResults: 8 }) : lex;
-        perQueryTop.push({ label: queryLabels[qi], query: qText, results: res.results || [] });
+        var usedN = !!(cosList && cosList[qi]);
+        if (usedN) neuralUsedAny = true;
+        var lex = engine.search(qText, { maxResults: usedN ? indexItems.length : 12 });
+        var res = usedN ? engine.fuseWithNeural(qText, lex, cosList[qi], { maxResults: 8 }) : lex;
+        var filtered = (res.results || []).filter(function (r) {
+          return isEvidenceRelevant(r, res, usedN);
+        });
+        perQueryTop.push({ label: queryLabels[qi], query: qText, results: filtered });
       }
 
       var picked = [];
@@ -441,7 +523,9 @@
         isOptionMultiPath: !!(parsed && parsed.options && parsed.options.length >= 2),
         queriesUsed: queryLabels,
         primaryResults: perQueryTop.length ? perQueryTop[0].results : [],
-        isNegated: engine.detectNegation(rawInput)
+        isNegated: engine.detectNegation(rawInput),
+        neuralUsed: neuralUsedAny,
+        neuralDegraded: neuralDegraded
       };
     }
 
@@ -469,21 +553,36 @@
       }
 
       var cosList = null;
+      var neuralDegraded = false;
       if (neuralEngine && neuralEngine.isReady() && queries.length) {
-        try { cosList = await neuralEngine.encodeBatchAndScore(queries); } catch (e) { cosList = null; }
+        try {
+          cosList = await neuralEngine.encodeBatchAndScore(queries);
+          if (!cosList) neuralDegraded = true;
+        } catch (e) {
+          cosList = null;
+          neuralDegraded = true;
+        }
+      }
+      if (optsArg.isStale && optsArg.isStale()) {
+        var ae = new Error("Aborted"); ae.name = "AbortError"; throw ae;
       }
 
       var allEvidence = [];
       var globalByIdx = Object.create(null);
       var subEvidenceLists = [];
       var perSubCharBudget = contextWindow >= 8192 ? 3200 : 1200;
+      var neuralUsedAny = false;
 
       for (var qi = 0; qi < subs.length; qi++) {
         var qText = queries[qi];
         var fromLabel = queryLabels[qi];
-        var lex = engine.search(qText, { maxResults: cosList ? indexItems.length : 16 });
-        var res = (cosList && cosList[qi]) ? engine.fuseWithNeural(qText, lex, cosList[qi], { maxResults: 10 }) : lex;
-        var cands = res.results || [];
+        var usedN = !!(cosList && cosList[qi]);
+        if (usedN) neuralUsedAny = true;
+        var lex = engine.search(qText, { maxResults: usedN ? indexItems.length : 16 });
+        var res = usedN ? engine.fuseWithNeural(qText, lex, cosList[qi], { maxResults: 10 }) : lex;
+        var cands = (res.results || []).filter(function (r) {
+          return isEvidenceRelevant(r, res, usedN);
+        });
         var subPicked = [];
         var subSeen = Object.create(null);
         var subChars = 0;
@@ -527,7 +626,9 @@
         subEvidenceLists: subEvidenceLists,
         evidence: allEvidence,
         queriesUsed: queryLabels,
-        isNegated: engine.detectNegation((parsedEssay.background || "") + "\n" + subs.map(function (s) { return s.text; }).join("\n"))
+        isNegated: engine.detectNegation((parsedEssay.background || "") + "\n" + subs.map(function (s) { return s.text; }).join("\n")),
+        neuralUsed: neuralUsedAny,
+        neuralDegraded: neuralDegraded
       };
     }
 
@@ -572,18 +673,28 @@
 
       var sysText = sysLines.join("\n");
       var negHint = ragResult.isNegated ? "\n【注意】本题含否定/反向问法，请务必核对并选出「错误/不正确/禁止」项！" : "";
-      var questionPart = "【参考证据】\n\n\n【当前问题】\n" + rawQuestion.trim() + negHint;
       var minOutTokens = (qType === "essay"
         ? (contextWindow >= 8192 ? 1200 : 600)
         : ((qType === "choice" || qType === "tf" || qType === "blank") ? 384 : 512));
 
+      var hasEvidence = !!(ragResult.evidence && ragResult.evidence.length);
+      var qTextClean = String(rawQuestion || "").trim();
+      var evReserve = hasEvidence ? Math.min(600, Math.floor(contextWindow * 0.25)) : 0;
+      var qMaxTokens = Math.max(180, contextWindow - estimateTokens(sysText) - minOutTokens - 220 - evReserve);
+      var qFitted = compressTextToTokenBudget(qTextClean, qMaxTokens);
+
+      var questionPart = "【参考证据】\n\n\n【当前问题】\n" + qFitted + negHint;
       var evText = "（未检索到高相关原文）";
-      if (ragResult.evidence && ragResult.evidence.length) {
+      if (hasEvidence) {
         var fitted = trimEvidenceToFit(sysText, questionPart, ragResult.evidence, minOutTokens);
-        if (fitted.length) evText = fitted.join("\n\n");
+        if (fitted.length) {
+          evText = fitted.join("\n\n");
+        } else {
+          evText = "（已检索到相关原文，但输入过长导致上下文空间不足未能附入；请提示用户缩短提问或在右侧证据栏查看原文。）";
+        }
       }
 
-      var userPrompt = "【参考证据】\n" + evText + "\n\n【当前问题】\n" + rawQuestion.trim() + negHint;
+      var userPrompt = "【参考证据】\n" + evText + "\n\n【当前问题】\n" + qFitted + negHint;
 
       return [
         { role: "system", content: sysText },
@@ -618,13 +729,18 @@
       tailParts.push("请直接分条给出本小问的完整答案：");
 
       var sysText = sysLines.join("\n");
+      var hasSubEv = !!(subEvidence && subEvidence.length);
       var evText = "（未检索到直接相关原文）";
-      if (subEvidence && subEvidence.length) {
+      if (hasSubEv) {
         var evNoFrom = subEvidence.map(function (ev) {
           return { evidenceId: ev.evidenceId, snippet: ev.snippet };
         });
         var fittedSub = trimEvidenceToFit(sysText, "【本小问参考证据】\n\n\n" + tailParts.join("\n\n"), evNoFrom, 400);
-        if (fittedSub.length) evText = fittedSub.join("\n\n");
+        if (fittedSub.length) {
+          evText = fittedSub.join("\n\n");
+        } else {
+          evText = "（已检索到本小问相关原文，但上下文空间不足未能附入，请在右侧证据栏查看。）";
+        }
       }
 
       var userParts = ["【本小问参考证据】\n" + evText].concat(tailParts);
@@ -656,14 +772,14 @@
       var ok = false;
       var loading = false;
       try {
-        var r = await fetch(baseUrl + "/health", { method: "GET", cache: "no-store" });
+        var r = await fetchWithTimeout(baseUrl + "/health", { method: "GET", cache: "no-store" }, 3500);
         if (r.ok) ok = true;
         else if (r.status === 503) loading = true;
       } catch (e) {}
 
       if (ok || !loading) {
         try {
-          var r2 = await fetch(baseUrl + "/v1/models", { method: "GET", cache: "no-store" });
+          var r2 = await fetchWithTimeout(baseUrl + "/v1/models", { method: "GET", cache: "no-store" }, 3500);
           if (r2.ok) {
             ok = true;
             var j = await r2.json().catch(function () { return null; });
@@ -679,7 +795,7 @@
       if (ok) {
         var syncedCtx = 0;
         try {
-          var r3 = await fetch(baseUrl + "/props", { method: "GET", cache: "no-store" });
+          var r3 = await fetchWithTimeout(baseUrl + "/props", { method: "GET", cache: "no-store" }, 3500);
           if (r3.ok) {
             var p = await r3.json().catch(function () { return null; });
             var nCtx = (p && p.default_generation_settings && typeof p.default_generation_settings.n_ctx === "number")
@@ -713,6 +829,8 @@
       var ctrl = new AbortController();
       currentAbort = ctrl;
 
+      var headersTimeoutMs = typeof params.headersTimeoutMs === "number" ? params.headersTimeoutMs : 60000;
+      var idleTimeoutMs = typeof params.idleTimeoutMs === "number" ? params.idleTimeoutMs : 45000;
       var qType = params.qType || "qa";
       var maxTokens = resolveMaxTokens(qType, params.maxTokens, params.messages);
       var repeatPenalty = typeof params.repeatPenalty === "number" ? params.repeatPenalty : 1.05;
@@ -725,77 +843,144 @@
       var serverTps = 0;
       var serverTokens = 0;
       var serverGenMs = 0;
+      var finishReason = "";
 
-      var resp = await fetch(baseUrl + "/v1/chat/completions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: ctrl.signal,
-        body: JSON.stringify({
-          model: loadedModelName || "local-llm",
-          messages: params.messages,
-          temperature: typeof params.temperature === "number" ? params.temperature : 0.15,
-          top_p: 0.85,
-          repeat_penalty: repeatPenalty,
-          frequency_penalty: frequencyPenalty,
-          max_tokens: maxTokens,
-          cache_prompt: true,
-          stream: true,
-          stream_options: { include_usage: true }
-        })
-      });
+      var resp;
+      try {
+        resp = await fetchWithTimeout(baseUrl + "/v1/chat/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: loadedModelName || "local-llm",
+            messages: params.messages,
+            temperature: typeof params.temperature === "number" ? params.temperature : 0.15,
+            top_p: 0.85,
+            repeat_penalty: repeatPenalty,
+            frequency_penalty: frequencyPenalty,
+            max_tokens: maxTokens,
+            cache_prompt: true,
+            stream: true,
+            stream_options: { include_usage: true }
+          })
+        }, headersTimeoutMs, ctrl.signal);
+      } catch (eReq) {
+        if (currentAbort === ctrl) currentAbort = null;
+        throw eReq;
+      }
       if (!resp.ok) {
+        if (currentAbort === ctrl) currentAbort = null;
         var errTxt = await resp.text().catch(function () { return ""; });
         throw new Error("HTTP " + resp.status + " " + errTxt.slice(0, 160));
+      }
+      if (!resp.body || typeof resp.body.getReader !== "function") {
+        if (currentAbort === ctrl) currentAbort = null;
+        throw new Error("本地模型服务未返回流式响应");
       }
 
       var reader = resp.body.getReader();
       var decoder = new TextDecoder("utf-8");
       var buffer = "";
 
-      while (true) {
-        var step = await reader.read();
-        if (step.done) break;
-        buffer += decoder.decode(step.value, { stream: true });
-        var lines = buffer.split(/\r?\n/);
-        buffer = lines.pop() || "";
-        for (var i = 0; i < lines.length; i++) {
-          var line = lines[i].trim();
-          if (!line || line.indexOf("data:") !== 0) continue;
-          var payload = line.slice(5).trim();
-          if (payload === "[DONE]") continue;
-          try {
-            var obj = JSON.parse(payload);
-            if (obj && obj.timings) {
-              if (typeof obj.timings.predicted_per_second === "number" && obj.timings.predicted_per_second > 0) {
-                serverTps = obj.timings.predicted_per_second;
-              }
-              if (typeof obj.timings.predicted_n === "number" && obj.timings.predicted_n > 0) {
-                serverTokens = obj.timings.predicted_n;
-              }
-              if (typeof obj.timings.predicted_ms === "number" && obj.timings.predicted_ms > 0) {
-                serverGenMs = obj.timings.predicted_ms;
-              }
-            }
-            if (obj && obj.usage && typeof obj.usage.completion_tokens === "number" && obj.usage.completion_tokens > 0) {
-              if (!serverTokens) serverTokens = obj.usage.completion_tokens;
-            }
-            var delta = obj && obj.choices && obj.choices[0] && obj.choices[0].delta && obj.choices[0].delta.content;
-            if (delta) {
-              var now = performance.now();
-              if (ttft === null) {
-                tFirstToken = now;
-                ttft = (now - tStart) / 1000;
-              }
-              streamTokens++;
-              fullText += delta;
-              var genSecNow = tFirstToken !== null ? (now - tFirstToken) / 1000 : 0;
-              var liveTps = serverTps > 0 ? serverTps : (streamTokens >= 2 && genSecNow > 0.05 ? streamTokens / genSecNow : 0);
-              if (params.onDelta) params.onDelta(fullText, ttft, (now - tStart) / 1000, liveTps);
-            }
-          } catch (je) {}
+      function processSseLine(rawLine) {
+        var line = String(rawLine || "").trim();
+        if (!line || line.indexOf("data:") !== 0) return;
+        var payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") return;
+        var obj;
+        try {
+          obj = JSON.parse(payload);
+        } catch (je) {
+          return;
+        }
+        if (obj && obj.error) {
+          var emsg = (typeof obj.error === "string") ? obj.error : (obj.error.message || JSON.stringify(obj.error));
+          throw new Error("模型服务返回错误：" + String(emsg).slice(0, 200));
+        }
+        if (obj && obj.timings) {
+          if (typeof obj.timings.predicted_per_second === "number" && obj.timings.predicted_per_second > 0) {
+            serverTps = obj.timings.predicted_per_second;
+          }
+          if (typeof obj.timings.predicted_n === "number" && obj.timings.predicted_n > 0) {
+            serverTokens = obj.timings.predicted_n;
+          }
+          if (typeof obj.timings.predicted_ms === "number" && obj.timings.predicted_ms > 0) {
+            serverGenMs = obj.timings.predicted_ms;
+          }
+        }
+        if (obj && obj.usage && typeof obj.usage.completion_tokens === "number" && obj.usage.completion_tokens > 0) {
+          if (!serverTokens) serverTokens = obj.usage.completion_tokens;
+        }
+        var ch0 = obj && obj.choices && obj.choices[0];
+        if (ch0 && typeof ch0.finish_reason === "string" && ch0.finish_reason) {
+          finishReason = ch0.finish_reason;
+        }
+        var delta = ch0 && ch0.delta && ch0.delta.content;
+        if (delta) {
+          var now = performance.now();
+          if (ttft === null) {
+            tFirstToken = now;
+            ttft = (now - tStart) / 1000;
+          }
+          streamTokens++;
+          fullText += delta;
+          var genSecNow = tFirstToken !== null ? (now - tFirstToken) / 1000 : 0;
+          var liveTps = serverTps > 0 ? serverTps : (streamTokens >= 2 && genSecNow > 0.05 ? streamTokens / genSecNow : 0);
+          if (params.onDelta) params.onDelta(fullText, ttft, (now - tStart) / 1000, liveTps);
         }
       }
-      if (currentAbort === ctrl) currentAbort = null;
+
+      function readChunkWithIdleTimeout() {
+        return new Promise(function (resolve, reject) {
+          var done = false;
+          var timer = setTimeout(function () {
+            if (done) return;
+            done = true;
+            try { ctrl.abort(); } catch (e) {}
+            var te = new Error("模型响应超时（超过 " + Math.round(idleTimeoutMs / 1000) + " 秒未输出新内容）");
+            te.name = "TimeoutError";
+            reject(te);
+          }, idleTimeoutMs);
+          reader.read().then(function (val) {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            resolve(val);
+          }, function (err) {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            reject(err);
+          });
+        });
+      }
+
+      try {
+        while (true) {
+          var step = await readChunkWithIdleTimeout();
+          if (step.done) break;
+          buffer += decoder.decode(step.value, { stream: true });
+          var lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() || "";
+          for (var i = 0; i < lines.length; i++) {
+            processSseLine(lines[i]);
+          }
+        }
+        // Flush 解码器并处理可能无换行结尾的最后一行 SSE 数据
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          var tailLines = buffer.split(/\r?\n/);
+          for (var ti = 0; ti < tailLines.length; ti++) {
+            processSseLine(tailLines[ti]);
+          }
+        }
+      } finally {
+        if (currentAbort === ctrl) currentAbort = null;
+      }
+
+      if (!fullText.trim()) {
+        throw new Error("模型未返回有效回答（可能触发上下文限制或服务异常，请重试或缩短问题）");
+      }
+
       var tEnd = performance.now();
       var totalSec = (tEnd - tStart) / 1000;
       var genMs = serverGenMs > 0 ? serverGenMs : (tFirstToken !== null ? Math.max(1, tEnd - tFirstToken) : 0);
@@ -807,7 +992,8 @@
         totalSec: totalSec,
         tokens: finalTokens,
         genMs: genMs,
-        tps: finalTps
+        tps: finalTps,
+        finishReason: finishReason
       };
     }
 
