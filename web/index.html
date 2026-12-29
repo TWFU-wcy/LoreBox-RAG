@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>知匣 LoreBox RAG · 本地离线知识库工作台</title>
 <script>(function(){var pref="system",fs="normal";try{var t=localStorage.getItem("lorebox_theme");if(t==="dark"||t==="light"||t==="system")pref=t;var f=localStorage.getItem("lorebox_font_size");if(f==="large")fs="large";}catch(e){}var sysDark=false;try{sysDark=!!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);}catch(e){}var next=pref==="system"?(sysDark?"dark":"light"):pref;var meta=document.querySelector('meta[name="color-scheme"]');if(meta)meta.content=pref==="system"?"light dark":pref;document.documentElement.setAttribute("data-theme",next);document.documentElement.setAttribute("data-font-size",fs);document.documentElement.style.colorScheme=next;document.documentElement.style.backgroundColor=next==="dark"?"#111111":"#fafaf9";})();</script>
-<link rel="stylesheet" href="./css/app.css?v=10">
+<link rel="stylesheet" href="./css/app.css?v=11">
 </head>
 <body>
 <div class="app-shell">
@@ -53,7 +53,7 @@
           <span>深色</span>
         </button>
       </div>
-      <button type="button" id="disclaimerBtn" class="topbar-link-btn" title="查看使用声明">使用声明</button>
+      <button type="button" id="aboutBtn" class="topbar-link-btn" title="关于知匣">关于</button>
     </div>
   </header>
 
@@ -155,6 +155,7 @@
           <svg class="ico"><use href="#ico-close"></use></svg>
         </button>
       </div>
+      <section id="kbInfoCard" class="kb-info-card" aria-label="当前知识库信息" hidden></section>
 
       <div id="tabEvidence" class="drawer-pane active">
         <div class="drawer-search-row">
@@ -214,9 +215,51 @@
   </div>
 </div>
 
+<div id="aboutModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="aboutModalTitle">
+  <div class="modal-panel about-panel">
+    <div class="modal-head">
+      <h2 id="aboutModalTitle" class="modal-title">关于知匣 LoreBox</h2>
+      <button type="button" id="aboutCloseBtn" class="ghost-icon-btn" aria-label="关闭">
+        <svg class="ico"><use href="#ico-close"></use></svg>
+      </button>
+    </div>
+    <div class="about-body">
+      <div class="about-hero">
+        <div class="about-brand">知匣 LoreBox</div>
+        <p class="about-tagline">本地离线 RAG 知识库工作台</p>
+        <div class="about-meta">版本 v0.4.3 · MIT License · 作者 TWFU-wcy</div>
+        <div class="about-links">
+          <a class="about-link-btn" href="https://github.com/TWFU-wcy/LoreBox-RAG" target="_blank" rel="noopener noreferrer">GitHub 项目主页</a>
+          <a class="about-link-btn" href="https://github.com/TWFU-wcy/LoreBox-RAG/issues" target="_blank" rel="noopener noreferrer">反馈问题 (Issues)</a>
+        </div>
+      </div>
+      <section class="about-section">
+        <h3 class="about-sec-title">使用声明</h3>
+        <ul class="disclaimer-list">
+          <li>仅供个人日常学习、自学和复习使用；考核场景是否允许使用请以学校和老师要求为准，由使用者自行承担责任。</li>
+          <li>回答由本地模型根据知识库原文生成，可能存在错误，命令、参数与配置请以原文为准。</li>
+          <li>知识库内容仅供个人学习，请勿转卖或公开传播。</li>
+        </ul>
+      </section>
+      <section class="about-section">
+        <h3 class="about-sec-title">第三方组件与模型许可</h3>
+        <ul class="about-license-list">
+          <li><strong>llama.cpp</strong><span>MIT License · 本地推理引擎</span></li>
+          <li><strong>ONNX Runtime</strong><span>MIT License · 浏览器端 WASM 运行库</span></li>
+          <li><strong>BGE (bge-small-zh-v1.5)</strong><span>MIT License · 中文语义向量模型</span></li>
+          <li><strong>Qwen2.5-7B / 1.5B-Instruct</strong><span>Apache License 2.0</span></li>
+        </ul>
+        <div class="about-3b-note">
+          <strong>Qwen2.5-3B-Instruct（单独说明）：</strong>采用 <strong>Qwen Research License 非商用研究许可</strong>（非 Apache 2.0），仅限个人学习与研究评估，请勿用于商业用途。
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
 <script src="./js/lexical_engine.js?v=2"></script>
 <script src="./js/neural_client.js?v=2"></script>
 <script src="./js/rag_solver.js?v=12"></script>
-<script src="./js/app.js?v=15"></script>
+<script src="./js/app.js?v=16"></script>
 </body>
 </html>

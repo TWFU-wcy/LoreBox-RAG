@@ -41,6 +41,9 @@
   var drawerToggleBtn = document.getElementById("drawerToggleBtn");
   var drawerCloseBtn = document.getElementById("drawerCloseBtn");
   var themeOptBtns = document.querySelectorAll(".theme-opt[data-theme-set]");
+  var aboutBtn = document.getElementById("aboutBtn");
+  var aboutModal = document.getElementById("aboutModal");
+  var aboutCloseBtn = document.getElementById("aboutCloseBtn");
   var disclaimerBtn = document.getElementById("disclaimerBtn");
   var disclaimerModal = document.getElementById("disclaimerModal");
   var disclaimerCloseBtn = document.getElementById("disclaimerCloseBtn");
@@ -75,6 +78,7 @@
   var sendBtnText = document.getElementById("sendBtnText");
 
   var sideDrawer = document.getElementById("sideDrawer");
+  var kbInfoCard = document.getElementById("kbInfoCard");
   var evCountBadge = document.getElementById("evCountBadge");
   var kbCountBadge = document.getElementById("kbCountBadge");
   var quickSearchInput = document.getElementById("quickSearchInput");
@@ -348,6 +352,7 @@
   function focusPromptInput(moveToEnd) {
     if (!disclaimerAccepted || !promptInput || promptInput.disabled) return;
     if (disclaimerModal && !disclaimerModal.hidden) return;
+    if (aboutModal && !aboutModal.hidden) return;
     var active = document.activeElement;
     if (active && (active === quickSearchInput || active === browseFilterInput)) return;
     try {
@@ -741,6 +746,29 @@
     disclaimerModal.hidden = true;
     setBackgroundInert(false);
     if (disclaimerBtn) disclaimerBtn.focus();
+    else if (aboutBtn) aboutBtn.focus();
+  }
+
+  function openAboutModal() {
+    if (!aboutModal) return;
+    aboutModal.hidden = false;
+    setBackgroundInert(true);
+    if (aboutCloseBtn) aboutCloseBtn.focus();
+  }
+
+  function closeAboutModal() {
+    if (!aboutModal || aboutModal.hidden) return;
+    aboutModal.hidden = true;
+    setBackgroundInert(false);
+    if (aboutBtn) aboutBtn.focus();
+  }
+
+  if (aboutBtn) aboutBtn.addEventListener("click", openAboutModal);
+  if (aboutCloseBtn) aboutCloseBtn.addEventListener("click", closeAboutModal);
+  if (aboutModal) {
+    aboutModal.addEventListener("click", function (e) {
+      if (e.target === aboutModal) closeAboutModal();
+    });
   }
 
   disclaimerCheckbox.addEventListener("change", function () {
@@ -982,6 +1010,7 @@
       kbCountBadge.textContent = "0";
       renderWelcome();
       renderBrowseControls();
+      renderKbInfoCard(null);
       renderEvidencePanel([], "知识库索引加载失败：" + errMsg + "（已保留上次选择，请确认本地服务正常后点击刷新）", [], null);
       setDrawerOpen(true);
       return;
@@ -1052,6 +1081,7 @@
         if (myMount !== mountSeq) return;
         renderWelcome();
         renderBrowseControls();
+        renderKbInfoCard(null);
         renderEvidencePanel([], "", [], null);
         syncRetrievalStatusUi();
         syncWorkModeUi();
@@ -1121,6 +1151,7 @@
         kbCountBadge.textContent = String(currentItems.length);
         renderWelcome();
         renderBrowseControls();
+        renderKbInfoCard(currentManifest);
         renderEvidencePanel([], degradedNote, [], null);
         syncRetrievalStatusUi();
         syncWorkModeUi();
@@ -1154,6 +1185,72 @@
       refreshPacksBtn.disabled = false;
     }
   });
+
+  function renderKbInfoCard(manifest) {
+    if (!kbInfoCard) return;
+    if (!manifest || !currentPackId) {
+      kbInfoCard.hidden = true;
+      kbInfoCard.innerHTML = "";
+      return;
+    }
+    var parts = [];
+    var name = (typeof manifest.name === "string" && manifest.name.trim()) ? manifest.name.trim() : "";
+    var statBits = [];
+    if (manifest.stats && typeof manifest.stats === "object") {
+      if (typeof manifest.stats.modules === "number" && isFinite(manifest.stats.modules)) {
+        statBits.push(manifest.stats.modules + " 模块");
+      }
+      if (typeof manifest.stats.items === "number" && isFinite(manifest.stats.items)) {
+        statBits.push(manifest.stats.items + " 条");
+      }
+    }
+    if (name || statBits.length) {
+      parts.push(
+        '<div class="kb-info-head">' +
+          (name ? ('<span class="kb-info-name">' + esc(name) + '</span>') : '<span></span>') +
+          (statBits.length ? ('<span class="kb-info-stats">' + esc(statBits.join(" · ")) + '</span>') : "") +
+        '</div>'
+      );
+    }
+    var desc = "";
+    if (typeof manifest.subtitle === "string" && manifest.subtitle.trim()) {
+      desc = manifest.subtitle.trim();
+    } else if (typeof manifest.description === "string" && manifest.description.trim()) {
+      desc = manifest.description.trim();
+    }
+    if (desc) {
+      parts.push('<div class="kb-info-desc">' + esc(desc) + '</div>');
+    }
+    var scopeLabels = [];
+    if (Array.isArray(manifest.categories)) {
+      for (var ci = 0; ci < manifest.categories.length; ci++) {
+        var cat = manifest.categories[ci];
+        if (!cat || typeof cat !== "object" || cat.id === "all") continue;
+        if (typeof cat.label === "string" && cat.label.trim()) {
+          scopeLabels.push(cat.label.trim());
+        }
+      }
+    }
+    if (!scopeLabels.length && Array.isArray(manifest.modules)) {
+      for (var mi = 0; mi < manifest.modules.length; mi++) {
+        var mod = manifest.modules[mi];
+        var mName = typeof mod === "string" ? mod.trim() : (mod && typeof mod.name === "string" ? mod.name.trim() : "");
+        if (mName) scopeLabels.push(mName);
+      }
+    }
+    if (scopeLabels.length) {
+      var shownScope = scopeLabels.slice(0, 6).join("、");
+      if (scopeLabels.length > 6) shownScope += " 等 " + scopeLabels.length + " 类";
+      parts.push('<div class="kb-info-scope"><span>覆盖：</span>' + esc(shownScope) + '</div>');
+    }
+    if (!parts.length) {
+      kbInfoCard.hidden = true;
+      kbInfoCard.innerHTML = "";
+      return;
+    }
+    kbInfoCard.innerHTML = parts.join("");
+    kbInfoCard.hidden = false;
+  }
 
   function renderWelcome() {
     if (!currentManifest) {
@@ -2323,11 +2420,75 @@
         }
         return;
       }
+      if (aboutModal && !aboutModal.hidden) {
+      if (key === "Tab") {
+        var aFocus = getModalFocusables(aboutModal);
+        if (!aFocus.length) {
+          e.preventDefault();
+          return;
+        }
+        var aFirst = aFocus[0];
+        var aLast = aFocus[aFocus.length - 1];
+        var aCur = document.activeElement;
+        if (!aboutModal.contains(aCur)) {
+          e.preventDefault();
+          aFirst.focus();
+          return;
+        }
+        if (e.shiftKey && aCur === aFirst) {
+          e.preventDefault();
+          aLast.focus();
+        } else if (!e.shiftKey && aCur === aLast) {
+          e.preventDefault();
+          aFirst.focus();
+        }
+        return;
+      }
       if (key === "Escape") {
+        e.preventDefault();
+        closeAboutModal();
+        return;
+      }
+      return;
+    }
+
+    if (key === "Escape") {
         e.preventDefault();
         if (!disclaimerMandatory) {
           closeDisclaimerModal();
         }
+        return;
+      }
+      return;
+    }
+
+    if (aboutModal && !aboutModal.hidden) {
+      if (key === "Tab") {
+        var aFocus = getModalFocusables(aboutModal);
+        if (!aFocus.length) {
+          e.preventDefault();
+          return;
+        }
+        var aFirst = aFocus[0];
+        var aLast = aFocus[aFocus.length - 1];
+        var aCur = document.activeElement;
+        if (!aboutModal.contains(aCur)) {
+          e.preventDefault();
+          aFirst.focus();
+          return;
+        }
+        if (e.shiftKey && aCur === aFirst) {
+          e.preventDefault();
+          aLast.focus();
+        } else if (!e.shiftKey && aCur === aLast) {
+          e.preventDefault();
+          aFirst.focus();
+        }
+        return;
+      }
+      if (key === "Escape") {
+        e.preventDefault();
+        closeAboutModal();
         return;
       }
       return;

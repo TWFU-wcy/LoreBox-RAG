@@ -1567,6 +1567,179 @@ mark.kw-hit {
   cursor: not-allowed;
 }
 
+/* 关于弹窗 */
+.about-panel {
+  max-width: 520px;
+  max-height: 84vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.about-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+.about-hero {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.about-brand {
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.about-tagline {
+  margin: 4px 0 6px;
+  color: var(--text-2);
+}
+
+.about-meta {
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.about-link-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius-ctl);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 12.5px;
+  text-decoration: none;
+  transition: background-color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+
+.about-link-btn:hover {
+  background: var(--hover);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.about-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.about-sec-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.about-license-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.about-license-list li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 12.5px;
+}
+
+.about-license-list li strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.about-license-list li span {
+  color: var(--text-3);
+  text-align: right;
+}
+
+.about-3b-note {
+  margin-top: 4px;
+  padding: 8px 11px;
+  border-left: 2px solid var(--warn);
+  background: var(--warn-soft);
+  border-radius: 0 var(--radius-ctl) var(--radius-ctl) 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+/* 知识库信息卡（右侧栏顶部，仅展示 manifest 中存在的字段） */
+.kb-info-card {
+  flex-shrink: 0;
+  margin: 10px 18px 0;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-ctl);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.kb-info-card[hidden] {
+  display: none;
+}
+
+.kb-info-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kb-info-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-info-stats {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.kb-info-desc {
+  color: var(--text-2);
+}
+
+.kb-info-scope {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.kb-info-scope span {
+  color: var(--text-2);
+}
+
 /* 轻量滚动条 */
 ::-webkit-scrollbar {
   width: 6px;
