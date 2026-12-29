@@ -263,7 +263,7 @@ def test_e2e_embedding_compatibility():
         "部署知匣离线知识库工作台前请确认系统为 Windows 10 或 Windows 11 64 位，并预留至少 10 GB 硬盘空间用于存放模型。",
         "## 3.2 启动服务",
         "```bash",
-        "01_LoreBox_启动.bat",
+        ".01_LoreBox_启动.bat",
         "```",
     ])
     chunks = lp.chunk_markdown(md, "mod-1", "部署指南", max_chars=480, overlap=60, min_chars=80)

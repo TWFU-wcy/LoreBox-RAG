@@ -35,26 +35,26 @@
    本仓库只发布源代码，不重复打包二进制运行组件。首次使用请前往 [GitHub Releases](https://github.com/TWFU-wcy/LoreBox-RAG/releases/latest) 下载最新版本的 **`Source code (zip)`**（也可以直接下载最新主分支：[GitHub 直链](https://github.com/TWFU-wcy/LoreBox-RAG/archive/refs/heads/main.zip) · [国内加速直链](https://gh-proxy.org/https://github.com/TWFU-wcy/LoreBox-RAG/archive/refs/heads/main.zip)）。  
    请完整解压到本地硬盘后再操作，不要在压缩软件内直接双击运行；根目录附有 `使用前请看.txt` 可随时用记事本打开。
 
-2. **双击 `01_LoreBox_启动.bat`**  
+2. **双击 `.01_LoreBox_启动.bat`**  
    按黑色终端窗口里的提示完成首次准备：脚本会直接从各组件官方上游渠道下载运行组件与模型，并自动校验 SHA-256 完整性。启动就绪后，浏览器会自动打开工作台。
 
-3. **用完双击 `02_LoreBox_停止.bat`**  
+3. **用完双击 `.02_LoreBox_停止.bat`**  
    也可以直接关闭任务栏最小化的黑色模型窗口（只关浏览器标签页不会停止后台模型）。
 
 ## 常用脚本一览
 
 | 脚本 | 作用 | 是否需要 Python |
 | :--- | :--- | :--- |
-| **`01_LoreBox_启动.bat`** | 识别本地知识库、从官方上游补齐组件并校验、检测硬件并启动工作台 | 不需要 |
-| **`02_LoreBox_停止.bat`** | 安全关闭后台模型服务，释放显存与内存 | 不需要 |
-| **`03_LoreBox_导入知识库.bat`** | 拖放文件夹或双击导入 `.md/.txt/.docx/.pdf/.html`（缺依赖可按提示自动安装） | 需要 Python 3 |
-| **`04_LoreBox_打包带走.bat`** | 勾选模型与知识库生成离线便携包（对方免 Python 解压即用） | 仅打包电脑需要 |
+| **`.01_LoreBox_启动.bat`** | 识别本地知识库、从官方上游补齐组件并校验、检测硬件并启动工作台 | 不需要 |
+| **`.02_LoreBox_停止.bat`** | 安全关闭后台模型服务，释放显存与内存 | 不需要 |
+| **`.03_LoreBox_导入知识库.bat`** | 拖放文件夹或双击导入 `.md/.txt/.docx/.pdf/.html`（缺依赖可按提示自动安装） | 需要 Python 3 |
+| **`.04_LoreBox_打包带走.bat`** | 勾选模型与知识库生成离线便携包（对方免 Python 解压即用） | 仅打包电脑需要 |
 
 导入脚本按文档结构自动切分并建索引，原文是什么样就保留什么样，适合快速把课件、笔记变成可检索的知识库。切分质量取决于源文档：标题层级清晰、段落完整的文档效果最好；只有图片和碎片文字的 PPT 页，检索效果会打折扣。对质量要求高的整门课程库，建议先整理成结构化条目再导入，或直接使用现成的精编知识库文件夹，放入 `knowledges\` 即可自动识别。
 
 ## 运行组件与推荐模型（官方上游手动参考）
 
-正常情况下直接跟着 `01_LoreBox_启动.bat` 的提示操作即可自动从官方上游下载并完成 SHA-256 校验；如需手动获取，各文件精确字节数与校验值见 [docs/CHECKSUMS.md](./docs/CHECKSUMS.md)：
+正常情况下直接跟着 `.01_LoreBox_启动.bat` 的提示操作即可自动从官方上游下载并完成 SHA-256 校验；如需手动获取，各文件精确字节数与校验值见 [docs/CHECKSUMS.md](./docs/CHECKSUMS.md)：
 
 - **本地推理引擎 `llama.cpp`（`b13559`，约 30 MB）**：下载 `llama-b13559-bin-win-vulkan-x64.zip`，将 `llama-server.exe` 与 `*.dll` 解压到 `bin\` 目录。[官方 Release](https://github.com/ggml-org/llama.cpp/releases/tag/b13559) · [国内镜像直链](https://gh-proxy.org/https://github.com/ggml-org/llama.cpp/releases/download/b13559/llama-b13559-bin-win-vulkan-x64.zip)
 - **中文语义检索模型 `Xenova/bge-small-zh-v1.5`（约 23 MB）**：下载 `onnx/model_quantized.onnx`，重命名为 `bge_model_quantized.onnx` 放入 `web\assets\` 目录。[魔搭下载](https://modelscope.cn/models/Xenova/bge-small-zh-v1.5/files) · [Hugging Face 备用](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/main/onnx)
@@ -70,13 +70,13 @@
 **1. 杀毒软件拦截 `bat` / `ps1` / `llama-server.exe` 怎么办？**  
 `.bat` 和 `.ps1` 是本仓库的开源明文脚本，`llama-server.exe` 由启动脚本直接从开源项目 `llama.cpp` 的官方 GitHub Release 下载（见 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）。因为没有购买商业代码签名，部分安全软件可能弹出提醒。请先确认源码来自本仓库，并用 PowerShell 的 `Get-FileHash -Algorithm SHA256` 对照 [docs/CHECKSUMS.md](./docs/CHECKSUMS.md) 核对 SHA-256；确认无误后，再在安全软件拦截提示中选择「放行」或将项目目录加入信任列表即可，**不需要关闭杀毒软件**。
 
-**2. 双击 `01_LoreBox_启动.bat` 没反应，或浏览器没有自动打开怎么办？**  
+**2. 双击 `.01_LoreBox_启动.bat` 没反应，或浏览器没有自动打开怎么办？**  
 - 先确认已经**完整解压**到本地硬盘，不要在压缩软件里直接双击。
 - 看任务栏里是否打开了黑色终端窗口；脚本会在 `8787`–`8795` 之间自动挑一个空闲端口，并把完整地址（如 `http://127.0.0.1:8787`）打印在窗口里，手动复制到浏览器打开即可。
 - 如果显卡模式启动超时，脚本会自动切换到纯 CPU 模式重试一次；仍失败时请按窗口末尾提示检查模型文件是否完整、可用内存是否足够。
 
 **3. 模型或运行组件下载中断怎么办？**  
-重新双击 `01_LoreBox_启动.bat`，脚本会基于 `.part` 临时文件自动断点续传，不需要从头下。下载完成后会自动校验 SHA-256；如果校验不通过，脚本会自动删掉损坏的临时文件并提示重试，不会把坏文件留在 `bin\`、`web\assets\` 或 `models\` 里。
+重新双击 `.01_LoreBox_启动.bat`，脚本会基于 `.part` 临时文件自动断点续传，不需要从头下。下载完成后会自动校验 SHA-256；如果校验不通过，脚本会自动删掉损坏的临时文件并提示重试，不会把坏文件留在 `bin\`、`web\assets\` 或 `models\` 里。
 
 ## 使用声明
 

@@ -53,4 +53,4 @@ Get-FileHash -Algorithm SHA256 "models\qwen2.5-3b-instruct-q4_k_m.gguf"
 Get-FileHash -Algorithm SHA256 "models\qwen2.5-1.5b-instruct-q4_k_m.gguf"
 ```
 
-输出结果（不区分大小写）与上表一致即说明文件未被篡改或损坏。`01_LoreBox_启动.bat` 启动时和 `04_LoreBox_打包带走.bat` 导出前均内置相同的大小与 SHA-256 校验；不一致会提示重新下载补齐或明确报错中止，不会带着坏文件放行。
+输出结果（不区分大小写）与上表一致即说明文件未被篡改或损坏。`.01_LoreBox_启动.bat` 启动时和 `.04_LoreBox_打包带走.bat` 导出前均内置相同的大小与 SHA-256 校验；不一致会提示重新下载补齐或明确报错中止，不会带着坏文件放行。

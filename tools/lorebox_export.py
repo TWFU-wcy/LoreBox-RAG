@@ -5,7 +5,7 @@ LoreBox RAG — 离线便携包一键打包工具
 支持鼠标左键点击、滚轮、方向键、空格、翻页滚动与全选/不选操作栏，
 自动校验必需文件、分卷完整性、磁盘空间与下载 SHA-256，
 以原子方式生成开箱即用的离线便携 ZIP 压缩包（默认输出到 dist\），
-解压到目标电脑后无需 Python 环境即可直接双击 01_LoreBox_启动.bat 运行。
+解压到目标电脑后无需 Python 环境即可直接双击 .01_LoreBox_启动.bat 运行。
 """
 import argparse
 import ctypes
@@ -100,9 +100,9 @@ MODEL_CHECKSUM_MANIFEST = {
 
 # 导出白名单定义（避免将 .part / .lock / 日志 / 个人杂文件打入便携包）
 EXPORT_ROOT_FILES = [
-    "01_LoreBox_启动.bat",
-    "02_LoreBox_停止.bat",
-    "03_LoreBox_导入知识库.bat",
+    ".01_LoreBox_启动.bat",
+    ".02_LoreBox_停止.bat",
+    ".03_LoreBox_导入知识库.bat",
     "使用前请看.txt",
     "README.md",
     "requirements.txt",
@@ -124,8 +124,8 @@ EXPORT_WEB_ASSETS = [
 
 # 导出便携包必需的核心文件（缺失任何一项则中止导出，绝不静默跳过报成功）
 REQUIRED_BASE_FILES = [
-    "01_LoreBox_启动.bat",
-    "02_LoreBox_停止.bat",
+    ".01_LoreBox_启动.bat",
+    ".02_LoreBox_停止.bat",
     "bin/llama-server.exe",
     "bin/llama-server-impl.dll",
     "bin/llama-common.dll",
@@ -2001,7 +2001,7 @@ def export_portable_zip(selected_models, selected_kbs, out_path, base_dir=None, 
     print(f"  压缩体积：{fmt_size(final_size)}")
     if has_3b_model(selected_models):
         print(c(f"  {MODEL_3B_LICENSE_NOTICE}", "33"))
-    print(c("  下一步：拷给目标电脑 -> 完整解压 -> 双击 01_LoreBox_启动.bat（免 Python）", "90"))
+    print(c("  下一步：拷给目标电脑 -> 完整解压 -> 双击 .01_LoreBox_启动.bat（免 Python）", "90"))
     print(c("=" * LINE_WIDTH, "32"))
     return out_path
 

@@ -381,7 +381,7 @@ def test_checksum_manifest_consistency():
         assert_true(f"`{fname}`" in md_txt and f"`{spec['bytes']}`" in md_txt and f"`{spec['sha256']}`" in md_txt, f"CHECKSUMS.md model mismatch for {fname}")
 
     # 核对关键文件编码与换行符
-    bat_raw = (BASE_DIR / "01_LoreBox_启动.bat").read_bytes()
+    bat_raw = (BASE_DIR / ".01_LoreBox_启动.bat").read_bytes()
     assert_true(not bat_raw.startswith(b"\xef\xbb\xbf") and b"\n" in bat_raw and bat_raw.count(b"\n") == bat_raw.count(b"\r\n"), "bat must be CRLF without BOM")
     bat_raw.decode("gbk")  # 必须合法 GBK
     ps_raw = (BASE_DIR / "tools" / "lorebox_helper.ps1").read_bytes()
