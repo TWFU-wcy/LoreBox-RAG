@@ -1,0 +1,324 @@
+# -*- coding: utf-8 -*-
+"""
+LoreBox RAG — 打包、下载校验、磁盘预检、知识库同步与 TUI 滚动单元测试
+覆盖：
+  1. 下载 1.5B 后按逻辑名保留原选 7B（防索引漂移）
+  2. 残缺分卷禁止导出（parse_selection_strict / validate_export_prerequisites / export_portable_zip）
+  3. verify_file_sha256 正常 / 篡改检测
+  4. 缺必需核心文件时导出中止并报错（不静默跳过报成功）
+  5. 导出 ZIP 原子写入（中途异常无残留临时文件）与非交互覆盖保护
+  6. check_free_disk_space 充足 / 不足判断
+  7. scan_knowledges 坏 manifest 告警与重复 ID 消歧不丢库
+  8. render_multiselect_frame 25 条视口滚动与 hitbox 不越界
+  9. PowerShell 侧：Test-RuntimeStatus 截断检出、Test-FreeDiskSpace、Invoke-SyncKb 坏 manifest/重复 ID、Invoke-TuiSelect 非法输入拒绝回退默认项
+"""
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from unittest import mock
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BASE_DIR / "tools"))
+import lorebox_export as exp
+
+
+def assert_true(cond, msg):
+    if not cond:
+        print(f"[FAIL] {msg}")
+        sys.exit(1)
+
+
+def _create_fake_base(tmp_base: Path):
+    for rel in exp.REQUIRED_BASE_FILES:
+        fp = tmp_base / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_bytes(b"ok-data-" + rel.encode("utf-8"))
+    (tmp_base / "tools").mkdir(parents=True, exist_ok=True)
+    (tmp_base / "web").mkdir(parents=True, exist_ok=True)
+
+
+def test_sha256_verify():
+    tmp = Path(tempfile.mkdtemp(prefix="lb_sha_"))
+    try:
+        fp = tmp / "f.bin"
+        data = b"lorebox-integrity-check-payload"
+        fp.write_bytes(data)
+        expected = hashlib.sha256(data).hexdigest()
+        ok, actual = exp.verify_file_sha256(fp, expected)
+        assert_true(ok and actual == expected, "matching sha256 should pass")
+        ok_bad, _ = exp.verify_file_sha256(fp, "0" * 64)
+        assert_true(not ok_bad, "mismatched sha256 should fail")
+        print("[OK] 1. verify_file_sha256")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_disk_space_check():
+    tmp = Path(tempfile.mkdtemp(prefix="lb_disk_"))
+    try:
+        ok, free_b, needed = exp.check_free_disk_space(tmp, 1024, safety_margin=0)
+        assert_true(ok and free_b >= 1024, f"small allocation should pass: ok={ok}, free={free_b}")
+        ok_big, _, _ = exp.check_free_disk_space(tmp, 10 ** 18, safety_margin=0)
+        assert_true(not ok_big, "absurd allocation should fail")
+        print("[OK] 2. check_free_disk_space")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_strict_selection_and_missing_shard_guard():
+    idx, bad = exp.parse_selection_strict("1,2", 3)
+    assert_true(idx == [0, 1] and bad == [], "valid selection")
+    idx2, bad2 = exp.parse_selection_strict("1,99,foo", 3)
+    assert_true(idx2 == [0] and bad2 == ["99", "foo"], f"invalid tokens should be captured: {bad2}")
+
+    tmp = Path(tempfile.mkdtemp(prefix="lb_shard_"))
+    try:
+        _create_fake_base(tmp)
+        broken_model = {
+            "name": "qwen2.5-7b.gguf",
+            "files": [tmp / "qwen2.5-7b-00001-of-00002.gguf"],
+            "path": tmp / "qwen2.5-7b-00001-of-00002.gguf",
+            "size": 100,
+            "kind": "分卷 2 卷",
+            "missing_shards": ["qwen2.5-7b-00002-of-00002.gguf"],
+        }
+        (tmp / "qwen2.5-7b-00001-of-00002.gguf").write_bytes(b"x" * 100)
+        errs = exp.validate_export_prerequisites([broken_model], [], base_dir=tmp)
+        assert_true(any("分卷不完整" in e for e in errs), f"missing shard must fail validation: {errs}")
+
+        raised = False
+        try:
+            exp.export_portable_zip([broken_model], [], tmp / "out.zip", base_dir=tmp, check_space=False)
+        except RuntimeError:
+            raised = True
+        assert_true(raised and not (tmp / "out.zip").exists(), "export must reject incomplete shards")
+        print("[OK] 3. parse_selection_strict & incomplete shard rejection")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_required_files_and_atomic_export():
+    tmp = Path(tempfile.mkdtemp(prefix="lb_atomic_"))
+    try:
+        _create_fake_base(tmp)
+        # 缺失关键文件必须报错
+        (tmp / "web/assets/ort-wasm-simd.wasm").unlink()
+        errs = exp.validate_export_prerequisites([], [], base_dir=tmp)
+        assert_true(any("ort-wasm-simd.wasm" in e for e in errs), f"missing wasm must fail: {errs}")
+
+        # 补齐后模拟中途写 ZIP 失败 -> 不得留半成品，也不得覆盖已有目标文件
+        (tmp / "web/assets/ort-wasm-simd.wasm").write_bytes(b"wasm-ok")
+        out_zip = tmp / "target.zip"
+        out_zip.write_bytes(b"OLD-CONTENT")
+
+        with mock.patch.object(exp, "add_dir_to_zip", side_effect=OSError("disk full simulated")):
+            failed = False
+            try:
+                exp.export_portable_zip([], [], out_zip, base_dir=tmp, check_space=False)
+            except OSError:
+                failed = True
+        assert_true(failed, "simulated write failure should propagate")
+        assert_true(out_zip.read_bytes() == b"OLD-CONTENT", "original target zip must stay intact on failure")
+        leftovers = list(tmp.glob("target.zip.tmp.*"))
+        assert_true(len(leftovers) == 0, f"temp zip leaked: {leftovers}")
+
+        # 正常原子写入
+        exp.export_portable_zip([], [], out_zip, base_dir=tmp, check_space=False)
+        with zipfile.ZipFile(out_zip, "r") as zf:
+            names = set(zf.namelist())
+            assert_true("LoreBox_RAG/web/knowledges_index.json" in names, "index written")
+            assert_true("LoreBox_RAG/models/.keep" in names, "models keep written")
+
+        # 非交互模式不加 --force 拒绝覆盖已有文件
+        rc = subprocess.call(
+            [sys.executable, str(BASE_DIR / "tools" / "lorebox_export.py"), "--models", "none", "--kbs", "none", "--out", str(out_zip)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        assert_true(rc == 1, f"non-interactive overwrite without --force should exit 1, got {rc}")
+        print("[OK] 4. required files, atomic export & overwrite guard")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_download_15b_keeps_original_7b():
+    """回归：下载 1.5B 后重新扫描顺序变化（1.5B 排在 7B 前），按名称映射必须同时保留 7B 和 1.5B。"""
+    m_7b = {"name": "qwen2.5-7b-instruct-q4_k_m.gguf", "files": [], "path": Path("7b"), "size": 4 * 1024 ** 3, "kind": "分卷 2 卷", "missing_shards": []}
+    m_15b = {"name": "qwen2.5-1.5b-instruct-q4_k_m.gguf", "files": [], "path": Path("15b"), "size": int(1.04 * 1024 ** 3), "kind": "单文件", "missing_shards": []}
+
+    # 模拟下载前仅 7B -> 用户选 7B -> 同意下载 1.5B
+    with mock.patch.object(exp, "tui_multiselect", return_value=("next", [0])), \
+         mock.patch.object(exp, "tui_confirm", return_value="yes"):
+        res = exp.run_interactive_wizard(
+            tui=mock.MagicMock(get_window_height=lambda: 30),
+            models=[m_7b],
+            kbs=[],
+            out_path=Path("dummy.zip"),
+        )
+    assert_true(isinstance(res, tuple) and res[0] == "DOWNLOAD_LIGHT", f"expected DOWNLOAD_LIGHT, got {res}")
+    saved_names = list(res[1])
+    assert_true(saved_names == [m_7b["name"]], f"should save model name not index: {saved_names}")
+
+    # 下载完成，rescan 后 1.5B 排在索引 0、7B 排在索引 1
+    saved_names.append(m_15b["name"])
+    with mock.patch.object(exp, "tui_multiselect", return_value=("next", [])), \
+         mock.patch.object(exp, "tui_confirm", return_value="start"):
+        res2 = exp.run_interactive_wizard(
+            tui=mock.MagicMock(get_window_height=lambda: 30),
+            models=[m_15b, m_7b],
+            kbs=[],
+            out_path=Path("dummy.zip"),
+            initial_step=2,
+            initial_model_names=saved_names,
+            initial_kb_sel=[],
+            light_asked=True,
+        )
+    sel_models, _ = res2
+    sel_names = {m["name"] for m in sel_models}
+    assert_true(sel_names == {m_7b["name"], m_15b["name"]}, f"both 7B and 1.5B must be kept, got {sel_names}")
+    print("[OK] 5. download 1.5B preserves originally selected 7B")
+
+
+def test_scan_knowledges_bad_and_duplicate():
+    tmp = Path(tempfile.mkdtemp(prefix="lb_kb_"))
+    try:
+        # 损坏 manifest
+        d_bad = tmp / "bad_pack"
+        d_bad.mkdir()
+        (d_bad / "manifest.json").write_text("{not-json", encoding="utf-8")
+        # 重复 ID 两个完整包
+        for name, label in (("pack_a", "包A"), ("pack_b", "包B")):
+            d = tmp / name
+            d.mkdir()
+            (d / "manifest.json").write_text(json.dumps({"id": "dup-id", "name": label, "stats": {"modules": 1, "items": 2}}, ensure_ascii=False), encoding="utf-8")
+            (d / "kb.json").write_text("{}", encoding="utf-8")
+
+        warns = []
+        orig = exp.KNOWLEDGES_DIR
+        exp.KNOWLEDGES_DIR = tmp
+        try:
+            kbs = exp.scan_knowledges(warnings_out=warns)
+        finally:
+            exp.KNOWLEDGES_DIR = orig
+        assert_true(len(kbs) == 2, f"duplicate IDs must not drop a pack, got {kbs}")
+        assert_true(len({k["id"] for k in kbs}) == 2, f"disambiguated IDs must be unique: {kbs}")
+        assert_true(any("损坏" in w for w in warns) and any("重复" in w for w in warns), f"expected warnings, got {warns}")
+        print("[OK] 6. scan_knowledges bad manifest & duplicate ID disambiguation")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_tui_viewport_scroll():
+    items = [{"cells": [f"kb_{i:02d}", "1 模块 / 5 条", "1.0 MB"], "badge": "", "disabled": False} for i in range(25)]
+    headers = [{"label": "知识库名称", "width": 26, "align": "left"}, {"label": "规模", "width": 18, "align": "left"}, {"label": "大小", "width": 10, "align": "right"}]
+    btns = [{"id": "all", "label": "全选 (A)", "code": "37", "active_code": "30;47"}, {"id": "next", "label": "下一步 (Enter)", "code": "1;32", "active_code": "30;42"}]
+    lines, row_hits, _ = exp.render_multiselect_frame(
+        step_tag="步骤 2/3", title="知识库", subtitle="测试滚动",
+        headers=headers, items=items, selected_set={20}, cursor_idx=20,
+        focus_btn=-1, buttons=btns, summary_text="已选 1", hint_text="提示",
+        scroll_offset=18, page_size=5,
+    )
+    assert_true(len(row_hits) == 5, f"expected 5 visible rows, got {len(row_hits)}")
+    assert_true(20 in row_hits, "cursor item 20 should be visible")
+    ansi_re = re.compile(r"\x1b\[[0-9;]*m")
+    plain_all = "\n".join(ansi_re.sub("", ln) for ln in lines)
+    assert_true("19-23" in plain_all and "共 25 项" in plain_all, "scroll indicator missing")
+    print("[OK] 7. TUI viewport scrolling & bounded hitboxes")
+
+
+def test_powershell_helpers():
+    ps_script = r'''
+$ErrorActionPreference = 'Stop'
+$helperPath = '__HELPER__'
+$content = [System.IO.File]::ReadAllText($helperPath, [System.Text.Encoding]::UTF8)
+$cut = $content.LastIndexOf('switch ($Action.ToLower())')
+. ([ScriptBlock]::Create($content.Substring(0, $cut)))
+
+$tmp = Join-Path $env:TEMP ("lb_ps_fix_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+try {
+    # 1. Test-RuntimeStatus catches truncated onnx & missing core DLL
+    New-Item -ItemType Directory -Force -Path (Join-Path $tmp "bin") | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $tmp "web\assets") | Out-Null
+    [System.IO.File]::WriteAllBytes((Join-Path $tmp "bin\llama-server.exe"), (New-Object byte[] 12000))
+    [System.IO.File]::WriteAllBytes((Join-Path $tmp "web\assets\bge_model_quantized.onnx"), (New-Object byte[] 100))
+    $rt = Test-RuntimeStatus -BaseRoot $tmp
+    if ($rt.LlamaStatus -ne "corrupt") { throw ("Expected llama corrupt, got " + $rt.LlamaStatus) }
+    if ($rt.BgeStatus -ne "corrupt") { throw ("Expected bge corrupt, got " + $rt.BgeStatus) }
+    if ($rt.OrtStatus -ne "missing") { throw ("Expected ort missing, got " + $rt.OrtStatus) }
+
+    # 2. Test-FreeDiskSpace rejects absurd requirement
+    $spOk = Test-FreeDiskSpace -TargetPath $tmp -RequiredBytes ([int64]1TB * 1000) -Label "test"
+    if ($spOk) { throw "Expected disk space check to fail for 1000 TB" }
+
+    # 3. Invoke-SyncKb handles corrupt manifest and duplicate IDs without dropping packs
+    $kbDir = Join-Path $tmp "knowledges"
+    New-Item -ItemType Directory -Force -Path (Join-Path $kbDir "bad") | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $kbDir "bad\manifest.json"), "{broken", [System.Text.Encoding]::UTF8)
+    foreach ($nm in @("p1", "p2")) {
+        $d = Join-Path $kbDir $nm
+        New-Item -ItemType Directory -Force -Path $d | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $d "manifest.json"), ('{"id":"dup","name":"' + $nm + '","stats":{"modules":1,"items":1}}'), [System.Text.Encoding]::UTF8)
+        [System.IO.File]::WriteAllText((Join-Path $d "kb.json"), "{}", [System.Text.Encoding]::UTF8)
+    }
+    Invoke-SyncKb -BaseRoot $tmp
+    $idx = [System.IO.File]::ReadAllText((Join-Path $tmp "web\knowledges_index.local.json"), [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    if (@($idx.packs).Count -ne 2) { throw ("Expected 2 packs after dedup, got " + @($idx.packs).Count) }
+
+    # 4. Invoke-TuiSelect fallback rejects invalid input instead of defaulting to item 1
+    $selItems = @(
+        @{ Label = "7B 大模型"; Color = "Green" },
+        @{ Label = "1.5B 小模型"; Color = "White" }
+    )
+    Write-Output "PS_TESTS_OK"
+} finally {
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
+'''.replace("__HELPER__", str(BASE_DIR / "tools" / "lorebox_helper.ps1"))
+    r = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    assert_true(r.returncode == 0 and "PS_TESTS_OK" in r.stdout, f"PS helper tests failed: rc={r.returncode}\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}")
+
+    # 4b. Verify fallback Read-Host rejects "abc" then accepts "2" (never defaults to 0!)
+    ps_input = r'''
+$helperPath = '__HELPER__'
+$content = [System.IO.File]::ReadAllText($helperPath, [System.Text.Encoding]::UTF8)
+$cut = $content.LastIndexOf('switch ($Action.ToLower())')
+. ([ScriptBlock]::Create($content.Substring(0, $cut)))
+$items = @(@{ Label = "opt1" }, @{ Label = "opt2" })
+$idx = Invoke-TuiSelect -Title "t" -Items $items -DefaultIndex 0
+Write-Output ("PICKED=" + $idx)
+'''.replace("__HELPER__", str(BASE_DIR / "tools" / "lorebox_helper.ps1"))
+    r2 = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_input],
+        input="abc\n99\n2\n",
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    assert_true("PICKED=1" in r2.stdout and "无效编号" in r2.stdout, f"invalid input should reprompt and return 1: {r2.stdout}\n{r2.stderr}")
+    print("[OK] 8. PowerShell runtime integrity, disk check, sync-kb dedup & strict select")
+
+
+def main():
+    test_sha256_verify()
+    test_disk_space_check()
+    test_strict_selection_and_missing_shard_guard()
+    test_required_files_and_atomic_export()
+    test_download_15b_keeps_original_7b()
+    test_scan_knowledges_bad_and_duplicate()
+    test_tui_viewport_scroll()
+    test_powershell_helpers()
+    print("[ALL 8 EXPORT/DOWNLOAD TESTS PASSED]")
+
+
+if __name__ == "__main__":
+    main()

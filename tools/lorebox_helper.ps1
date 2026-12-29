@@ -57,6 +57,7 @@ $BGE_ONNX_URLS          = @(
     $BGE_ONNX_OFFICIAL_URL
 )
 $BGE_ONNX_SHA256        = "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"
+$BGE_ONNX_BYTES         = [int64]24010842
 
 $ORT_WASM_VERSION       = "1.18.0"
 $ORT_WASM_OFFICIAL_URL  = "https://unpkg.com/onnxruntime-web@$ORT_WASM_VERSION/dist/ort-wasm-simd.wasm"
@@ -66,12 +67,21 @@ $ORT_WASM_URLS          = @(
     "https://cdn.jsdelivr.net/npm/onnxruntime-web@$ORT_WASM_VERSION/dist/ort-wasm-simd.wasm"
 )
 $ORT_WASM_SHA256        = "f533b5f21790563d7556c611c3835ac65848ee326da2689aac54ed7d9cc8c6a4"
+$ORT_WASM_BYTES         = [int64]10595041
 
-# 推荐模型官方 SHA-256（来源：魔搭 ModelScope 官方仓库，经 hf-mirror 交叉验证）
+$LLAMA_CORE_FILES       = @("llama-server.exe", "llama.dll", "ggml.dll", "ggml-base.dll")
+$DISK_SAFETY_MARGIN     = [int64](256 * 1024 * 1024)
+
+# 推荐模型官方 SHA-256 与精确字节数（来源：魔搭 ModelScope 官方仓库，经 hf-mirror 交叉验证）
 $MODEL_SHA256_MAP = @{
     "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" = "dfce12e3862a5283ccfb88221b48480e58745165de856439950d0f22590580db"
     "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf" = "539cf93f78e887edea1c04e2d7d8cdaca9d01dae9c9025bcb8accbe29df3d72a"
     "qwen2.5-1.5b-instruct-q4_k_m.gguf"              = "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
+}
+$MODEL_BYTES_MAP = @{
+    "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" = [int64]3993201344
+    "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf" = [int64]689872288
+    "qwen2.5-1.5b-instruct-q4_k_m.gguf"              = [int64]1117320736
 }
 
 function Get-DisplayWidth {
@@ -359,6 +369,18 @@ public static class LoreBoxConsole
             return info.dwSize.X;
         }
         return 80;
+    }
+
+    public static int GetWindowHeight()
+    {
+        IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        CONSOLE_SCREEN_BUFFER_INFO info;
+        if (GetConsoleScreenBufferInfo(hOut, out info))
+        {
+            int h = info.srWindow.Bottom - info.srWindow.Top + 1;
+            if (h >= 10) return h;
+        }
+        return 30;
     }
 
     public static void SetCursorPos(int x, int y)
@@ -789,45 +811,58 @@ function Invoke-TuiSelect {
             if ($it.Note) { Write-Line ("        " + $it.Note) "DarkGray" }
         }
         Write-Line $sep "Cyan"
-        $pickRaw = Read-Host ("请输入编号 [直接回车默认选 " + ($DefaultIndex + 1) + "]")
-        $pickIdx = $DefaultIndex
-        $parsed = 0
-        if ($pickRaw -and [int]::TryParse($pickRaw.Trim(), [ref]$parsed)) {
-            if ($parsed -ge 1 -and $parsed -le $Items.Count) { $pickIdx = $parsed - 1 }
+        while ($true) {
+            $pickRaw = Read-Host ("请输入编号 1-" + $Items.Count + " [直接回车默认选 " + ($DefaultIndex + 1) + "，输入 0/q 取消]")
+            if ($null -eq $pickRaw) { return -1 }
+            $trimmed = $pickRaw.Trim()
+            if (-not $trimmed) {
+                if ($Items[$DefaultIndex].Disabled) {
+                    Write-Msg "warn" "默认推荐项不可用，请手动输入其他可用编号（或 0/q 取消）。"
+                    continue
+                }
+                return $DefaultIndex
+            }
+            if ($trimmed.ToLower() -in @("0", "q", "quit", "exit")) {
+                return -1
+            }
+            $parsed = 0
+            if ([int]::TryParse($trimmed, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le $Items.Count) {
+                $candIdx = $parsed - 1
+                if ($Items[$candIdx].Disabled) {
+                    Write-Msg "warn" ("选项 [" + $parsed + "] 不完整或不可用，请选择其他编号。")
+                    continue
+                }
+                return $candIdx
+            }
+            Write-Msg "warn" ("无效编号：" + $trimmed + "（请输入 1-" + $Items.Count + " 之间的数字，或直接回车 / 输入 0 取消）")
         }
-        return $pickIdx
     }
 
-    # 计算固定行数（每行坐标与 hitbox 严格一致）
-    $lines = 0
-    $headerLines = 0
+    # 交互式视口计算（支持超过窗口高度时滚动显示）
+    $winH = [LoreBoxConsole]::GetWindowHeight()
+    $headerLines = 1
     if ($Title) { $headerLines++ }
     if ($SubTitle) { $headerLines++ }
-    $headerLines++ # 顶部分割线
     if ($hasHeaders) { $headerLines++ }
-    $lines += $headerLines
 
-    $itemRowStart = New-Object int[] $Items.Count
-    $itemRowEnd = New-Object int[] $Items.Count
-    for ($i = 0; $i -lt $Items.Count; $i++) {
-        $itemRowStart[$i] = $lines
-        $lines++
-        if ($Items[$i].Note) { $lines++ }
-        $itemRowEnd[$i] = $lines - 1
+    $rowHeight = 1
+    foreach ($it in $Items) {
+        if ($it.Note) { $rowHeight = 2; break }
     }
-
-    $footerSepOffset = $lines
-    $lines++ # 底部分割线
-    $btnRowOffset = $lines
-    $lines++ # 按钮栏
-    $hintRowOffset = $lines
-    $lines++ # 提示栏
+    $footerLines = 4 # 分割线 + 按钮栏 + 提示/警告栏 + 滚动状态栏
+    $pageSize = [math]::Max(3, [math]::Floor(($winH - $headerLines - $footerLines - 2) / $rowHeight))
+    if ($pageSize -gt $Items.Count) { $pageSize = $Items.Count }
+    $showScrollBar = ($Items.Count -gt $pageSize)
+    $listAreaLines = ($pageSize * $rowHeight) + $(if ($showScrollBar) { 1 } else { 0 })
+    $totalLines = $headerLines + $listAreaLines + 3
 
     $sel = [math]::Max(0, [math]::Min($Items.Count - 1, $DefaultIndex))
+    $scrollOff = 0
     $focusBtn = -1 # -1=列表, 0=确认按钮, 1=取消按钮
+    $noticeMsg = ""
 
-    for ($k = 0; $k -lt $lines; $k++) { Write-Host "" }
-    $anchorY = [LoreBoxConsole]::GetCursorTop() - $lines
+    for ($k = 0; $k -lt $totalLines; $k++) { Write-Host "" }
+    $anchorY = [LoreBoxConsole]::GetCursorTop() - $totalLines
     if ($anchorY -lt 0) { $anchorY = 0 }
 
     $confBtnText = "[ " + $ConfirmLabel + " (Enter) ]"
@@ -839,6 +874,7 @@ function Invoke-TuiSelect {
     $gap = 4
     $cancX1 = $confX2 + 1 + $gap
     $cancX2 = $cancX1 + $cancW - 1
+    $btnRowOffset = $headerLines + $listAreaLines + 1
 
     $result = -1
     if (-not [LoreBoxConsole]::BeginTui()) {
@@ -846,6 +882,13 @@ function Invoke-TuiSelect {
     }
     try {
         while ($true) {
+            if ($sel -lt $scrollOff) { $scrollOff = $sel }
+            if ($sel -ge ($scrollOff + $pageSize)) { $scrollOff = $sel - $pageSize + 1 }
+            $maxOff = [math]::Max(0, $Items.Count - $pageSize)
+            if ($scrollOff -gt $maxOff) { $scrollOff = $maxOff }
+            if ($scrollOff -lt 0) { $scrollOff = 0 }
+            $endIdx = [math]::Min($Items.Count, $scrollOff + $pageSize)
+
             [LoreBoxConsole]::SetCursorPos(0, $anchorY)
             if ($Title) { Write-PadLine -Text ("  " + $Title) -Width $lineWidth -ForegroundColor White }
             if ($SubTitle) { Write-PadLine -Text ("  " + $SubTitle) -Width $lineWidth -ForegroundColor DarkGray }
@@ -860,8 +903,12 @@ function Invoke-TuiSelect {
                 Write-PadLine -Text $hdr -Width $lineWidth -ForegroundColor DarkGray
             }
 
-            for ($i = 0; $i -lt $Items.Count; $i++) {
+            $itemRowStart = @{}
+            $itemRowEnd = @{}
+            $curLine = $headerLines
+            for ($i = $scrollOff; $i -lt $endIdx; $i++) {
                 $it = $Items[$i]
+                $itemRowStart[$i] = $curLine
                 $isActive = ($focusBtn -eq -1 -and $i -eq $sel)
                 $marker = if ($i -eq $sel) { "> (*) " } else { "  ( ) " }
                 $body = ""
@@ -884,10 +931,22 @@ function Invoke-TuiSelect {
                     $fg = if ($i -eq $sel) { [ConsoleColor]::Green } elseif ($it.Disabled) { [ConsoleColor]::Yellow } elseif ($it.Color) { [ConsoleColor]$it.Color } else { [ConsoleColor]::White }
                     Write-PadLine -Text $full -Width $lineWidth -ForegroundColor $fg
                 }
+                $curLine++
 
-                if ($it.Note) {
-                    Write-PadLine -Text ("        " + $it.Note) -Width $lineWidth -ForegroundColor DarkGray
+                if ($rowHeight -eq 2) {
+                    if ($it.Note) {
+                        Write-PadLine -Text ("        " + $it.Note) -Width $lineWidth -ForegroundColor DarkGray
+                    } else {
+                        Write-PadLine -Text "" -Width $lineWidth -ForegroundColor DarkGray
+                    }
+                    $curLine++
                 }
+                $itemRowEnd[$i] = $curLine - 1
+            }
+
+            if ($showScrollBar) {
+                $scrollText = "  [显示第 " + ($scrollOff + 1) + "-" + $endIdx + " 项 / 共 " + $Items.Count + " 项 | 上下/滚轮/PgUp/PgDn 滚动]"
+                Write-PadLine -Text $scrollText -Width $lineWidth -ForegroundColor DarkGray
             }
 
             Write-PadLine -Text $sep -Width $lineWidth -ForegroundColor Cyan
@@ -910,12 +969,16 @@ function Invoke-TuiSelect {
             }
             if ($used -lt $lineWidth) { Write-Host (" " * ($lineWidth - $used)) } else { Write-Host "" }
 
-            $hintTxt = if ($cancBtnText) {
-                "  操作: 上下/滚轮 切换  |  左键选中  |  双击/回车 确认  |  Esc 取消"
+            if ($noticeMsg) {
+                Write-PadLine -Text ("  [提示] " + $noticeMsg) -Width $lineWidth -ForegroundColor Red
             } else {
-                "  操作: 上下/滚轮 切换  |  左键选中  |  双击/回车 确认  |  1-" + $Items.Count + " 直达"
+                $hintTxt = if ($cancBtnText) {
+                    "  操作: 上下/滚轮/PgUp/PgDn 切换 | 左键选中 | 双击/回车 确认 | Esc 取消"
+                } else {
+                    "  操作: 上下/滚轮/PgUp/PgDn 切换 | 左键选中 | 双击/回车 确认"
+                }
+                Write-PadLine -Text $hintTxt -Width $lineWidth -ForegroundColor DarkGray
             }
-            Write-PadLine -Text $hintTxt -Width $lineWidth -ForegroundColor DarkGray
 
             $ev = [LoreBoxConsole]::ReadEvent()
             if ($ev.Kind -eq "Key") {
@@ -924,15 +987,27 @@ function Invoke-TuiSelect {
                     break
                 }
                 if ($ev.Vk -eq 38 -or $ev.Ch -eq 'w' -or $ev.Ch -eq 'W') {
-                    if ($focusBtn -ne -1) {
-                        $focusBtn = -1
-                    } else {
-                        $sel = ($sel - 1 + $Items.Count) % $Items.Count
-                    }
+                    if ($focusBtn -ne -1) { $focusBtn = -1 } else { $sel = ($sel - 1 + $Items.Count) % $Items.Count }
+                    $noticeMsg = ""
                 } elseif ($ev.Vk -eq 40 -or $ev.Ch -eq 's' -or $ev.Ch -eq 'S') {
-                    if ($focusBtn -eq -1) {
-                        $sel = ($sel + 1) % $Items.Count
-                    }
+                    if ($focusBtn -eq -1) { $sel = ($sel + 1) % $Items.Count }
+                    $noticeMsg = ""
+                } elseif ($ev.Vk -eq 33) { # PageUp
+                    $focusBtn = -1
+                    $sel = [math]::Max(0, $sel - $pageSize)
+                    $noticeMsg = ""
+                } elseif ($ev.Vk -eq 34) { # PageDown
+                    $focusBtn = -1
+                    $sel = [math]::Min($Items.Count - 1, $sel + $pageSize)
+                    $noticeMsg = ""
+                } elseif ($ev.Vk -eq 36) { # Home
+                    $focusBtn = -1
+                    $sel = 0
+                    $noticeMsg = ""
+                } elseif ($ev.Vk -eq 35) { # End
+                    $focusBtn = -1
+                    $sel = $Items.Count - 1
+                    $noticeMsg = ""
                 } elseif ($ev.Vk -eq 9) {
                     if ($focusBtn -eq -1) { $focusBtn = 0 }
                     elseif ($focusBtn -eq 0 -and $cancBtnText) { $focusBtn = 1 }
@@ -942,7 +1017,15 @@ function Invoke-TuiSelect {
                 } elseif ($ev.Vk -eq 39) {
                     if ($focusBtn -eq 0 -and $cancBtnText) { $focusBtn = 1 }
                 } elseif ($ev.Vk -eq 13) {
-                    if ($focusBtn -eq 1) { $result = -1 } else { $result = $sel }
+                    if ($focusBtn -eq 1) {
+                        $result = -1
+                        break
+                    }
+                    if ($Items[$sel].Disabled) {
+                        $noticeMsg = "所选条目不完整或不可用，请切换其他选项。"
+                        continue
+                    }
+                    $result = $sel
                     break
                 } elseif ($ev.Vk -eq 27) {
                     $result = -1
@@ -952,19 +1035,25 @@ function Invoke-TuiSelect {
                     if ($idxNum -ge 0 -and $idxNum -lt $Items.Count) {
                         $sel = $idxNum
                         $focusBtn = -1
+                        $noticeMsg = ""
                     }
                 }
             } elseif ($ev.Kind -eq "MouseWheel") {
                 $focusBtn = -1
                 if ($ev.WheelDelta -gt 0) {
-                    $sel = ($sel - 1 + $Items.Count) % $Items.Count
+                    $sel = [math]::Max(0, $sel - 1)
                 } elseif ($ev.WheelDelta -lt 0) {
-                    $sel = ($sel + 1) % $Items.Count
+                    $sel = [math]::Min($Items.Count - 1, $sel + 1)
                 }
+                $noticeMsg = ""
             } elseif ($ev.Kind -eq "MouseClick" -or $ev.Kind -eq "MouseDoubleClick") {
                 $relY = $ev.Y - $anchorY
                 if ($relY -eq $btnRowOffset) {
                     if ($ev.X -ge $confX1 -and $ev.X -le $confX2) {
+                        if ($Items[$sel].Disabled) {
+                            $noticeMsg = "所选条目不完整或不可用，请切换其他选项。"
+                            continue
+                        }
                         $result = $sel
                         break
                     } elseif ($cancBtnText -and $ev.X -ge $cancX1 -and $ev.X -le $cancX2) {
@@ -972,18 +1061,22 @@ function Invoke-TuiSelect {
                         break
                     }
                 } else {
-                    for ($i = 0; $i -lt $Items.Count; $i++) {
+                    foreach ($i in $itemRowStart.Keys) {
                         if ($relY -ge $itemRowStart[$i] -and $relY -le $itemRowEnd[$i]) {
-                            $sel = $i
+                            $sel = [int]$i
                             $focusBtn = -1
+                            $noticeMsg = ""
                             if ($ev.Kind -eq "MouseDoubleClick") {
-                                $result = $sel
-                                break
+                                if ($Items[$sel].Disabled) {
+                                    $noticeMsg = "所选条目不完整或不可用，请切换其他选项。"
+                                } else {
+                                    $result = $sel
+                                }
                             }
                             break
                         }
                     }
-                    if ($ev.Kind -eq "MouseDoubleClick" -and $result -ge 0) { break }
+                    if ($result -ge 0) { break }
                 }
             }
         }
@@ -991,7 +1084,7 @@ function Invoke-TuiSelect {
         [LoreBoxConsole]::EndTui()
     }
 
-    Clear-TuiBlock -AnchorY $anchorY -LineCount $lines -Width $lineWidth
+    Clear-TuiBlock -AnchorY $anchorY -LineCount $totalLines -Width $lineWidth
     if ($result -ge 0) {
         $chosen = $Items[$result]
         $chosenSummary = if ($chosen.Summary) { $chosen.Summary } elseif ($chosen.Label) { $chosen.Label } elseif ($chosen.Cells) { $chosen.Cells[0] } else { "选项 $($result + 1)" }
@@ -1190,7 +1283,27 @@ function Invoke-SyncKb {
         if (Test-Path -LiteralPath $mfPath) {
             try {
                 $mf = [System.IO.File]::ReadAllText($mfPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-                $packId = if ($mf.id) { [string]$mf.id } else { $d.Name }
+                if (-not $mf) {
+                    Write-Msg "warn" ("跳过空的知识库 manifest：" + $d.Name + "\manifest.json")
+                    continue
+                }
+                $kbFile = if ($mf.files -and $mf.files.kb) { [string]$mf.files.kb } else { "kb.json" }
+                if (-not (Test-Path -LiteralPath (Join-Path $d.FullName $kbFile))) {
+                    Write-Msg "warn" ("知识库「" + $d.Name + "」缺少 " + $kbFile + "，已跳过。")
+                    continue
+                }
+                $packId = if ($mf.id) { ([string]$mf.id).Trim() } else { $d.Name }
+                if (-not $packId) { $packId = $d.Name }
+                if ($found.ContainsKey($packId)) {
+                    $newId = "$packId-$($d.Name)"
+                    $suf = 2
+                    while ($found.ContainsKey($newId)) {
+                        $newId = "$packId-$($d.Name)-$suf"
+                        $suf++
+                    }
+                    Write-Msg "warn" ("检测到重复知识库 ID「" + $packId + "」（目录：" + $d.Name + "），已自动消歧为「" + $newId + "」。")
+                    $packId = $newId
+                }
                 $nm = if ($mf.name) { [string]$mf.name } else { $packId }
                 $sub = if ($mf.subtitle) { [string]$mf.subtitle } else { "" }
                 $ic = if ($mf.icon) { [string]$mf.icon } else { [char]::ConvertFromUtf32(0x1F4DA) }
@@ -1211,7 +1324,9 @@ function Invoke-SyncKb {
                     items = $its
                     path = $d.Name
                 }
-            } catch {}
+            } catch {
+                Write-Msg "warn" ("跳过损坏的知识库 manifest「" + $d.Name + "」：" + $_.Exception.Message)
+            }
         }
     }
 
@@ -1291,11 +1406,98 @@ function Test-FileSha256 {
     return $false
 }
 
+function Test-FreeDiskSpace {
+    param(
+        [string]$TargetPath,
+        [int64]$RequiredBytes,
+        [string]$Label = "操作",
+        [int64]$SafetyMargin = 0
+    )
+    if ($SafetyMargin -le 0) { $SafetyMargin = $DISK_SAFETY_MARGIN }
+    $needed = [math]::Max([int64]0, [int64]$RequiredBytes) + [int64]$SafetyMargin
+    try {
+        $full = [System.IO.Path]::GetFullPath($TargetPath)
+        $rootPath = [System.IO.Path]::GetPathRoot($full)
+        if (-not $rootPath -or $rootPath.StartsWith("\\")) {
+            return $true
+        }
+        $di = New-Object System.IO.DriveInfo($rootPath)
+        if (-not $di.IsReady) { return $true }
+        $freeB = [int64]$di.AvailableFreeSpace
+        if ($freeB -lt $needed) {
+            Write-Msg "err" ($Label + " 磁盘空间不足（" + $rootPath + "）！")
+            Write-Line ("  需要约：" + (Format-FileSize $needed) + "（含 256 MB 余量）  |  当前可用：" + (Format-FileSize $freeB)) "Yellow"
+            return $false
+        }
+    } catch {}
+    return $true
+}
+
+function Test-RuntimeStatus {
+    param([string]$BaseRoot, [switch]$VerifyHash)
+    $binDir = Join-Path $BaseRoot "bin"
+    $bgePath = Join-Path $BaseRoot "web\assets\bge_model_quantized.onnx"
+    $ortPath = Join-Path $BaseRoot "web\assets\ort-wasm-simd.wasm"
+
+    $llamaBad = @()
+    foreach ($cf in $LLAMA_CORE_FILES) {
+        $cp = Join-Path $binDir $cf
+        if (-not (Test-Path -LiteralPath $cp) -or (Get-Item -LiteralPath $cp).Length -lt 8192) {
+            $llamaBad += $cf
+        }
+    }
+    $needLlama = ($llamaBad.Count -gt 0)
+    $llamaStatus = if (-not $needLlama) { "ok" } elseif (-not (Test-Path -LiteralPath (Join-Path $binDir "llama-server.exe"))) { "missing" } else { "corrupt" }
+
+    $needBge = $false
+    $bgeStatus = "ok"
+    if (-not (Test-Path -LiteralPath $bgePath)) {
+        $needBge = $true; $bgeStatus = "missing"
+    } elseif ((Get-Item -LiteralPath $bgePath).Length -ne $BGE_ONNX_BYTES) {
+        $needBge = $true; $bgeStatus = "corrupt"
+    } elseif ($VerifyHash) {
+        $bh = (Get-FileHash -LiteralPath $bgePath -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash
+        if (-not $bh -or $bh.ToLowerInvariant() -ne $BGE_ONNX_SHA256) {
+            $needBge = $true; $bgeStatus = "corrupt"
+        }
+    }
+
+    $needOrt = $false
+    $ortStatus = "ok"
+    if (-not (Test-Path -LiteralPath $ortPath)) {
+        $needOrt = $true; $ortStatus = "missing"
+    } elseif ((Get-Item -LiteralPath $ortPath).Length -ne $ORT_WASM_BYTES) {
+        $needOrt = $true; $ortStatus = "corrupt"
+    } elseif ($VerifyHash) {
+        $oh = (Get-FileHash -LiteralPath $ortPath -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash
+        if (-not $oh -or $oh.ToLowerInvariant() -ne $ORT_WASM_SHA256) {
+            $needOrt = $true; $ortStatus = "corrupt"
+        }
+    }
+
+    $missCount = 0
+    if ($needLlama) { $missCount++ }
+    if ($needBge) { $missCount++ }
+    if ($needOrt) { $missCount++ }
+
+    return [PSCustomObject]@{
+        NeedLlama = $needLlama
+        LlamaStatus = $llamaStatus
+        LlamaBadFiles = $llamaBad
+        NeedBge = $needBge
+        BgeStatus = $bgeStatus
+        NeedOrt = $needOrt
+        OrtStatus = $ortStatus
+        BadCount = $missCount
+    }
+}
+
 function Invoke-DownloadWithMirrors {
     param(
         [string[]]$Urls,
         [string]$PartPath,
         [int64]$MinBytes = 1048576,
+        [int64]$ExpectedBytes = 0,
         [string]$Label = "文件",
         [string]$ExpectedSha256 = "",
         [string]$ManualUrl = ""
@@ -1304,13 +1506,45 @@ function Invoke-DownloadWithMirrors {
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
     }
+
+    # 预先检查 .part 是否已完整或超出预期大小，避免 curl -C - 触发 HTTP 416 卡死
+    if (Test-Path -LiteralPath $PartPath) {
+        $existingLen = (Get-Item -LiteralPath $PartPath).Length
+        if ($ExpectedBytes -gt 0 -and $existingLen -ge $ExpectedBytes) {
+            if ($ExpectedSha256 -and $existingLen -eq $ExpectedBytes) {
+                if (Test-FileSha256 -FilePath $PartPath -ExpectedSha256 $ExpectedSha256 -Label $Label -ManualUrl $ManualUrl) {
+                    return $true
+                }
+            }
+            Write-Msg "warn" ("检测到异常/过大的断点文件（" + (Format-FileSize $existingLen) + "），已清理后重新下载...")
+            Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     foreach ($u in $Urls) {
         Write-Line ("  正在从线路下载 " + $Label + "：") "Cyan"
         Write-Line ("  " + $u) "DarkGray"
-        & curl.exe -fL --progress-bar -C - --connect-timeout 15 --retry 2 --retry-delay 2 -o $PartPath $u
-        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $PartPath)) {
+        & curl.exe -fL --progress-bar -C - --connect-timeout 15 --speed-limit 10240 --speed-time 30 --retry 2 --retry-delay 2 -o $PartPath $u
+        $rc = $LASTEXITCODE
+
+        # 续传偏移异常（exit 33 Range error / exit 22 HTTP 416）时先验哈希，未通过则删 .part 从头重试一次
+        if ($rc -in @(33, 22) -and (Test-Path -LiteralPath $PartPath)) {
+            $curLen = (Get-Item -LiteralPath $PartPath).Length
+            if ($ExpectedBytes -gt 0 -and $curLen -eq $ExpectedBytes -and $ExpectedSha256) {
+                if (Test-FileSha256 -FilePath $PartPath -ExpectedSha256 $ExpectedSha256 -Label $Label -ManualUrl $ManualUrl) {
+                    return $true
+                }
+            }
+            Write-Msg "warn" "续传偏移异常，正在清理断点文件并从头重试当前线路..."
+            Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
+            & curl.exe -fL --progress-bar --connect-timeout 15 --speed-limit 10240 --speed-time 30 --retry 1 --retry-delay 2 -o $PartPath $u
+            $rc = $LASTEXITCODE
+        }
+
+        if ($rc -eq 0 -and (Test-Path -LiteralPath $PartPath)) {
             $len = (Get-Item -LiteralPath $PartPath).Length
-            if ($len -ge $MinBytes) {
+            $sizeOk = if ($ExpectedBytes -gt 0) { $len -eq $ExpectedBytes } else { $len -ge $MinBytes }
+            if ($sizeOk) {
                 if ($ExpectedSha256) {
                     Write-Line ("  正在校验 " + $Label + " 的 SHA-256（大文件可能需要几秒到十几秒）...") "DarkGray"
                     $hashOk = Test-FileSha256 -FilePath $PartPath -ExpectedSha256 $ExpectedSha256 -Label $Label -ManualUrl $ManualUrl
@@ -1322,10 +1556,13 @@ function Invoke-DownloadWithMirrors {
                 }
                 return $true
             }
-            Write-Msg "warn" ("下载文件过小（" + (Format-FileSize $len) + "），可能被拦截，尝试下一条镜像...")
+            Write-Msg "warn" ("下载文件大小异常（" + (Format-FileSize $len) + "），可能被拦截或未完成，已清理并尝试下一条镜像...")
             Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
         } else {
-            Write-Msg "warn" "当前线路下载失败或中断，正在切换下一条镜像线路..."
+            if ((Test-Path -LiteralPath $PartPath) -and $ExpectedBytes -gt 0 -and (Get-Item -LiteralPath $PartPath).Length -ge $ExpectedBytes) {
+                Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
+            }
+            Write-Msg "warn" "当前线路下载失败或停滞超时，正在切换下一条镜像线路..."
         }
     }
     return $false
@@ -1338,9 +1575,10 @@ function Invoke-EnsureRuntime {
     $bgePath = Join-Path $BaseRoot "web\assets\bge_model_quantized.onnx"
     $ortPath = Join-Path $BaseRoot "web\assets\ort-wasm-simd.wasm"
 
-    $needLlama = -not (Test-Path -LiteralPath $binExe)
-    $needBge   = -not (Test-Path -LiteralPath $bgePath)
-    $needOrt   = -not (Test-Path -LiteralPath $ortPath)
+    $rt = Test-RuntimeStatus -BaseRoot $BaseRoot -VerifyHash:(-not $IsDryRun)
+    $needLlama = $rt.NeedLlama
+    $needBge   = $rt.NeedBge
+    $needOrt   = $rt.NeedOrt
 
     if (-not $needLlama -and -not $needBge -and -not $needOrt) {
         Write-Line "  运行组件检查：完整" "DarkGray"
@@ -1349,16 +1587,32 @@ function Invoke-EnsureRuntime {
 
     $missingItems = @()
     $estMb = 0
-    if ($needLlama) { $missingItems += "bin\llama-server.exe（llama.cpp $LLAMA_CPP_TAG，约 30 MB）"; $estMb += 30 }
-    if ($needBge)   { $missingItems += "web\assets\bge_model_quantized.onnx（Xenova/bge-small-zh-v1.5，约 23 MB）"; $estMb += 23 }
-    if ($needOrt)   { $missingItems += "web\assets\ort-wasm-simd.wasm（onnxruntime-web $ORT_WASM_VERSION，约 10 MB）"; $estMb += 10 }
+    $estBytes = [int64]0
+    if ($needLlama) {
+        $lTag = if ($rt.LlamaStatus -eq "corrupt") { "不完整/缺失核心 DLL: $($rt.LlamaBadFiles -join ', ')" } else { "缺失" }
+        $missingItems += "bin\llama-server.exe（llama.cpp $LLAMA_CPP_TAG，约 30 MB · $lTag）"
+        $estMb += 30
+        $estBytes += [int64](120 * 1024 * 1024)
+    }
+    if ($needBge) {
+        $bTag = if ($rt.BgeStatus -eq "corrupt") { "文件损坏/截断，需重下" } else { "缺失" }
+        $missingItems += "web\assets\bge_model_quantized.onnx（Xenova/bge-small-zh-v1.5，约 23 MB · $bTag）"
+        $estMb += 23
+        $estBytes += $BGE_ONNX_BYTES
+    }
+    if ($needOrt) {
+        $oTag = if ($rt.OrtStatus -eq "corrupt") { "文件损坏/截断，需重下" } else { "缺失" }
+        $missingItems += "web\assets\ort-wasm-simd.wasm（onnxruntime-web $ORT_WASM_VERSION，约 10 MB · $oTag）"
+        $estMb += 10
+        $estBytes += $ORT_WASM_BYTES
+    }
 
     $llamaMirror1 = "https://gh-proxy.org/" + $LLAMA_CPP_OFFICIAL_URL
     $llamaMirror2 = "https://gh-proxy.com/" + $LLAMA_CPP_OFFICIAL_URL
 
     Write-Host ""
     Write-Line "------------------------------------------------------------" "Yellow"
-    Write-Msg "warn" ("缺少必要的本地运行组件（共约 " + $estMb + " MB，直接从官方上游下载并校验 SHA-256，只需一次）：")
+    Write-Msg "warn" ("需要补齐或修复本地运行组件（共约 " + $estMb + " MB，直接从官方上游下载并校验 SHA-256）：")
     foreach ($m in $missingItems) {
         Write-Line ("    - " + $m) "Yellow"
     }
@@ -1404,6 +1658,10 @@ function Invoke-EnsureRuntime {
         exit 1
     }
 
+    if (-not (Test-FreeDiskSpace -TargetPath $BaseRoot -RequiredBytes $estBytes -Label "下载安装运行组件")) {
+        exit 1
+    }
+
     if ($needLlama) {
         $tmpZip = Join-Path $env:TEMP "lorebox_llama_win_x64.zip.part"
         $tmpFinal = Join-Path $env:TEMP "lorebox_llama_win_x64.zip"
@@ -1412,7 +1670,7 @@ function Invoke-EnsureRuntime {
         if (Test-Path -LiteralPath $tmpFinal) { Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue }
 
         Write-Msg "step" "下载 llama.cpp $LLAMA_CPP_TAG 推理引擎（Vulkan/CPU）..."
-        $ok = Invoke-DownloadWithMirrors -Urls @($llamaMirror1, $llamaMirror2, $LLAMA_CPP_OFFICIAL_URL) -PartPath $tmpZip -MinBytes 10485760 -Label "llama.cpp $LLAMA_CPP_TAG" -ExpectedSha256 $LLAMA_CPP_SHA256 -ManualUrl $LLAMA_CPP_OFFICIAL_URL
+        $ok = Invoke-DownloadWithMirrors -Urls @($llamaMirror1, $llamaMirror2, $LLAMA_CPP_OFFICIAL_URL) -PartPath $tmpZip -MinBytes 10485760 -ExpectedBytes 31118973 -Label "llama.cpp $LLAMA_CPP_TAG" -ExpectedSha256 $LLAMA_CPP_SHA256 -ManualUrl $LLAMA_CPP_OFFICIAL_URL
         if (-not $ok) {
             Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue
@@ -1425,7 +1683,12 @@ function Invoke-EnsureRuntime {
         }
 
         Move-Item -LiteralPath $tmpZip -Destination $tmpFinal -Force
-        Write-Msg "step" "正在解压 llama-server.exe 与运行库到 bin\ ..."
+        Write-Msg "step" "正在原子解压安装 llama-server.exe 与运行库到 bin\ ..."
+        $binDir = Join-Path $BaseRoot "bin"
+        $stagingDir = Join-Path $BaseRoot ("bin.staging_" + $PID)
+        $backupDir = Join-Path $BaseRoot ("bin.backup_" + $PID)
+        if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue }
         try {
             New-Item -ItemType Directory -Force -Path $tmpExt | Out-Null
             Expand-Archive -LiteralPath $tmpFinal -DestinationPath $tmpExt -Force
@@ -1435,17 +1698,39 @@ function Invoke-EnsureRuntime {
                 $hitExe = Get-ChildItem -LiteralPath $tmpExt -Filter "llama-server.exe" -Recurse -File | Select-Object -First 1
                 if ($hitExe) { $srcRoot = $hitExe.DirectoryName }
             }
-            $binDir = Join-Path $BaseRoot "bin"
-            if (-not (Test-Path -LiteralPath $binDir)) { New-Item -ItemType Directory -Force -Path $binDir | Out-Null }
+            New-Item -ItemType Directory -Force -Path $stagingDir | Out-Null
             $serverSrc = Join-Path $srcRoot "llama-server.exe"
             if (Test-Path -LiteralPath $serverSrc) {
-                Copy-Item -LiteralPath $serverSrc -Destination (Join-Path $binDir "llama-server.exe") -Force
+                Copy-Item -LiteralPath $serverSrc -Destination (Join-Path $stagingDir "llama-server.exe") -Force
             }
             Get-ChildItem -LiteralPath $srcRoot -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
-                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $binDir $_.Name) -Force
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stagingDir $_.Name) -Force
+            }
+            foreach ($cf in $LLAMA_CORE_FILES) {
+                $stFile = Join-Path $stagingDir $cf
+                if (-not (Test-Path -LiteralPath $stFile) -or (Get-Item -LiteralPath $stFile).Length -lt 8192) {
+                    throw ("压缩包解压后缺少核心文件：" + $cf)
+                }
+            }
+
+            $hadOldBin = Test-Path -LiteralPath $binDir
+            if ($hadOldBin) {
+                Move-Item -LiteralPath $binDir -Destination $backupDir -Force
+            }
+            try {
+                Move-Item -LiteralPath $stagingDir -Destination $binDir -Force
+            } catch {
+                if ($hadOldBin -and (Test-Path -LiteralPath $backupDir) -and -not (Test-Path -LiteralPath $binDir)) {
+                    Move-Item -LiteralPath $backupDir -Destination $binDir -Force -ErrorAction SilentlyContinue
+                }
+                throw
+            }
+            if (Test-Path -LiteralPath $backupDir) {
+                Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
             }
         } catch {
-            Write-Msg "err" ("解压失败：" + $_.Exception.Message)
+            Write-Msg "err" ("安装失败（已保持原 bin\ 不变或已回滚）：" + $_.Exception.Message)
+            if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
             Write-Line ("  压缩包已保留在：" + $tmpFinal) "DarkGray"
             exit 1
         } finally {
@@ -1455,7 +1740,7 @@ function Invoke-EnsureRuntime {
             }
         }
         if (-not (Test-Path -LiteralPath $binExe)) {
-            Write-Msg "err" "解压后仍未找到 bin\llama-server.exe，请手动检查压缩包内容。"
+            Write-Msg "err" "安装后仍未找到 bin\llama-server.exe，请手动检查压缩包内容。"
             exit 1
         }
     }
@@ -1468,7 +1753,7 @@ function Invoke-EnsureRuntime {
     if ($needBge) {
         $bgePart = $bgePath + ".part"
         Write-Msg "step" "下载中文语义检索模型 bge_model_quantized.onnx..."
-        $okBge = Invoke-DownloadWithMirrors -Urls $BGE_ONNX_URLS -PartPath $bgePart -MinBytes 10485760 -Label "bge_model_quantized.onnx" -ExpectedSha256 $BGE_ONNX_SHA256 -ManualUrl $BGE_ONNX_OFFICIAL_URL
+        $okBge = Invoke-DownloadWithMirrors -Urls $BGE_ONNX_URLS -PartPath $bgePart -MinBytes 10485760 -ExpectedBytes $BGE_ONNX_BYTES -Label "bge_model_quantized.onnx" -ExpectedSha256 $BGE_ONNX_SHA256 -ManualUrl $BGE_ONNX_OFFICIAL_URL
         if (-not $okBge) {
             Remove-Item -LiteralPath $bgePart -Force -ErrorAction SilentlyContinue
             Write-Host ""
@@ -1484,7 +1769,7 @@ function Invoke-EnsureRuntime {
     if ($needOrt) {
         $ortPart = $ortPath + ".part"
         Write-Msg "step" "下载 ONNX Runtime WASM 运行库 ort-wasm-simd.wasm..."
-        $okOrt = Invoke-DownloadWithMirrors -Urls $ORT_WASM_URLS -PartPath $ortPart -MinBytes 5242880 -Label "ort-wasm-simd.wasm" -ExpectedSha256 $ORT_WASM_SHA256 -ManualUrl $ORT_WASM_OFFICIAL_URL
+        $okOrt = Invoke-DownloadWithMirrors -Urls $ORT_WASM_URLS -PartPath $ortPart -MinBytes 5242880 -ExpectedBytes $ORT_WASM_BYTES -Label "ort-wasm-simd.wasm" -ExpectedSha256 $ORT_WASM_SHA256 -ManualUrl $ORT_WASM_OFFICIAL_URL
         if (-not $okOrt) {
             Remove-Item -LiteralPath $ortPart -Force -ErrorAction SilentlyContinue
             Write-Host ""
@@ -1622,34 +1907,24 @@ function Invoke-SelectOrDownloadModel {
 
     $allFiles = Get-ChildItem -LiteralPath $modelsDir -Filter "*.gguf" -File -ErrorAction SilentlyContinue | Sort-Object Name
     $entries = @()
+    $shardGroups = @{}
     foreach ($f in $allFiles) {
-        $isShard = $false
         if ($f.Name -match '^(.*)-(\d{5})-of-(\d{5})\.gguf$') {
-            $isShard = $true
             $pref = $matches[1]
-            $curNum = $matches[2]
+            $curNum = [int]$matches[2]
             $totStr = $matches[3]
             $totNum = [int]$totStr
-            if ($curNum -eq "00001") {
-                $missingShards = @()
-                for ($si = 1; $si -le $totNum; $si++) {
-                    $expectName = "{0}-{1:D5}-of-{2}.gguf" -f $pref, $si, $totStr
-                    if (-not (Test-Path -LiteralPath (Join-Path $modelsDir $expectName))) {
-                        $missingShards += $expectName
-                    }
-                }
-                $totBytes = Get-ModelTotalBytes -FileItem $f
-                $entries += [PSCustomObject]@{
-                    RelPath = "models\" + $f.Name
-                    DisplayName = $pref + ".gguf"
-                    TotalBytes = $totBytes
-                    Size = Format-FileSize $totBytes
-                    Kind = ("分卷 " + $totNum + " 卷")
-                    MissingShards = $missingShards
+            $gKey = ($pref.ToLower() + "|" + $totStr)
+            if (-not $shardGroups.ContainsKey($gKey)) {
+                $shardGroups[$gKey] = @{
+                    Prefix = $pref
+                    TotStr = $totStr
+                    TotNum = $totNum
+                    Shards = @{}
                 }
             }
-        }
-        if (-not $isShard) {
+            $shardGroups[$gKey].Shards[$curNum] = $f
+        } else {
             $entries += [PSCustomObject]@{
                 RelPath = "models\" + $f.Name
                 DisplayName = $f.Name
@@ -1660,6 +1935,30 @@ function Invoke-SelectOrDownloadModel {
             }
         }
     }
+    foreach ($gk in ($shardGroups.Keys | Sort-Object)) {
+        $grp = $shardGroups[$gk]
+        $missingShards = @()
+        $totBytes = [int64]0
+        $firstFile = $null
+        for ($si = 1; $si -le $grp.TotNum; $si++) {
+            if ($grp.Shards.ContainsKey($si)) {
+                $sf = $grp.Shards[$si]
+                $totBytes += [int64]$sf.Length
+                if (-not $firstFile) { $firstFile = $sf }
+            } else {
+                $missingShards += ("{0}-{1:D5}-of-{2}.gguf" -f $grp.Prefix, $si, $grp.TotStr)
+            }
+        }
+        $entries += [PSCustomObject]@{
+            RelPath = if ($firstFile) { "models\" + $firstFile.Name } else { "" }
+            DisplayName = $grp.Prefix + ".gguf"
+            TotalBytes = $totBytes
+            Size = Format-FileSize $totBytes
+            Kind = ("分卷 " + $grp.TotNum + " 卷")
+            MissingShards = $missingShards
+        }
+    }
+    $entries = @($entries | Sort-Object DisplayName)
 
     if ($entries.Count -eq 1) {
         $sel = $entries[0]
@@ -1914,23 +2213,51 @@ function Invoke-SelectOrDownloadModel {
         exit 1
     }
 
+    # 下载前预检磁盘空间（抵扣已存在的目标文件与断点文件）
+    $needModelBytes = [int64]0
+    foreach ($pf in $planFiles) {
+        $expB = if ($MODEL_BYTES_MAP.ContainsKey($pf.File)) { $MODEL_BYTES_MAP[$pf.File] } else { [int64]0 }
+        if ($expB -le 0) { continue }
+        $df = Join-Path $modelsDir $pf.File
+        $dp = $df + ".part"
+        if (Test-Path -LiteralPath $df) {
+            $dLen = (Get-Item -LiteralPath $df).Length
+            if ($dLen -eq $expB) { continue }
+        }
+        $pLen = if (Test-Path -LiteralPath $dp) { (Get-Item -LiteralPath $dp).Length } else { [int64]0 }
+        if ($pLen -lt $expB) {
+            $needModelBytes += ($expB - $pLen)
+        }
+    }
+    if ($needModelBytes -gt 0 -and -not (Test-FreeDiskSpace -TargetPath $modelsDir -RequiredBytes $needModelBytes -Label "下载本地模型")) {
+        exit 1
+    }
+
     Write-Host ""
     Write-Msg "step" "开始自动下载模型（中断后重新运行会自动断点续传）..."
     foreach ($pf in $planFiles) {
         $destFinal = Join-Path $modelsDir $pf.File
         $expectedSha = if ($MODEL_SHA256_MAP.ContainsKey($pf.File)) { $MODEL_SHA256_MAP[$pf.File] } else { "" }
+        $expectedBytes = if ($MODEL_BYTES_MAP.ContainsKey($pf.File)) { $MODEL_BYTES_MAP[$pf.File] } else { [int64]0 }
         $manualUrl = "https://modelscope.cn/models/Qwen/" + $pf.Repo + "/resolve/master/" + $pf.File
-        if ((Test-Path -LiteralPath $destFinal) -and ((Get-Item -LiteralPath $destFinal).Length -ge 104857600)) {
-            if ($expectedSha) {
-                $existingOk = Test-FileSha256 -FilePath $destFinal -ExpectedSha256 $expectedSha -Label ($pf.Label + " " + $pf.File) -ManualUrl $manualUrl
-                if ($existingOk) {
-                    Write-Msg "ok" ("已存在且校验通过，跳过：" + $pf.File)
+        if (Test-Path -LiteralPath $destFinal) {
+            $curSize = (Get-Item -LiteralPath $destFinal).Length
+            $sizeMatches = if ($expectedBytes -gt 0) { $curSize -eq $expectedBytes } else { $curSize -ge 104857600 }
+            if ($sizeMatches) {
+                if ($expectedSha) {
+                    $existingOk = Test-FileSha256 -FilePath $destFinal -ExpectedSha256 $expectedSha -Label ($pf.Label + " " + $pf.File) -ManualUrl $manualUrl
+                    if ($existingOk) {
+                        Write-Msg "ok" ("已存在且校验通过，跳过：" + $pf.File)
+                        continue
+                    }
+                    Write-Msg "warn" ("检测到已有模型文件损坏，已删除并重新下载：" + $pf.File)
+                } else {
+                    Write-Msg "ok" ("已存在，跳过：" + $pf.File)
                     continue
                 }
-                Write-Msg "warn" ("检测到已有模型文件损坏，已删除并重新下载：" + $pf.File)
             } else {
-                Write-Msg "ok" ("已存在，跳过：" + $pf.File)
-                continue
+                Write-Msg "warn" ("检测到已有模型文件大小异常（" + (Format-FileSize $curSize) + "），已删除并重新下载：" + $pf.File)
+                Remove-Item -LiteralPath $destFinal -Force -ErrorAction SilentlyContinue
             }
         }
         $destPart = $destFinal + ".part"
@@ -1940,7 +2267,7 @@ function Invoke-SelectOrDownloadModel {
             ("https://huggingface.co/Qwen/" + $pf.Repo + "/resolve/main/" + $pf.File)
         )
         Write-Host ""
-        $ok = Invoke-DownloadWithMirrors -Urls $urls -PartPath $destPart -MinBytes 104857600 -Label ($pf.Label + " " + $pf.File) -ExpectedSha256 $expectedSha -ManualUrl $manualUrl
+        $ok = Invoke-DownloadWithMirrors -Urls $urls -PartPath $destPart -MinBytes 104857600 -ExpectedBytes $expectedBytes -Label ($pf.Label + " " + $pf.File) -ExpectedSha256 $expectedSha -ManualUrl $manualUrl
         if (-not $ok) {
             Write-Host ""
             Write-Msg "err" ("下载或校验失败：" + $pf.File)
@@ -2146,12 +2473,9 @@ function Invoke-ShowReady {
     )
     if (-not $BaseRoot) { $BaseRoot = (Get-Location).Path }
 
-    # 组件状态
-    $miss = 0
-    if (-not (Test-Path -LiteralPath (Join-Path $BaseRoot "bin\llama-server.exe"))) { $miss++ }
-    if (-not (Test-Path -LiteralPath (Join-Path $BaseRoot "web\assets\bge_model_quantized.onnx"))) { $miss++ }
-    if (-not (Test-Path -LiteralPath (Join-Path $BaseRoot "web\assets\ort-wasm-simd.wasm"))) { $miss++ }
-    $compTxt = if ($miss -eq 0) { "完整" } else { "缺 $miss 项" }
+    # 组件状态（复用 Test-RuntimeStatus 快速校验核心文件与精确字节数）
+    $rt = Test-RuntimeStatus -BaseRoot $BaseRoot
+    $compTxt = if ($rt.BadCount -eq 0) { "完整" } else { "缺/异常 $($rt.BadCount) 项" }
 
     # 模型状态
     $modelName = if ($ModelArg) { [System.IO.Path]::GetFileName($ModelArg) } else { "未指定" }

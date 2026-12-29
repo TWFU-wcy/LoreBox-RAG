@@ -1055,19 +1055,35 @@ def sync_knowledge_index():
         try:
             with open(mpath, "r", encoding="utf-8") as f:
                 mf = json.load(f)
-            pid = mf.get("id") or entry_name
-            stats = mf.get("stats", {})
+            if not isinstance(mf, dict):
+                print(_c(f"[提示] 跳过格式异常的知识库 manifest：{entry_name}/manifest.json", "33"))
+                continue
+            kb_file = (mf.get("files") or {}).get("kb", "kb.json")
+            if not os.path.isfile(os.path.join(pdir, kb_file)):
+                print(_c(f"[提示] 知识库 '{entry_name}' 缺少数据文件 {kb_file}，已跳过。", "33"))
+                continue
+            pid = str(mf.get("id") or entry_name).strip() or entry_name
+            if pid in found:
+                new_pid = f"{pid}__{entry_name}"
+                suffix = 2
+                while new_pid in found:
+                    new_pid = f"{pid}__{entry_name}_{suffix}"
+                    suffix += 1
+                print(_c(f"[提示] 检测到重复知识库 ID '{pid}'（目录：{entry_name}），已自动重命名为 '{new_pid}' 避免覆盖。", "33"))
+                pid = new_pid
+            stats = mf.get("stats") if isinstance(mf.get("stats"), dict) else {}
             found[pid] = {
                 "id": pid,
-                "name": mf.get("name", pid),
-                "subtitle": mf.get("subtitle", ""),
-                "icon": mf.get("icon", "📚"),
-                "mode": mf.get("mode", "qa"),
-                "modules": int(stats.get("modules", 0)),
-                "items": int(stats.get("items", 0)),
+                "name": str(mf.get("name") or pid),
+                "subtitle": str(mf.get("subtitle") or ""),
+                "icon": str(mf.get("icon") or "📚"),
+                "mode": str(mf.get("mode") or "qa"),
+                "modules": int(stats.get("modules", 0) or 0),
+                "items": int(stats.get("items", 0) or 0),
                 "path": entry_name,
             }
-        except Exception:
+        except Exception as e:
+            print(_c(f"[提示] 跳过损坏的知识库 manifest '{entry_name}': {e}", "33"))
             continue
 
     ordered = []
