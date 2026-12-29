@@ -552,7 +552,7 @@
   }
 
   function applyFontSize(size, persist) {
-    var nextFs = size === "large" ? "large" : "normal";
+    var nextFs = size === "normal" ? "normal" : "large";
     document.documentElement.setAttribute("data-font-size", nextFs);
     if (fontSizeBtn) {
       var isLarge = nextFs === "large";
@@ -569,8 +569,8 @@
     var saved = "system";
     try { saved = localStorage.getItem(THEME_STORAGE_KEY) || "system"; } catch (e) {}
     applyTheme(saved, false);
-    var savedFs = "normal";
-    try { savedFs = localStorage.getItem(FONT_SIZE_STORAGE_KEY) || "normal"; } catch (e) {}
+    var savedFs = "large";
+    try { savedFs = localStorage.getItem(FONT_SIZE_STORAGE_KEY) || "large"; } catch (e) {}
     applyFontSize(savedFs, false);
   })();
 

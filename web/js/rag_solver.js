@@ -1576,6 +1576,205 @@
       }
       var src = String(md || "").replace(/\r\n/g, "\n");
       var codeBlocks = [];
+      var mathBlocks = [];
+
+      var TEX_SYMBOLS = {
+        "lfloor": "⌊", "rfloor": "⌋", "lceil": "⌈", "rceil": "⌉",
+        "geq": "≥", "ge": "≥", "leq": "≤", "le": "≤",
+        "neq": "≠", "ne": "≠", "approx": "≈", "equiv": "≡", "sim": "∼",
+        "times": "×", "cdot": "·", "div": "÷", "pm": "±", "mp": "∓",
+        "infty": "∞", "sum": "∑", "prod": "∏", "int": "∫",
+        "partial": "∂", "nabla": "∇",
+        "to": "→", "rightarrow": "→", "leftarrow": "←",
+        "Rightarrow": "⇒", "Leftarrow": "⇐", "Leftrightarrow": "⇔",
+        "iff": "⇔", "implies": "⇒",
+        "in": "∈", "notin": "∉", "subset": "⊂", "subseteq": "⊆",
+        "supset": "⊃", "supseteq": "⊇", "cup": "∪", "cap": "∩",
+        "emptyset": "∅", "forall": "∀", "exists": "∃",
+        "neg": "¬", "land": "∧", "lor": "∨", "oplus": "⊕", "otimes": "⊗",
+        "dots": "…", "ldots": "…", "cdots": "…", "mid": "∣",
+        "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ε",
+        "varepsilon": "ε", "zeta": "ζ", "eta": "η", "theta": "θ", "iota": "ι",
+        "kappa": "κ", "lambda": "λ", "mu": "μ", "nu": "ν", "xi": "ξ",
+        "pi": "π", "rho": "ρ", "sigma": "σ", "tau": "τ", "upsilon": "υ",
+        "phi": "φ", "varphi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω",
+        "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ",
+        "Xi": "Ξ", "Pi": "Π", "Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω"
+      };
+
+      function readBraceGroup(str, pos) {
+        while (pos < str.length && (str[pos] === " " || str[pos] === "\t")) pos++;
+        if (pos >= str.length || str[pos] !== "{") return null;
+        var depth = 0;
+        var start = pos + 1;
+        for (var k = pos; k < str.length; k++) {
+          if (str[k] === "\\" && k + 1 < str.length) { k++; continue; }
+          if (str[k] === "{") depth++;
+          else if (str[k] === "}") {
+            depth--;
+            if (depth === 0) return { content: str.slice(start, k), endIdx: k + 1 };
+          }
+        }
+        return null;
+      }
+
+      function texToHtml(rawTex) {
+        var s = String(rawTex || "");
+        var res = "";
+        var pos = 0;
+        while (pos < s.length) {
+          var ch = s[pos];
+          if (ch === "\\") {
+            var nextCh = s[pos + 1];
+            if (nextCh === undefined) { pos++; continue; }
+            if (nextCh === "{" || nextCh === "}" || nextCh === "%" || nextCh === "_" || nextCh === "$" || nextCh === "#") {
+              res += esc(nextCh);
+              pos += 2;
+              continue;
+            }
+            if (nextCh === "&") {
+              res += "&amp;";
+              pos += 2;
+              continue;
+            }
+            if (nextCh === "\\") {
+              res += "<br>";
+              pos += 2;
+              continue;
+            }
+            if (nextCh === "," || nextCh === ";" || nextCh === ":" || nextCh === " " || nextCh === "!") {
+              res += nextCh === "!" ? "" : " ";
+              pos += 2;
+              continue;
+            }
+            if (nextCh === "|") {
+              res += "‖";
+              pos += 2;
+              continue;
+            }
+            var cmdMatch = s.slice(pos + 1).match(/^[a-zA-Z]+/);
+            if (cmdMatch) {
+              var cmd = cmdMatch[0];
+              var afterCmd = pos + 1 + cmd.length;
+              if (cmd === "left" || cmd === "right") {
+                pos = afterCmd;
+                while (pos < s.length && (s[pos] === " " || s[pos] === "\t")) pos++;
+                if (s[pos] === ".") pos++;
+                continue;
+              }
+              if (cmd === "big" || cmd === "Big" || cmd === "bigg" || cmd === "Bigg") {
+                pos = afterCmd;
+                continue;
+              }
+              if (cmd === "quad" || cmd === "qquad") {
+                res += " ";
+                pos = afterCmd;
+                continue;
+              }
+              if (cmd === "frac" || cmd === "dfrac" || cmd === "tfrac") {
+                var numG = readBraceGroup(s, afterCmd);
+                var denG = numG ? readBraceGroup(s, numG.endIdx) : null;
+                if (numG && denG) {
+                  res += '<span class="math-frac"><span class="math-num">' + texToHtml(numG.content) + '</span><span class="math-den">' + texToHtml(denG.content) + '</span></span>';
+                  pos = denG.endIdx;
+                  continue;
+                }
+              }
+              if (cmd === "sqrt") {
+                var optIdx = afterCmd;
+                var idxHtml = "";
+                while (optIdx < s.length && (s[optIdx] === " " || s[optIdx] === "\t")) optIdx++;
+                if (s[optIdx] === "[") {
+                  var closeBr = s.indexOf("]", optIdx + 1);
+                  if (closeBr !== -1) {
+                    idxHtml = "<sup>" + texToHtml(s.slice(optIdx + 1, closeBr)) + "</sup>";
+                    optIdx = closeBr + 1;
+                  }
+                }
+                var radG = readBraceGroup(s, optIdx);
+                if (radG) {
+                  res += '<span class="math-sqrt">' + idxHtml + '√<span class="math-rad">' + texToHtml(radG.content) + '</span></span>';
+                  pos = radG.endIdx;
+                  continue;
+                }
+              }
+              if (cmd === "text" || cmd === "mathrm" || cmd === "textrm" || cmd === "operatorname") {
+                var txtG = readBraceGroup(s, afterCmd);
+                if (txtG) {
+                  res += '<span class="math-text">' + esc(txtG.content) + '</span>';
+                  pos = txtG.endIdx;
+                  continue;
+                }
+              }
+              if (cmd === "mathbf" || cmd === "textbf") {
+                var bfG = readBraceGroup(s, afterCmd);
+                if (bfG) {
+                  res += "<strong>" + texToHtml(bfG.content) + "</strong>";
+                  pos = bfG.endIdx;
+                  continue;
+                }
+              }
+              if (cmd === "mathit" || cmd === "textit") {
+                var itG = readBraceGroup(s, afterCmd);
+                if (itG) {
+                  res += "<em>" + texToHtml(itG.content) + "</em>";
+                  pos = itG.endIdx;
+                  continue;
+                }
+              }
+              if (Object.prototype.hasOwnProperty.call(TEX_SYMBOLS, cmd)) {
+                res += TEX_SYMBOLS[cmd];
+                pos = afterCmd;
+                continue;
+              }
+              // 未知命令：保留符号名避免生硬反斜杠
+              res += esc(cmd);
+              pos = afterCmd;
+              continue;
+            }
+            pos++;
+            continue;
+          }
+          if (ch === "^" || ch === "_") {
+            var tag = ch === "^" ? "sup" : "sub";
+            var grp = readBraceGroup(s, pos + 1);
+            if (grp) {
+              res += "<" + tag + ">" + texToHtml(grp.content) + "</" + tag + ">";
+              pos = grp.endIdx;
+              continue;
+            }
+            if (pos + 1 < s.length && s[pos + 1] !== " ") {
+              res += "<" + tag + ">" + esc(s[pos + 1]) + "</" + tag + ">";
+              pos += 2;
+              continue;
+            }
+            res += esc(ch);
+            pos++;
+            continue;
+          }
+          if (ch === "{") {
+            var plainG = readBraceGroup(s, pos);
+            if (plainG) {
+              res += texToHtml(plainG.content);
+              pos = plainG.endIdx;
+              continue;
+            }
+            pos++;
+            continue;
+          }
+          if (ch === "}") {
+            pos++;
+            continue;
+          }
+          res += esc(ch);
+          pos++;
+        }
+        return res;
+      }
+
+      function renderMathTex(rawTex) {
+        return texToHtml(String(rawTex || "").trim());
+      }
 
       // 已闭合代码块（容忍语言标识后的尾随空格/制表符）
       src = src.replace(/```([a-zA-Z0-9_-]*)[ \t]*\n([\s\S]*?)```/g, function (_, lang, code) {
@@ -1592,18 +1791,60 @@
         return "\n\u0000CODE" + idx + "\u0000\n";
       });
 
+      // 块级 LaTeX 公式 \[ ... \] 与 $$ ... $$（在代码块提取之后执行，避免误伤代码）
+      src = src.replace(/\\\[([\s\S]*?)\\\]/g, function (_, tex) {
+        var idx = mathBlocks.length;
+        mathBlocks.push('<div class="md-math-block">' + renderMathTex(tex) + '</div>');
+        return "\n\u0000MATHB" + idx + "\u0000\n";
+      });
+      src = src.replace(/\$\$([\s\S]*?)\$\$/g, function (_, tex) {
+        var idx = mathBlocks.length;
+        mathBlocks.push('<div class="md-math-block">' + renderMathTex(tex) + '</div>');
+        return "\n\u0000MATHB" + idx + "\u0000\n";
+      });
+
       function renderInline(line) {
-        var s = esc(line);
+        var icodes = [];
+        var imaths = [];
+        var rawLine = String(line || "");
+        // 1) 先提取行内代码，防止误伤其中的反斜杠与 $
+        rawLine = rawLine.replace(/`([^`\n]+)`/g, function (_, code) {
+          var idx = icodes.length;
+          icodes.push('<code class="ai-inline">' + esc(code) + '</code>');
+          return "\u0000ICODE" + idx + "\u0000";
+        });
+        // 2) 提取行内公式 \( ... \)
+        rawLine = rawLine.replace(/\\\(([^\n]*?)\\\)/g, function (_, tex) {
+          var idx = imaths.length;
+          imaths.push('<span class="md-math-inline">' + renderMathTex(tex) + '</span>');
+          return "\u0000MATHI" + idx + "\u0000";
+        });
+        // 3) 保守提取行内 $...$（要求无首尾空格且含 LaTeX 命令、运算符或单字母变量，不误伤金额如 $100）
+        rawLine = rawLine.replace(/\$(?!\s)([^$\n]+?)(?<!\s)\$/g, function (whole, tex) {
+          if (/\\[a-zA-Z]+|[=<>+\-*/^_]/.test(tex) || /^[A-Za-z]$/.test(tex)) {
+            var idx = imaths.length;
+            imaths.push('<span class="md-math-inline">' + renderMathTex(tex) + '</span>');
+            return "\u0000MATHI" + idx + "\u0000";
+          }
+          return whole;
+        });
+
+        var s = esc(rawLine);
         s = s.replace(/\*\*([^*\n]+)\*\*/g, function (_, inner) {
           if (inner.indexOf("【结论】") !== -1) return '<span class="ai-verdict">' + inner + '</span>';
           return "<strong>" + inner + "</strong>";
         });
-        s = s.replace(/`([^`\n]+)`/g, '<code class="ai-inline">$1</code>');
         s = s.replace(/\[证据(\d+)\]/g, function (whole, numStr) {
           if (isCiteValid(numStr)) {
             return '<button type="button" class="ai-cite" data-ev-num="' + numStr + '">证据' + numStr + '</button>';
           }
           return '<span class="ai-cite-invalid" title="未找到对应编号的参考证据">' + whole + '</span>';
+        });
+        s = s.replace(/\u0000MATHI(\d+)\u0000/g, function (_, idx) {
+          return imaths[parseInt(idx, 10)] || "";
+        });
+        s = s.replace(/\u0000ICODE(\d+)\u0000/g, function (_, idx) {
+          return icodes[parseInt(idx, 10)] || "";
         });
         return s;
       }
@@ -1619,7 +1860,7 @@
           while (prevIdx >= 0 && !mergedLines[prevIdx].trim()) prevIdx--;
           if (prevIdx >= 0) {
             var prevTr = mergedLines[prevIdx].trim();
-            var isBlockBoundary = /^\u0000CODE\d+\u0000$/.test(prevTr) || /^\|?[\s:-]+\|[\s|:-]*$/.test(prevTr);
+            var isBlockBoundary = /^\u0000(?:CODE|MATHB)\d+\u0000$/.test(prevTr) || /^\|?[\s:-]+\|[\s|:-]*$/.test(prevTr);
             if (!isBlockBoundary) {
               mergedLines[prevIdx] = mergedLines[prevIdx].replace(/\s+$/, "") + " " + curTr;
               continue;
@@ -1651,6 +1892,12 @@
         if (codeMatch) {
           closeLists();
           out.push(codeBlocks[parseInt(codeMatch[1], 10)] || "");
+          continue;
+        }
+        var mathBlockMatch = trimmed.match(/^\u0000MATHB(\d+)\u0000$/);
+        if (mathBlockMatch) {
+          closeLists();
+          out.push(mathBlocks[parseInt(mathBlockMatch[1], 10)] || "");
           continue;
         }
         // Markdown 表格检测
@@ -1696,15 +1943,17 @@
           continue;
         }
         closeLists();
-        // 【结论】独立段落渲染为浅色底纹摘要卡片（保留 ai-verdict 类名）
-        var concMatch = trimmed.match(/^(?:\*\*)?【结论】[：:\s]*([\s\S]+)$/);
+        // 【结论】独立段落渲染为浅色底纹摘要卡片（兼容 **【结论】** 文本 / **【结论】文本**，保留 ai-verdict 类名）
+        var concMatch = trimmed.match(/^(?:\*\*)?【结论】(?:\*\*)?[：:\s]*([\s\S]+)$/);
         if (concMatch) {
-          var concText = concMatch[1].trim().replace(/\*\*\s*$/, "").trim();
+          var concText = concMatch[1].trim();
           var concTailCites = "";
           var trailMatch = concText.match(/^(.*?)\*\*((?:\s*\[证据\d+\])+)$/);
           if (trailMatch) {
             concText = trailMatch[1].trim();
             concTailCites = " " + trailMatch[2].trim();
+          } else {
+            concText = concText.replace(/\*\*\s*$/, "").trim();
           }
           out.push(
             '<div class="ai-conclusion-card ai-verdict">' +

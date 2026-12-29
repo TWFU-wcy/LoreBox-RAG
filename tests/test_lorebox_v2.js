@@ -1415,9 +1415,12 @@ console.log("[ALL 12 LOREBOX TESTS PASSED]");
     mqlListeners.forEach((fn) => fn({ matches: false }));
     assert(docEl.getAttribute("data-theme") === "light", "system theme must react when OS switches to light");
 
-    // font size toggle persists
+    // default font size is large; clicking toggles to normal and back to large
+    assert(docEl.getAttribute("data-font-size") === "large", `default font size must be large, got ${docEl.getAttribute("data-font-size")}`);
     els.fontSizeBtn.dispatchEvent({ type: "click" });
-    assert(docEl.getAttribute("data-font-size") === "large" && storage.lorebox_font_size === "large", "font size toggle must set & persist large");
+    assert(docEl.getAttribute("data-font-size") === "normal" && storage.lorebox_font_size === "normal", "first click must switch & persist normal");
+    els.fontSizeBtn.dispatchEvent({ type: "click" });
+    assert(docEl.getAttribute("data-font-size") === "large" && storage.lorebox_font_size === "large", "second click must switch back & persist large");
 
     // ArrowUp / ArrowDown prompt history
     els.promptInput.value = "";
@@ -1441,6 +1444,43 @@ console.log("[ALL 12 LOREBOX TESTS PASSED]");
   }
 
   console.log("[ALL 40 LOREBOX TESTS PASSED]");
+
+  // 41. offline LaTeX math rendering, conclusion ** cleanup, topbar new-chat placement & index.html size
+  {
+    const mathMd = [
+      "**【结论】** FISCO BCOS 4节点 PBFT 最多允许 1 个节点故障。",
+      "",
+      "代入公式：",
+      "\\[ 4 \\geq 3f + 1 \\]",
+      "解得：",
+      "\\[ f = \\left\\lfloor \\frac{4-1}{3} \\right\\rfloor = 1 \\]",
+      "",
+      "行内公式：\\(N \\geq 3f + 1\\)，价格 $100 不应误渲染。",
+      "",
+      "```tex",
+      "\\[ code_unchanged \\]",
+      "```"
+    ].join("\n");
+    const mathHtml = solver.renderMarkdownSafe(mathMd, { maxEvidenceNum: 3 });
+    assert(mathHtml.includes("ai-conclusion-card") && !mathHtml.includes("** FISCO"), `conclusion card must strip stray **: ${mathHtml}`);
+    assert(mathHtml.includes("md-math-block") && mathHtml.includes("≥") && mathHtml.includes("⌊") && mathHtml.includes("⌋") && mathHtml.includes("math-frac"), `block math must render symbols & fraction: ${mathHtml}`);
+    assert(!mathHtml.includes("\\geq") && !mathHtml.includes("\\frac") && !mathHtml.includes("\\left\\lfloor"), "raw LaTeX commands must not remain in rendered math");
+    assert(mathHtml.includes("md-math-inline") && mathHtml.includes("$100"), "inline math renders while $100 price stays plain text");
+    assert(mathHtml.includes("\\[ code_unchanged \\]"), "math inside fenced code block must remain untouched");
+
+    const idxHtml = fs.readFileSync(path.join(BASE, "web", "index.html"), "utf8");
+    const idxBytes = Buffer.byteLength(idxHtml, "utf8");
+    assert(idxBytes < 15000, `web/index.html must stay <15000 bytes (got ${idxBytes})`);
+    const topLeftStart = idxHtml.indexOf('class="topbar-left"');
+    const topRightStart = idxHtml.indexOf('class="topbar-right"');
+    const toolbarStart = idxHtml.indexOf('class="composer-toolbar"');
+    const clearBtnPos = idxHtml.indexOf('id="clearChatBtn"');
+    assert(clearBtnPos > topLeftStart && clearBtnPos < topRightStart && clearBtnPos < toolbarStart, "clearChatBtn must sit in .topbar-left, not in .composer-toolbar");
+    assert(idxHtml.includes('fs="large"'), "inline head script must default font size to large");
+    console.log(`[OK] 41. offline LaTeX math, conclusion ** fix, topbar new-chat & default large font (${idxBytes} bytes)`);
+  }
+
+  console.log("[ALL 41 LOREBOX TESTS PASSED]");
 })().catch((err) => {
   console.error("[FAIL]", err);
   process.exit(1);
