@@ -83,6 +83,8 @@ $LLAMA_CORE_MANIFEST    = [ordered]@{
 }
 $LLAMA_CORE_FILES       = @($LLAMA_CORE_MANIFEST.Keys)
 $DISK_SAFETY_MARGIN     = [int64](256 * 1024 * 1024)
+$MIN_TUI_WIDTH          = 60
+$MIN_TUI_HEIGHT         = 12
 
 # 推荐模型官方 SHA-256 与精确字节数（来源：魔搭 ModelScope 官方仓库，经 hf-mirror 交叉验证）
 $MODEL_SHA256_MAP = @{
@@ -100,22 +102,22 @@ $MODEL_BYTES_MAP = @{
 $MODEL_META_MAP = @{
     "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf" = @{
         Repo = "Qwen2.5-7B-Instruct-GGUF"; Label = "7B 分卷 1/2"; Tier = "7b"
-        Note = "主力档，建议 8GB 显存独显或 16GB 内存，正确率最高"
+        Note = "主力档，需 6GB+ 显存独显（推荐 8GB）且 12GB+ 内存（推荐 16GB），正确率最高"
         NonCommercial = $false
     }
     "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf" = @{
         Repo = "Qwen2.5-7B-Instruct-GGUF"; Label = "7B 分卷 2/2"; Tier = "7b"
-        Note = "主力档，建议 8GB 显存独显或 16GB 内存，正确率最高"
+        Note = "主力档，需 6GB+ 显存独显（推荐 8GB）且 12GB+ 内存（推荐 16GB），正确率最高"
         NonCommercial = $false
     }
     "qwen2.5-3b-instruct-q4_k_m.gguf" = @{
         Repo = "Qwen2.5-3B-Instruct-GGUF"; Label = "3B 单文件"; Tier = "3b"
-        Note = "均衡档，8GB 内存或核显优先推荐，正确率明显好于 1.5B（非商用研究许可）"
+        Note = "均衡档，8GB+ 内存的核显、纯 CPU 或 4GB 独显优先推荐，正确率明显好于 1.5B（非商用研究许可）"
         NonCommercial = $true
     }
     "qwen2.5-1.5b-instruct-q4_k_m.gguf" = @{
         Repo = "Qwen2.5-1.5B-Instruct-GGUF"; Label = "1.5B 单文件"; Tier = "1.5b"
-        Note = "保底档，4GB 内存、纯 CPU 即可运行，老办公本可用"
+        Note = "保底档，内存不足 8GB（如 4GB 老办公本）纯 CPU 可用"
         NonCommercial = $false
     }
 }
@@ -337,6 +339,16 @@ public static class LoreBoxConsole
         }
     }
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+
+    private const uint MOVEFILE_REPLACE_EXISTING = 0x1;
+
+    public static bool AtomicReplaceFile(string srcPath, string dstPath)
+    {
+        return MoveFileExW(srcPath, dstPath, MOVEFILE_REPLACE_EXISTING);
+    }
+
     public static bool BeginTui()
     {
         if (!IsInteractive()) return false;
@@ -353,7 +365,12 @@ public static class LoreBoxConsole
         newMode &= ~ENABLE_LINE_INPUT;
         newMode &= ~ENABLE_ECHO_INPUT;
         newMode |= ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT | ENABLE_WINDOW_INPUT;
-        SetConsoleMode(hIn, newMode);
+        if (!SetConsoleMode(hIn, newMode))
+        {
+            SetConsoleMode(hIn, _savedInMode);
+            _hasSavedIn = false;
+            return false;
+        }
         FlushConsoleInputBuffer(hIn);
 
         CONSOLE_CURSOR_INFO cur;
@@ -404,6 +421,18 @@ public static class LoreBoxConsole
         if (GetConsoleScreenBufferInfo(hOut, out info))
         {
             return info.dwSize.X;
+        }
+        return 80;
+    }
+
+    public static int GetWindowWidth()
+    {
+        IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+        CONSOLE_SCREEN_BUFFER_INFO info;
+        if (GetConsoleScreenBufferInfo(hOut, out info))
+        {
+            int w = info.srWindow.Right - info.srWindow.Left + 1;
+            if (w >= 20) return w;
         }
         return 80;
     }
@@ -666,6 +695,164 @@ function Clear-TuiBlock {
     [LoreBoxConsole]::SetCursorPos(0, $AnchorY)
 }
 
+function Enter-FileLock {
+    param([string]$LockPath, [int]$TimeoutMs = 0)
+    $parent = Split-Path -Parent $LockPath
+    if ($parent -and -not (Test-Path -LiteralPath $parent)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    $deadline = [DateTime]::UtcNow.AddMilliseconds([math]::Max(0, $TimeoutMs))
+    while ($true) {
+        try {
+            $fs = [System.IO.File]::Open($LockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+            try {
+                $pidBytes = [System.Text.Encoding]::ASCII.GetBytes("$PID`n")
+                $fs.SetLength(0)
+                $fs.Write($pidBytes, 0, $pidBytes.Length)
+                $fs.Flush()
+            } catch {}
+            return [PSCustomObject]@{ Stream = $fs; Path = $LockPath }
+        } catch [System.IO.IOException] {
+            if ([DateTime]::UtcNow -ge $deadline) {
+                return $null
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+}
+
+function Exit-FileLock {
+    param($LockObj)
+    if (-not $LockObj) { return }
+    try {
+        if ($LockObj.Stream) { $LockObj.Stream.Dispose() }
+    } catch {}
+    try {
+        if ($LockObj.Path -and (Test-Path -LiteralPath $LockObj.Path)) {
+            Remove-Item -LiteralPath $LockObj.Path -Force -ErrorAction SilentlyContinue
+        }
+    } catch {}
+}
+
+function Move-FileAtomic {
+    param([string]$SourcePath, [string]$DestPath)
+    try {
+        Initialize-LoreBoxNative
+        if ([LoreBoxConsole]::AtomicReplaceFile($SourcePath, $DestPath)) {
+            return
+        }
+    } catch {}
+    Move-Item -LiteralPath $SourcePath -Destination $DestPath -Force
+}
+
+function Invoke-TextConfirmFallback {
+    param(
+        [string]$Prompt,
+        [string]$YesText = "是，立即继续",
+        [string]$NoText = "否，跳过",
+        [switch]$DefaultToNo
+    )
+    $hint = if ($DefaultToNo) { "[y/N] (直接回车=否)" } else { "[Y/n] (直接回车=是)" }
+    while ($true) {
+        $ans = Read-Host ($Prompt + " " + $hint)
+        if ($null -eq $ans) { return $false }
+        $trimmed = $ans.Trim()
+        if (-not $trimmed) { return (-not $DefaultToNo) }
+        $low = $trimmed.ToLower()
+        if ($low -in @("y", "yes")) { return $true }
+        if ($low -in @("n", "no")) { return $false }
+        Write-Msg "warn" "请输入 y 或 n（直接回车使用默认值）。"
+    }
+}
+
+function Invoke-TextSelectFallback {
+    param(
+        [string]$Title = "",
+        [string]$SubTitle = "",
+        [array]$Headers = @(),
+        [array]$Items = @(),
+        [int]$DefaultIndex = 0
+    )
+    $sep = "-" * 72
+    $hasHeaders = ($Headers -and $Headers.Count -gt 0)
+    Write-Host ""
+    if ($Title) { Write-Line ("  " + $Title) "White" }
+    if ($SubTitle) { Write-Line ("  " + $SubTitle) "DarkGray" }
+    Write-Line $sep "Cyan"
+    if ($hasHeaders) {
+        $hdr = "  " + (Format-PadRightWidth "编号" 6)
+        foreach ($h in $Headers) {
+            $cell = if ($h.Align -eq "right") { Format-PadLeftWidth $h.Label $h.Width } else { Format-PadRightWidth $h.Label $h.Width }
+            $hdr += $cell + "  "
+        }
+        Write-Line $hdr "DarkGray"
+    }
+    for ($i = 0; $i -lt $Items.Count; $i++) {
+        $it = $Items[$i]
+        $numTag = Format-PadRightWidth ("[" + ($i + 1) + "]") 6
+        $row = "  " + $numTag
+        if ($hasHeaders) {
+            for ($c = 0; $c -lt $Headers.Count; $c++) {
+                $h = $Headers[$c]
+                $val = if ($it.Cells -and $c -lt $it.Cells.Count) { [string]$it.Cells[$c] } else { "" }
+                $cell = if ($h.Align -eq "right") { Format-PadLeftWidth $val $h.Width } else { Format-PadRightWidth $val $h.Width }
+                $row += $cell + "  "
+            }
+        } else {
+            $row += [string]$it.Label
+        }
+        if ($it.Badge) { $row += " " + $it.Badge }
+        $col = if ($it.Color) { $it.Color } else { "White" }
+        Write-Line $row $col
+        if ($it.Note) { Write-Line ("        " + $it.Note) "DarkGray" }
+    }
+    Write-Line $sep "Cyan"
+    while ($true) {
+        $pickRaw = Read-Host ("请输入编号 1-" + $Items.Count + " [直接回车默认选 " + ($DefaultIndex + 1) + "，输入 0/q 取消]")
+        if ($null -eq $pickRaw) { return -1 }
+        $trimmed = $pickRaw.Trim()
+        if (-not $trimmed) {
+            if ($Items[$DefaultIndex].Disabled) {
+                Write-Msg "warn" "默认推荐项不可用，请手动输入其他可用编号（或 0/q 取消）。"
+                continue
+            }
+            return $DefaultIndex
+        }
+        if ($trimmed.ToLower() -in @("0", "q", "quit", "exit")) {
+            return -1
+        }
+        $parsed = 0
+        if ([int]::TryParse($trimmed, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le $Items.Count) {
+            $candIdx = $parsed - 1
+            if ($Items[$candIdx].Disabled) {
+                Write-Msg "warn" ("选项 [" + $parsed + "] 不完整或不可用，请选择其他编号。")
+                continue
+            }
+            return $candIdx
+        }
+        Write-Msg "warn" ("无效编号：" + $trimmed + "（请输入 1-" + $Items.Count + " 之间的数字，或直接回车 / 输入 0 取消）")
+    }
+}
+
+function Get-ScaledHeaders {
+    param([array]$Headers, [int]$LineWidth)
+    if (-not $Headers -or $Headers.Count -eq 0) { return @() }
+    $overhead = 2 + 6 + ($Headers.Count * 2) + 4
+    $avail = [math]::Max($Headers.Count * 6, $LineWidth - $overhead)
+    $total = 0
+    foreach ($h in $Headers) { $total += [int]$h.Width }
+    if ($total -le $avail) { return $Headers }
+    $scaled = @()
+    $used = 0
+    for ($i = 0; $i -lt $Headers.Count; $i++) {
+        $h = $Headers[$i]
+        $nw = if ($i -eq ($Headers.Count - 1)) { [math]::Max(6, $avail - $used) } else { [math]::Max(6, [int][math]::Floor([int]$h.Width * $avail / $total)) }
+        $scaled += @{ Label = $h.Label; Width = $nw; Align = $h.Align }
+        $used += $nw
+    }
+    return $scaled
+}
+
 function Invoke-TuiConfirm {
     param(
         [string]$Prompt,
@@ -676,23 +863,22 @@ function Invoke-TuiConfirm {
     $canTui = $false
     try {
         Initialize-LoreBoxNative
-        $canTui = [LoreBoxConsole]::IsInteractive()
+        $canTui = [LoreBoxConsole]::IsInteractive() -and ([LoreBoxConsole]::GetWindowWidth() -ge $MIN_TUI_WIDTH) -and ([LoreBoxConsole]::GetWindowHeight() -ge $MIN_TUI_HEIGHT)
     } catch {
         $canTui = $false
     }
 
     if (-not $canTui) {
-        $hint = if ($DefaultToNo) { "[y/N] (直接回车=否)" } else { "[Y/n] (直接回车=是)" }
-        $ans = Read-Host ($Prompt + " " + $hint)
-        if (-not $ans -or -not $ans.Trim()) { return (-not $DefaultToNo) }
-        $low = $ans.Trim().ToLower()
-        return ($low -in @("y", "yes"))
+        return (Invoke-TextConfirmFallback -Prompt $Prompt -YesText $YesText -NoText $NoText -DefaultToNo:$DefaultToNo)
+    }
+
+    if (-not [LoreBoxConsole]::BeginTui()) {
+        Write-Msg "warn" "终端交互模式启动失败，已回退为文本确认输入。"
+        return (Invoke-TextConfirmFallback -Prompt $Prompt -YesText $YesText -NoText $NoText -DefaultToNo:$DefaultToNo)
     }
 
     $selectedYes = -not $DefaultToNo
-    $yesBtn = "[ > " + $YesText + " (Y) ]"
-    $noBtn  = "[   " + $NoText + " (N) ]"
-    $lineWidth = 72
+    $lineWidth = [math]::Min(72, [math]::Max($MIN_TUI_WIDTH - 1, [LoreBoxConsole]::GetWindowWidth() - 1))
     $menuHeight = 4
     if ($Prompt) { $menuHeight = 5 }
 
@@ -702,12 +888,8 @@ function Invoke-TuiConfirm {
 
     $btnRowOffset = if ($Prompt) { 1 } else { 0 }
     $result = -not $DefaultToNo
+    $fallbackText = $false
 
-    if (-not [LoreBoxConsole]::BeginTui()) {
-        $ans = Read-Host ($Prompt + " [Y/n]")
-        if (-not $ans -or -not $ans.Trim()) { return (-not $DefaultToNo) }
-        return ($ans.Trim().ToLower() -in @("y", "yes"))
-    }
     try {
         while ($true) {
             [LoreBoxConsole]::SetCursorPos(0, $anchorY)
@@ -715,7 +897,7 @@ function Invoke-TuiConfirm {
             $nLabel = if (-not $selectedYes) { "[ > " + $NoText + " (N) ]" } else { "[   " + $NoText + " (N) ]" }
             $yW = Get-DisplayWidth $yLabel
             $nW = Get-DisplayWidth $nLabel
-            $gap = 4
+            $gap = if ((2 + $yW + 4 + $nW) -le $lineWidth) { 4 } else { 1 }
             $prefix = "  "
             $yesX1 = 2
             $yesX2 = $yesX1 + $yW - 1
@@ -744,6 +926,16 @@ function Invoke-TuiConfirm {
             Write-PadLine -Text "  操作: 左右/上下切换  |  回车/左键 确认  |  Y/N 快捷选择  |  Esc 取消" -Width $lineWidth -ForegroundColor DarkGray
 
             $ev = [LoreBoxConsole]::ReadEvent()
+            if ($ev.Kind -eq "Resize") {
+                $newW = [LoreBoxConsole]::GetWindowWidth()
+                if ($newW -lt $MIN_TUI_WIDTH) {
+                    $fallbackText = $true
+                    break
+                }
+                $lineWidth = [math]::Min(72, [math]::Max($MIN_TUI_WIDTH - 1, $newW - 1))
+                Clear-TuiBlock -AnchorY $anchorY -LineCount $menuHeight -Width $lineWidth
+                continue
+            }
             if ($ev.Kind -eq "Key") {
                 if ($ev.Ctrl -and ($ev.Vk -eq 67)) {
                     $result = $false
@@ -781,6 +973,10 @@ function Invoke-TuiConfirm {
     }
 
     Clear-TuiBlock -AnchorY $anchorY -LineCount $menuHeight -Width $lineWidth
+    if ($fallbackText) {
+        Write-Msg "warn" "终端窗口过窄，已回退为文本确认输入。"
+        return (Invoke-TextConfirmFallback -Prompt $Prompt -YesText $YesText -NoText $NoText -DefaultToNo:$DefaultToNo)
+    }
     if ($Prompt) {
         $chosenText = if ($result) { $YesText } else { $NoText }
         $chosenColor = if ($result) { "Green" } else { "Yellow" }
@@ -805,78 +1001,30 @@ function Invoke-TuiSelect {
     $canTui = $false
     try {
         Initialize-LoreBoxNative
-        $canTui = [LoreBoxConsole]::IsInteractive()
+        $canTui = [LoreBoxConsole]::IsInteractive() -and ([LoreBoxConsole]::GetWindowWidth() -ge $MIN_TUI_WIDTH) -and ([LoreBoxConsole]::GetWindowHeight() -ge $MIN_TUI_HEIGHT)
     } catch {
         $canTui = $false
     }
 
-    $lineWidth = 78
-    $sep = "-" * 72
     $hasHeaders = ($Headers -and $Headers.Count -gt 0)
 
-    # 非交互环境回退：使用对齐表格 + Read-Host
+    # 非交互或窄窗口回退：使用对齐表格 + 编号输入
     if (-not $canTui) {
-        Write-Host ""
-        if ($Title) { Write-Line ("  " + $Title) "White" }
-        if ($SubTitle) { Write-Line ("  " + $SubTitle) "DarkGray" }
-        Write-Line $sep "Cyan"
-        if ($hasHeaders) {
-            $hdr = "  " + (Format-PadRightWidth "编号" 6)
-            foreach ($h in $Headers) {
-                $cell = if ($h.Align -eq "right") { Format-PadLeftWidth $h.Label $h.Width } else { Format-PadRightWidth $h.Label $h.Width }
-                $hdr += $cell + "  "
-            }
-            Write-Line $hdr "DarkGray"
-        }
-        for ($i = 0; $i -lt $Items.Count; $i++) {
-            $it = $Items[$i]
-            $numTag = Format-PadRightWidth ("[" + ($i + 1) + "]") 6
-            $row = "  " + $numTag
-            if ($hasHeaders) {
-                for ($c = 0; $c -lt $Headers.Count; $c++) {
-                    $h = $Headers[$c]
-                    $val = if ($it.Cells -and $c -lt $it.Cells.Count) { [string]$it.Cells[$c] } else { "" }
-                    $cell = if ($h.Align -eq "right") { Format-PadLeftWidth $val $h.Width } else { Format-PadRightWidth $val $h.Width }
-                    $row += $cell + "  "
-                }
-            } else {
-                $row += [string]$it.Label
-            }
-            if ($it.Badge) { $row += " " + $it.Badge }
-            $col = if ($it.Color) { $it.Color } else { "White" }
-            Write-Line $row $col
-            if ($it.Note) { Write-Line ("        " + $it.Note) "DarkGray" }
-        }
-        Write-Line $sep "Cyan"
-        while ($true) {
-            $pickRaw = Read-Host ("请输入编号 1-" + $Items.Count + " [直接回车默认选 " + ($DefaultIndex + 1) + "，输入 0/q 取消]")
-            if ($null -eq $pickRaw) { return -1 }
-            $trimmed = $pickRaw.Trim()
-            if (-not $trimmed) {
-                if ($Items[$DefaultIndex].Disabled) {
-                    Write-Msg "warn" "默认推荐项不可用，请手动输入其他可用编号（或 0/q 取消）。"
-                    continue
-                }
-                return $DefaultIndex
-            }
-            if ($trimmed.ToLower() -in @("0", "q", "quit", "exit")) {
-                return -1
-            }
-            $parsed = 0
-            if ([int]::TryParse($trimmed, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le $Items.Count) {
-                $candIdx = $parsed - 1
-                if ($Items[$candIdx].Disabled) {
-                    Write-Msg "warn" ("选项 [" + $parsed + "] 不完整或不可用，请选择其他编号。")
-                    continue
-                }
-                return $candIdx
-            }
-            Write-Msg "warn" ("无效编号：" + $trimmed + "（请输入 1-" + $Items.Count + " 之间的数字，或直接回车 / 输入 0 取消）")
-        }
+        return (Invoke-TextSelectFallback -Title $Title -SubTitle $SubTitle -Headers $Headers -Items $Items -DefaultIndex $DefaultIndex)
     }
 
-    # 交互式视口计算（支持超过窗口高度时滚动显示）
+    if (-not [LoreBoxConsole]::BeginTui()) {
+        Write-Msg "warn" "终端交互模式启动失败，已回退为编号输入模式。"
+        return (Invoke-TextSelectFallback -Title $Title -SubTitle $SubTitle -Headers $Headers -Items $Items -DefaultIndex $DefaultIndex)
+    }
+
+    # 动态宽度与视口计算（避免窄窗口折行导致鼠标坐标错位）
+    $winW = [LoreBoxConsole]::GetWindowWidth()
     $winH = [LoreBoxConsole]::GetWindowHeight()
+    $lineWidth = [math]::Min(78, [math]::Max($MIN_TUI_WIDTH - 1, $winW - 1))
+    $sep = "-" * [math]::Min(72, $lineWidth)
+    $effHeaders = if ($hasHeaders) { Get-ScaledHeaders -Headers $Headers -LineWidth $lineWidth } else { @() }
+
     $headerLines = 1
     if ($Title) { $headerLines++ }
     if ($SubTitle) { $headerLines++ }
@@ -906,17 +1054,15 @@ function Invoke-TuiSelect {
     $cancBtnText = if ($CancelLabel) { "[ " + $CancelLabel + " (Esc) ]" } else { "" }
     $confW = Get-DisplayWidth $confBtnText
     $cancW = Get-DisplayWidth $cancBtnText
+    $gap = if ($cancBtnText -and (2 + $confW + 4 + $cancW) -gt $lineWidth) { 1 } else { 4 }
     $confX1 = 2
     $confX2 = $confX1 + $confW - 1
-    $gap = 4
     $cancX1 = $confX2 + 1 + $gap
     $cancX2 = $cancX1 + $cancW - 1
     $btnRowOffset = $headerLines + $listAreaLines + 1
 
     $result = -1
-    if (-not [LoreBoxConsole]::BeginTui()) {
-        return $DefaultIndex
-    }
+    $fallbackText = $false
     try {
         while ($true) {
             if ($sel -lt $scrollOff) { $scrollOff = $sel }
@@ -933,7 +1079,7 @@ function Invoke-TuiSelect {
 
             if ($hasHeaders) {
                 $hdr = "  " + (Format-PadRightWidth "选择" 6)
-                foreach ($h in $Headers) {
+                foreach ($h in $effHeaders) {
                     $cell = if ($h.Align -eq "right") { Format-PadLeftWidth $h.Label $h.Width } else { Format-PadRightWidth $h.Label $h.Width }
                     $hdr += $cell + "  "
                 }
@@ -950,8 +1096,8 @@ function Invoke-TuiSelect {
                 $marker = if ($i -eq $sel) { "> (*) " } else { "  ( ) " }
                 $body = ""
                 if ($hasHeaders) {
-                    for ($c = 0; $c -lt $Headers.Count; $c++) {
-                        $h = $Headers[$c]
+                    for ($c = 0; $c -lt $effHeaders.Count; $c++) {
+                        $h = $effHeaders[$c]
                         $val = if ($it.Cells -and $c -lt $it.Cells.Count) { [string]$it.Cells[$c] } else { "" }
                         $cell = if ($h.Align -eq "right") { Format-PadLeftWidth $val $h.Width } else { Format-PadRightWidth $val $h.Width }
                         $body += $cell + "  "
@@ -1018,6 +1164,21 @@ function Invoke-TuiSelect {
             }
 
             $ev = [LoreBoxConsole]::ReadEvent()
+            if ($ev.Kind -eq "Resize") {
+                $newW = [LoreBoxConsole]::GetWindowWidth()
+                if ($newW -lt $MIN_TUI_WIDTH) {
+                    $fallbackText = $true
+                    break
+                }
+                $lineWidth = [math]::Min(78, [math]::Max($MIN_TUI_WIDTH - 1, $newW - 1))
+                $sep = "-" * [math]::Min(72, $lineWidth)
+                $effHeaders = if ($hasHeaders) { Get-ScaledHeaders -Headers $Headers -LineWidth $lineWidth } else { @() }
+                $gap = if ($cancBtnText -and (2 + $confW + 4 + $cancW) -gt $lineWidth) { 1 } else { 4 }
+                $cancX1 = $confX2 + 1 + $gap
+                $cancX2 = $cancX1 + $cancW - 1
+                Clear-TuiBlock -AnchorY $anchorY -LineCount $totalLines -Width $lineWidth
+                continue
+            }
             if ($ev.Kind -eq "Key") {
                 if ($ev.Ctrl -and $ev.Vk -eq 67) {
                     $result = -1
@@ -1122,6 +1283,10 @@ function Invoke-TuiSelect {
     }
 
     Clear-TuiBlock -AnchorY $anchorY -LineCount $totalLines -Width $lineWidth
+    if ($fallbackText) {
+        Write-Msg "warn" "终端窗口过窄，已回退为编号输入模式。"
+        return (Invoke-TextSelectFallback -Title $Title -SubTitle $SubTitle -Headers $Headers -Items $Items -DefaultIndex $DefaultIndex)
+    }
     if ($result -ge 0) {
         $chosen = $Items[$result]
         $chosenSummary = if ($chosen.Summary) { $chosen.Summary } elseif ($chosen.Label) { $chosen.Label } elseif ($chosen.Cells) { $chosen.Cells[0] } else { "选项 $($result + 1)" }
@@ -1289,45 +1454,183 @@ function Get-GpuInfo {
     return $res
 }
 
+function Write-CfgLines {
+    param([string]$Path, [string[]]$Lines)
+    if (-not $Path) { return }
+    [System.IO.File]::WriteAllLines($Path, $Lines, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Resolve-CurlExe {
+    $cmd = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source) { return $cmd.Source }
+    $sysCurl = Join-Path $env:SystemRoot "System32\curl.exe"
+    if (Test-Path -LiteralPath $sysCurl) { return $sysCurl }
+    return $null
+}
+
+function Clear-StaleTempArtifacts {
+    param([string]$BaseRoot)
+    $legacyPaths = @(
+        (Join-Path $env:TEMP "lorebox_llama_win_x64.zip"),
+        (Join-Path $env:TEMP "lorebox_llama_extract")
+    )
+    foreach ($lp in $legacyPaths) {
+        if (Test-Path -LiteralPath $lp) {
+            Remove-Item -LiteralPath $lp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    Get-ChildItem -LiteralPath $env:TEMP -Filter "lorebox_llama_*" -ErrorAction SilentlyContinue | ForEach-Object {
+        if ($_.Name -match '^lorebox_llama_(?:win_x64|extract)_(\d+)(?:\.zip)?$') {
+            $oldPid = 0
+            [void][int]::TryParse($matches[1], [ref]$oldPid)
+            if ($oldPid -gt 0 -and $oldPid -ne $PID -and -not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {
+                Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    if ($BaseRoot) {
+        $webDir = Join-Path $BaseRoot "web"
+        if (Test-Path -LiteralPath $webDir) {
+            Get-ChildItem -LiteralPath $webDir -Filter "knowledges_index.local.json.tmp.*" -ErrorAction SilentlyContinue | ForEach-Object {
+                if ($_.Name -match '\.tmp\.(\d+)$') {
+                    $oldPid = 0
+                    [void][int]::TryParse($matches[1], [ref]$oldPid)
+                    if ($oldPid -gt 0 -and $oldPid -ne $PID -and -not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {
+                        Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            }
+        }
+    }
+}
+
 function Invoke-SyncKb {
     param([string]$BaseRoot)
     if (-not $BaseRoot) { $BaseRoot = (Get-Location).Path }
+    Clear-StaleTempArtifacts -BaseRoot $BaseRoot
     $kbDir = Join-Path $BaseRoot "knowledges"
     if (-not (Test-Path -LiteralPath $kbDir)) {
         New-Item -ItemType Directory -Force -Path $kbDir | Out-Null
     }
     $idxTrack = Join-Path $BaseRoot "web\knowledges_index.json"
     $idxLocal = Join-Path $BaseRoot "web\knowledges_index.local.json"
-    $readPath = if (Test-Path -LiteralPath $idxLocal) { $idxLocal } else { $idxTrack }
-
-    $oldDef = ""
-    $oldOrd = @()
-    if (Test-Path -LiteralPath $readPath) {
-        try {
-            $oldObj = [System.IO.File]::ReadAllText($readPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-            if ($oldObj.defaultPack) { $oldDef = [string]$oldObj.defaultPack }
-            if ($oldObj.packs) {
-                foreach ($op in $oldObj.packs) {
-                    if ($op.id) { $oldOrd += [string]$op.id }
-                }
-            }
-        } catch {}
+    $lockObj = Enter-FileLock -LockPath ($idxLocal + ".lock") -TimeoutMs 5000
+    if (-not $lockObj) {
+        Write-Msg "warn" "索引文件正被另一个进程更新，跳过本次同步。"
+        return
     }
+    $warnings = @()
+    try {
+        $readPath = if (Test-Path -LiteralPath $idxLocal) { $idxLocal } else { $idxTrack }
 
-    $found = @{}
-    foreach ($d in (Get-ChildItem -LiteralPath $kbDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
-        $mfPath = Join-Path $d.FullName "manifest.json"
-        if (Test-Path -LiteralPath $mfPath) {
+        $oldDef = ""
+        $oldOrd = @()
+        if (Test-Path -LiteralPath $readPath) {
+            try {
+                $oldObj = [System.IO.File]::ReadAllText($readPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                if ($oldObj -and $oldObj.defaultPack) { $oldDef = [string]$oldObj.defaultPack }
+                if ($oldObj -and $oldObj.packs) {
+                    foreach ($op in $oldObj.packs) {
+                        if ($op.id) { $oldOrd += [string]$op.id }
+                    }
+                }
+            } catch {
+                $w = "原索引文件已损坏，已忽略并重建：" + [System.IO.Path]::GetFileName($readPath) + "（" + $_.Exception.Message + "）"
+                $warnings += $w
+                Write-Msg "warn" $w
+            }
+        }
+
+        $found = @{}
+        foreach ($d in (Get-ChildItem -LiteralPath $kbDir -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            if ($d.Name.StartsWith(".")) { continue }
+            $mfPath = Join-Path $d.FullName "manifest.json"
+            if (-not (Test-Path -LiteralPath $mfPath)) {
+                $w = "跳过缺少 manifest.json 的目录：" + $d.Name
+                $warnings += $w
+                Write-Msg "warn" $w
+                continue
+            }
             try {
                 $mf = [System.IO.File]::ReadAllText($mfPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
-                if (-not $mf) {
-                    Write-Msg "warn" ("跳过空的知识库 manifest：" + $d.Name + "\manifest.json")
+                if (-not $mf -or ($mf -isnot [PSCustomObject])) {
+                    $w = "跳过格式异常的知识库 manifest：" + $d.Name + "\manifest.json"
+                    $warnings += $w
+                    Write-Msg "warn" $w
                     continue
                 }
-                $kbFile = if ($mf.files -and $mf.files.kb) { [string]$mf.files.kb } else { "kb.json" }
-                if (-not (Test-Path -LiteralPath (Join-Path $d.FullName $kbFile))) {
-                    Write-Msg "warn" ("知识库「" + $d.Name + "」缺少 " + $kbFile + "，已跳过。")
+                $kbFile = "kb.json"
+                if ($null -ne $mf.files) {
+                    if ($mf.files -isnot [PSCustomObject]) {
+                        $w = "跳过 files 字段异常的知识库：" + $d.Name
+                        $warnings += $w
+                        Write-Msg "warn" $w
+                        continue
+                    }
+                    if ($null -ne $mf.files.kb) {
+                        $kbFile = ([string]$mf.files.kb).Trim()
+                        if (-not $kbFile -or [System.IO.Path]::IsPathRooted($kbFile) -or ($kbFile.Replace('\', '/').Split('/') -contains '..')) {
+                            $w = "跳过 files.kb 路径异常的知识库：" + $d.Name
+                            $warnings += $w
+                            Write-Msg "warn" $w
+                            continue
+                        }
+                    }
+                }
+                $kbFull = Join-Path $d.FullName $kbFile
+                if (-not (Test-Path -LiteralPath $kbFull)) {
+                    $w = "知识库「" + $d.Name + "」缺少 " + $kbFile + "，已跳过。"
+                    $warnings += $w
+                    Write-Msg "warn" $w
                     continue
+                }
+                try {
+                    $kbContent = [System.IO.File]::ReadAllText($kbFull, [System.Text.Encoding]::UTF8)
+                    if (-not $kbContent -or -not $kbContent.Trim()) {
+                        throw "文件内容为空"
+                    }
+                    $kbObj = $kbContent | ConvertFrom-Json
+                    if (-not ($kbObj -is [PSCustomObject])) {
+                        throw "根节点不是 JSON 对象"
+                    }
+                    if (($kbObj.PSObject.Properties.Name -contains "items") -and ($kbObj.items -isnot [System.Array])) {
+                        throw "items 字段不是数组"
+                    }
+                } catch {
+                    $w = "知识库「" + $d.Name + "」数据文件 " + $kbFile + " 损坏（" + $_.Exception.Message + "），已跳过。"
+                    $warnings += $w
+                    Write-Msg "warn" $w
+                    continue
+                }
+                $mods = 0
+                $its = 0
+                if ($null -ne $mf.stats) {
+                    if ($mf.stats -isnot [PSCustomObject]) {
+                        $w = "跳过 stats 字段异常的知识库：" + $d.Name
+                        $warnings += $w
+                        Write-Msg "warn" $w
+                        continue
+                    }
+                    if ($null -ne $mf.stats.modules) {
+                        $pm = 0
+                        if (-not [int]::TryParse([string]$mf.stats.modules, [ref]$pm) -or $pm -lt 0) {
+                            $w = "跳过 stats.modules 异常的知识库：" + $d.Name
+                            $warnings += $w
+                            Write-Msg "warn" $w
+                            continue
+                        }
+                        $mods = $pm
+                    }
+                    if ($null -ne $mf.stats.items) {
+                        $pi = 0
+                        if (-not [int]::TryParse([string]$mf.stats.items, [ref]$pi) -or $pi -lt 0) {
+                            $w = "跳过 stats.items 异常的知识库：" + $d.Name
+                            $warnings += $w
+                            Write-Msg "warn" $w
+                            continue
+                        }
+                        $its = $pi
+                    }
                 }
                 $packId = if ($mf.id) { ([string]$mf.id).Trim() } else { $d.Name }
                 if (-not $packId) { $packId = $d.Name }
@@ -1338,19 +1641,15 @@ function Invoke-SyncKb {
                         $newId = "$packId-$($d.Name)-$suf"
                         $suf++
                     }
-                    Write-Msg "warn" ("检测到重复知识库 ID「" + $packId + "」（目录：" + $d.Name + "），已自动消歧为「" + $newId + "」。")
+                    $w = "检测到重复知识库 ID「" + $packId + "」（目录：" + $d.Name + "），已自动消歧为「" + $newId + "」。"
+                    $warnings += $w
+                    Write-Msg "warn" $w
                     $packId = $newId
                 }
                 $nm = if ($mf.name) { [string]$mf.name } else { $packId }
                 $sub = if ($mf.subtitle) { [string]$mf.subtitle } else { "" }
                 $ic = if ($mf.icon) { [string]$mf.icon } else { [char]::ConvertFromUtf32(0x1F4DA) }
                 $md = if ($mf.mode) { [string]$mf.mode } else { "qa" }
-                $mods = 0
-                $its = 0
-                if ($mf.stats) {
-                    if ($mf.stats.modules) { $mods = [int]$mf.stats.modules }
-                    if ($mf.stats.items) { $its = [int]$mf.stats.items }
-                }
                 $found[$packId] = [ordered]@{
                     id = $packId
                     name = $nm
@@ -1362,45 +1661,61 @@ function Invoke-SyncKb {
                     path = $d.Name
                 }
             } catch {
-                Write-Msg "warn" ("跳过损坏的知识库 manifest「" + $d.Name + "」：" + $_.Exception.Message)
+                $w = "跳过损坏的知识库 manifest「" + $d.Name + "」：" + $_.Exception.Message
+                $warnings += $w
+                Write-Msg "warn" $w
             }
         }
-    }
 
-    $ordered = @()
-    foreach ($k in $oldOrd) {
-        if ($found.ContainsKey($k)) {
+        $ordered = @()
+        foreach ($k in $oldOrd) {
+            if ($found.ContainsKey($k)) {
+                $ordered += $found[$k]
+                $found.Remove($k)
+            }
+        }
+        foreach ($k in ($found.Keys | Sort-Object)) {
             $ordered += $found[$k]
-            $found.Remove($k)
         }
-    }
-    foreach ($k in ($found.Keys | Sort-Object)) {
-        $ordered += $found[$k]
-    }
 
-    $def = ""
-    if ($oldDef -and (@($ordered | Where-Object { $_.id -eq $oldDef }).Count -gt 0)) {
-        $def = $oldDef
-    } elseif ($ordered.Count -gt 0) {
-        $def = [string]$ordered[0].id
-    }
-
-    $webDir = Join-Path $BaseRoot "web"
-    if (Test-Path -LiteralPath $webDir) {
-        $reg = [ordered]@{
-            schemaVersion = 2
-            defaultPack = $def
-            packs = $ordered
+        $def = ""
+        if ($oldDef -and (@($ordered | Where-Object { $_.id -eq $oldDef }).Count -gt 0)) {
+            $def = $oldDef
+        } elseif ($ordered.Count -gt 0) {
+            $def = [string]$ordered[0].id
         }
-        $json = $reg | ConvertTo-Json -Depth 5
-        [System.IO.File]::WriteAllText($idxLocal, $json, (New-Object System.Text.UTF8Encoding($false)))
-    }
 
-    if ($ordered.Count -gt 0) {
-        $names = ($ordered | ForEach-Object { $_.name }) -join "、"
-        Write-Line ("  已识别知识库：" + $ordered.Count + " 个（" + $names + "）") "DarkGray"
-    } else {
-        Write-Line "  未检测到本地知识库（启动后可纯本地模型对话，或运行导入工具添加）" "DarkGray"
+        $webDir = Join-Path $BaseRoot "web"
+        if (Test-Path -LiteralPath $webDir) {
+            $reg = [ordered]@{
+                schemaVersion = 2
+                defaultPack = $def
+                packs = $ordered
+            }
+            $json = $reg | ConvertTo-Json -Depth 5
+            $tmpIdx = $idxLocal + ".tmp." + $PID
+            try {
+                [System.IO.File]::WriteAllText($tmpIdx, $json, (New-Object System.Text.UTF8Encoding($false)))
+                Move-FileAtomic -SourcePath $tmpIdx -DestPath $idxLocal
+            } catch {
+                if (Test-Path -LiteralPath $tmpIdx) {
+                    Remove-Item -LiteralPath $tmpIdx -Force -ErrorAction SilentlyContinue
+                }
+                throw
+            }
+        }
+
+        if ($ordered.Count -gt 0) {
+            $names = ($ordered | ForEach-Object { $_.name }) -join "、"
+            Write-Line ("  已识别知识库：" + $ordered.Count + " 个（" + $names + "）") "DarkGray"
+        } else {
+            Write-Line "  未检测到本地知识库（启动后可纯本地模型对话，或运行导入工具添加）" "DarkGray"
+        }
+        if ($warnings.Count -gt 0) {
+            Write-Msg "warn" ("知识库同步汇总：跳过或修复 " + $warnings.Count + " 项异常，请按上方提示核查。")
+        }
+    } finally {
+        Exit-FileLock -LockObj $lockObj
     }
 }
 
@@ -1547,6 +1862,15 @@ function Test-ModelEntryIntegrity {
     $status = "ok"
     $messages = @()
 
+    $invalidShards = if ($Entry.InvalidShards) { @($Entry.InvalidShards) } else { @() }
+    if ($invalidShards.Count -gt 0) {
+        $status = "corrupt"
+        foreach ($inv in $invalidShards) {
+            $badFiles += "$inv (分卷命名异常)"
+            $messages += "分卷命名异常（索引或总卷数越界）：$inv"
+        }
+    }
+
     $missing = if ($Entry.MissingShards) { @($Entry.MissingShards) } else { @() }
     if ($missing.Count -gt 0) {
         $status = "incomplete"
@@ -1573,6 +1897,11 @@ function Test-ModelEntryIntegrity {
     }
 
     $files = if ($Entry.Files) { @($Entry.Files) } else { @() }
+    if ($files.Count -eq 0 -and $status -eq "ok") {
+        $status = "incomplete"
+        $badFiles += "$($Entry.DisplayName) (无可用文件)"
+        $messages += "未找到任何有效模型文件"
+    }
     $checkedOfficial = $false
     $seenRepair = @{}
     foreach ($rp in $repairPlan) { $seenRepair[$rp.File] = $true }
@@ -1667,20 +1996,36 @@ function Test-ModelEntryIntegrity {
 }
 
 function Invoke-DownloadPlanFiles {
-    param([string]$ModelsDir, [array]$PlanFiles)
+    param([string]$ModelsDir, [array]$PlanFiles, [switch]$ForceRedownload)
     $needModelBytes = [int64]0
     foreach ($pf in $PlanFiles) {
         $expB = if ($MODEL_BYTES_MAP.ContainsKey($pf.File)) { $MODEL_BYTES_MAP[$pf.File] } else { [int64]0 }
         if ($expB -le 0) { continue }
         $df = Join-Path $ModelsDir $pf.File
         $dp = $df + ".part"
-        if (Test-Path -LiteralPath $df) {
+        $skipExisting = $false
+        if (-not $ForceRedownload -and (Test-Path -LiteralPath $df)) {
             $dLen = (Get-Item -LiteralPath $df).Length
-            if ($dLen -eq $expB) { continue }
+            if ($dLen -eq $expB) {
+                $expSha = if ($MODEL_SHA256_MAP.ContainsKey($pf.File)) { $MODEL_SHA256_MAP[$pf.File] } else { "" }
+                if (-not $expSha) {
+                    $skipExisting = $true
+                } else {
+                    try {
+                        if ((Get-Sha256Hex -FilePath $df) -eq $expSha.Trim().ToLowerInvariant()) {
+                            $skipExisting = $true
+                        }
+                    } catch {}
+                }
+            }
         }
+        if ($skipExisting) { continue }
+        # 最坏情况：保留旧文件直到新文件校验通过，因此需预留完整新文件体积（扣除有效断点）
         $pLen = if (Test-Path -LiteralPath $dp) { (Get-Item -LiteralPath $dp).Length } else { [int64]0 }
         if ($pLen -lt $expB) {
             $needModelBytes += ($expB - $pLen)
+        } else {
+            $needModelBytes += $expB
         }
     }
     if ($needModelBytes -gt 0 -and -not (Test-FreeDiskSpace -TargetPath $ModelsDir -RequiredBytes $needModelBytes -Label "下载本地模型")) {
@@ -1692,24 +2037,24 @@ function Invoke-DownloadPlanFiles {
         $expectedSha = if ($MODEL_SHA256_MAP.ContainsKey($pf.File)) { $MODEL_SHA256_MAP[$pf.File] } else { "" }
         $expectedBytes = if ($MODEL_BYTES_MAP.ContainsKey($pf.File)) { $MODEL_BYTES_MAP[$pf.File] } else { [int64]0 }
         $manualUrl = "https://modelscope.cn/models/Qwen/" + $pf.Repo + "/resolve/master/" + $pf.File
-        if (Test-Path -LiteralPath $destFinal) {
+        if (-not $ForceRedownload -and (Test-Path -LiteralPath $destFinal)) {
             $curSize = (Get-Item -LiteralPath $destFinal).Length
             $sizeMatches = if ($expectedBytes -gt 0) { $curSize -eq $expectedBytes } else { $curSize -ge 104857600 }
             if ($sizeMatches) {
                 if ($expectedSha) {
-                    $existingOk = Test-FileSha256 -FilePath $destFinal -ExpectedSha256 $expectedSha -Label ($pf.Label + " " + $pf.File) -ManualUrl $manualUrl
+                    $existingOk = $false
+                    try { $existingOk = ((Get-Sha256Hex -FilePath $destFinal) -eq $expectedSha.Trim().ToLowerInvariant()) } catch {}
                     if ($existingOk) {
                         Write-Msg "ok" ("已存在且校验通过，跳过：" + $pf.File)
                         continue
                     }
-                    Write-Msg "warn" ("检测到已有模型文件损坏，已删除并重新下载：" + $pf.File)
+                    Write-Msg "warn" ("检测到已有模型文件校验未通过，将在新文件下载并校验通过后再替换：" + $pf.File)
                 } else {
                     Write-Msg "ok" ("已存在，跳过：" + $pf.File)
                     continue
                 }
             } else {
-                Write-Msg "warn" ("检测到已有模型文件大小异常（" + (Format-FileSize $curSize) + "），已删除并重新下载：" + $pf.File)
-                Remove-Item -LiteralPath $destFinal -Force -ErrorAction SilentlyContinue
+                Write-Msg "warn" ("检测到已有模型文件大小异常（" + (Format-FileSize $curSize) + "），将在新文件下载并校验通过后再替换：" + $pf.File)
             }
         }
         $destPart = $destFinal + ".part"
@@ -1722,7 +2067,7 @@ function Invoke-DownloadPlanFiles {
         $ok = Invoke-DownloadWithMirrors -Urls $urls -PartPath $destPart -MinBytes 104857600 -ExpectedBytes $expectedBytes -Label ($pf.Label + " " + $pf.File) -ExpectedSha256 $expectedSha -ManualUrl $manualUrl
         if (-not $ok) {
             Write-Host ""
-            Write-Msg "err" ("下载或校验失败：" + $pf.File)
+            Write-Msg "err" ("下载或校验失败：" + $pf.File + "（原有文件未被删除）")
             if (Test-Path -LiteralPath $destPart) {
                 Write-Line ("  下载中断，已下载进度保留在 " + $destPart + "，重新双击启动可断点续传。") "Yellow"
             } else {
@@ -1731,7 +2076,7 @@ function Invoke-DownloadPlanFiles {
             Write-Line ("  国内手动直链：" + $manualUrl) "Cyan"
             return $false
         }
-        Move-Item -LiteralPath $destPart -Destination $destFinal -Force
+        Move-FileAtomic -SourcePath $destPart -DestPath $destFinal
         Write-Msg "ok" ("已就绪：" + $pf.File)
     }
     return $true
@@ -1754,19 +2099,13 @@ function Repair-OfficialModelEntry {
         Write-Line ("    - " + $bf) "Yellow"
     }
     Write-Line ("-" * 72) "Yellow"
-    $confirmed = Invoke-TuiConfirm -Prompt "是否从官方上游重新下载补齐/修复以上文件并校验 SHA-256？" -YesText "立即修复并校验" -NoText "取消启动"
+    $confirmed = Invoke-TuiConfirm -Prompt "是否从官方上游重新下载补齐/修复以上文件并校验 SHA-256？（下载校验通过后再替换原文件）" -YesText "立即修复并校验" -NoText "取消启动"
     if (-not $confirmed) {
         Write-Msg "warn" "已取消修复与启动。"
         return $false
     }
-    foreach ($rp in $CheckResult.RepairPlan) {
-        $badPath = Join-Path $ModelsDir $rp.File
-        if (Test-Path -LiteralPath $badPath) {
-            Remove-Item -LiteralPath $badPath -Force -ErrorAction SilentlyContinue
-        }
-    }
-    Write-Msg "step" "开始重新下载并校验模型文件..."
-    $dlOk = Invoke-DownloadPlanFiles -ModelsDir $ModelsDir -PlanFiles $CheckResult.RepairPlan
+    Write-Msg "step" "开始重新下载并校验模型文件（原文件将保留至新文件校验通过）..."
+    $dlOk = Invoke-DownloadPlanFiles -ModelsDir $ModelsDir -PlanFiles $CheckResult.RepairPlan -ForceRedownload
     if (-not $dlOk) {
         return $false
     }
@@ -1895,6 +2234,127 @@ function Test-RuntimeStatus {
     }
 }
 
+function Invoke-CurlWithHttpCode {
+    param([string[]]$CurlArgs)
+    $curlExe = Resolve-CurlExe
+    if (-not $curlExe) {
+        Write-Msg "err" "未找到系统 curl.exe，无法自动下载组件或模型，请手动下载后放入对应目录。"
+        return [PSCustomObject]@{ ExitCode = 127; HttpCode = ""; MissingCurl = $true }
+    }
+    $allArgs = @($CurlArgs) + @("-w", "%{http_code}")
+    $out = & $curlExe @allArgs
+    $rc = $LASTEXITCODE
+    $httpCode = if ($null -eq $out) { "" } else { ([string]($out -join "")).Trim() }
+    return [PSCustomObject]@{ ExitCode = $rc; HttpCode = $httpCode; MissingCurl = $false }
+}
+
+function Restore-InterruptedBinUpdate {
+    param([string]$BaseRoot)
+    if (-not $BaseRoot -or -not (Test-Path -LiteralPath $BaseRoot)) { return }
+    $binDir = Join-Path $BaseRoot "bin"
+    $backups = @(Get-ChildItem -LiteralPath $BaseRoot -Directory -Filter "bin.backup_*" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    foreach ($bak in $backups) {
+        $pidVal = 0
+        if ($bak.Name -match '^bin\.backup_(\d+)$') {
+            [void][int]::TryParse($matches[1], [ref]$pidVal)
+            if ($pidVal -gt 0 -and $pidVal -ne $PID -and (Get-Process -Id $pidVal -ErrorAction SilentlyContinue)) {
+                continue
+            }
+        }
+        $txPath = Join-Path $bak.FullName "tx.json"
+        if (-not (Test-Path -LiteralPath $binDir)) {
+            # 旧版整目录原子替换断电恢复：无 bin 仅剩 bin.backup_* 时直接还原
+            Move-Item -LiteralPath $bak.FullName -Destination $binDir -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $txPath) {
+                Remove-Item -LiteralPath (Join-Path $binDir "tx.json") -Force -ErrorAction SilentlyContinue
+            }
+            Write-Msg "warn" ("检测到上次运行组件更新中断，已自动恢复 bin\ 目录（来自 " + $bak.Name + "）")
+            continue
+        }
+        $txState = "unknown"
+        if (Test-Path -LiteralPath $txPath) {
+            try {
+                $tx = [System.IO.File]::ReadAllText($txPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+                if ($tx -and $tx.state) { $txState = [string]$tx.state }
+            } catch {}
+        }
+        $binBroken = (Test-RuntimeStatus -BaseRoot $BaseRoot).NeedLlama
+        if ($txState -ne "committed" -and ($txState -eq "in_progress" -or $binBroken)) {
+            $restored = 0
+            Get-ChildItem -LiteralPath $bak.FullName -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne "tx.json" } | ForEach-Object {
+                Move-Item -LiteralPath $_.FullName -Destination (Join-Path $binDir $_.Name) -Force -ErrorAction SilentlyContinue
+                $restored++
+            }
+            if ($restored -gt 0) {
+                Write-Msg "warn" ("检测到上次运行组件更新中断，已从 " + $bak.Name + " 恢复 " + $restored + " 个受管文件。")
+            }
+        }
+        Remove-Item -LiteralPath $bak.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $stagings = @(Get-ChildItem -LiteralPath $BaseRoot -Directory -Filter "bin.staging_*" -ErrorAction SilentlyContinue)
+    foreach ($st in $stagings) {
+        $pidVal = 0
+        if ($st.Name -match '^bin\.staging_(\d+)$') {
+            [void][int]::TryParse($matches[1], [ref]$pidVal)
+            if ($pidVal -gt 0 -and $pidVal -ne $PID -and (Get-Process -Id $pidVal -ErrorAction SilentlyContinue)) {
+                continue
+            }
+        }
+        Remove-Item -LiteralPath $st.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Install-LlamaFromStaging {
+    param([string]$BaseRoot, [string]$StagingDir)
+    $binDir = Join-Path $BaseRoot "bin"
+    if (-not (Test-Path -LiteralPath $binDir)) {
+        New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+    }
+    $managedFiles = @(Get-ChildItem -LiteralPath $StagingDir -File -ErrorAction Stop | Select-Object -ExpandProperty Name)
+    if ($managedFiles.Count -eq 0) {
+        throw "staging 目录为空，未找到可安装的运行组件文件。"
+    }
+    $backupDir = Join-Path $BaseRoot ("bin.backup_" + $PID)
+    if (Test-Path -LiteralPath $backupDir) {
+        Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+    $txPath = Join-Path $backupDir "tx.json"
+    $txObj = [ordered]@{ pid = $PID; state = "in_progress"; files = $managedFiles }
+    [System.IO.File]::WriteAllText($txPath, ($txObj | ConvertTo-Json -Depth 3), (New-Object System.Text.UTF8Encoding($false)))
+
+    $movedToBackup = @()
+    try {
+        foreach ($fn in $managedFiles) {
+            $curPath = Join-Path $binDir $fn
+            if (Test-Path -LiteralPath $curPath) {
+                Move-Item -LiteralPath $curPath -Destination (Join-Path $backupDir $fn) -Force
+                $movedToBackup += $fn
+            }
+        }
+        foreach ($fn in $managedFiles) {
+            Move-Item -LiteralPath (Join-Path $StagingDir $fn) -Destination (Join-Path $binDir $fn) -Force
+        }
+        $txObj.state = "committed"
+        [System.IO.File]::WriteAllText($txPath, ($txObj | ConvertTo-Json -Depth 3), (New-Object System.Text.UTF8Encoding($false)))
+    } catch {
+        foreach ($fn in $movedToBackup) {
+            $bakF = Join-Path $backupDir $fn
+            if (Test-Path -LiteralPath $bakF) {
+                Move-Item -LiteralPath $bakF -Destination (Join-Path $binDir $fn) -Force -ErrorAction SilentlyContinue
+            }
+        }
+        throw
+    } finally {
+        if ($txObj.state -eq "committed" -or -not (Test-RuntimeStatus -BaseRoot $BaseRoot).NeedLlama) {
+            Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if (Test-Path -LiteralPath $StagingDir) {
+            Remove-Item -LiteralPath $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 function Invoke-DownloadWithMirrors {
     param(
         [string[]]$Urls,
@@ -1909,71 +2369,101 @@ function Invoke-DownloadWithMirrors {
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
     }
-
-    # 预先检查 .part 是否已完整或超出预期大小，避免 curl -C - 触发 HTTP 416 卡死
-    if (Test-Path -LiteralPath $PartPath) {
-        $existingLen = (Get-Item -LiteralPath $PartPath).Length
-        if ($ExpectedBytes -gt 0 -and $existingLen -ge $ExpectedBytes) {
-            if ($ExpectedSha256 -and $existingLen -eq $ExpectedBytes) {
-                if (Test-FileSha256 -FilePath $PartPath -ExpectedSha256 $ExpectedSha256 -Label $Label -ManualUrl $ManualUrl) {
-                    return $true
-                }
-            }
-            Write-Msg "warn" ("检测到异常/过大的断点文件（" + (Format-FileSize $existingLen) + "），已清理后重新下载...")
-            Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
-        }
+    $lockObj = Enter-FileLock -LockPath ($PartPath + ".lock") -TimeoutMs 0
+    if (-not $lockObj) {
+        Write-Msg "err" ("另一个进程正在下载 " + $Label + "，已中止以避免冲突。")
+        return $false
     }
 
-    foreach ($u in $Urls) {
-        Write-Line ("  正在从线路下载 " + $Label + "：") "Cyan"
-        Write-Line ("  " + $u) "DarkGray"
-        & curl.exe -fL --progress-bar -C - --connect-timeout 15 --speed-limit 10240 --speed-time 30 --retry 2 --retry-delay 2 -o $PartPath $u
-        $rc = $LASTEXITCODE
-
-        # 续传偏移异常（exit 33 Range error / exit 22 HTTP 416）时先验哈希，未通过则删 .part 从头重试一次
-        if ($rc -in @(33, 22) -and (Test-Path -LiteralPath $PartPath)) {
-            $curLen = (Get-Item -LiteralPath $PartPath).Length
-            if ($ExpectedBytes -gt 0 -and $curLen -eq $ExpectedBytes -and $ExpectedSha256) {
-                if (Test-FileSha256 -FilePath $PartPath -ExpectedSha256 $ExpectedSha256 -Label $Label -ManualUrl $ManualUrl) {
-                    return $true
-                }
-            }
-            Write-Msg "warn" "续传偏移异常，正在清理断点文件并从头重试当前线路..."
-            Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
-            & curl.exe -fL --progress-bar --connect-timeout 15 --speed-limit 10240 --speed-time 30 --retry 1 --retry-delay 2 -o $PartPath $u
-            $rc = $LASTEXITCODE
-        }
-
-        if ($rc -eq 0 -and (Test-Path -LiteralPath $PartPath)) {
-            $len = (Get-Item -LiteralPath $PartPath).Length
-            $sizeOk = if ($ExpectedBytes -gt 0) { $len -eq $ExpectedBytes } else { $len -ge $MinBytes }
-            if ($sizeOk) {
-                if ($ExpectedSha256) {
-                    Write-Line ("  正在校验 " + $Label + " 的 SHA-256（大文件可能需要几秒到十几秒）...") "DarkGray"
-                    $hashOk = Test-FileSha256 -FilePath $PartPath -ExpectedSha256 $ExpectedSha256 -Label $Label -ManualUrl $ManualUrl
-                    if ($hashOk) {
+    try {
+        # 预先检查 .part 是否已完整或超出预期大小，避免 curl -C - 触发 HTTP 416 卡死
+        if (Test-Path -LiteralPath $PartPath) {
+            $existingLen = (Get-Item -LiteralPath $PartPath).Length
+            if ($ExpectedBytes -gt 0 -and $existingLen -ge $ExpectedBytes) {
+                if ($ExpectedSha256 -and $existingLen -eq $ExpectedBytes) {
+                    if (Test-FileSha256 -FilePath $PartPath -ExpectedSha256 $ExpectedSha256 -Label $Label -ManualUrl $ManualUrl) {
                         return $true
                     }
-                    Write-Msg "warn" "已清理校验失败的临时文件，正在尝试下一条线路..."
-                    continue
                 }
-                return $true
-            }
-            Write-Msg "warn" ("下载文件大小异常（" + (Format-FileSize $len) + "），可能被拦截或未完成，已清理并尝试下一条镜像...")
-            Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
-        } else {
-            if ((Test-Path -LiteralPath $PartPath) -and $ExpectedBytes -gt 0 -and (Get-Item -LiteralPath $PartPath).Length -ge $ExpectedBytes) {
+                Write-Msg "warn" ("检测到异常/过大的断点文件（" + (Format-FileSize $existingLen) + "），已清理后重新下载...")
                 Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
             }
-            Write-Msg "warn" "当前线路下载失败或停滞超时，正在切换下一条镜像线路..."
         }
+
+        foreach ($u in $Urls) {
+            Write-Line ("  正在从线路下载 " + $Label + "：") "Cyan"
+            Write-Line ("  " + $u) "DarkGray"
+            $curlRes = Invoke-CurlWithHttpCode -CurlArgs @("-fL", "--progress-bar", "-C", "-", "--connect-timeout", "15", "--speed-limit", "10240", "--speed-time", "30", "--retry", "2", "--retry-delay", "2", "-o", $PartPath, $u)
+            if ($curlRes.MissingCurl) {
+                return $false
+            }
+            $rc = $curlRes.ExitCode
+            $httpCode = $curlRes.HttpCode
+
+            # 仅在确认 Range 错误（exit 33）或 HTTP 416（exit 22 且状态码 416）时先验哈希，未通过才删 .part 从头重试
+            if (($rc -eq 33 -or ($rc -eq 22 -and $httpCode -eq "416")) -and (Test-Path -LiteralPath $PartPath)) {
+                $curLen = (Get-Item -LiteralPath $PartPath).Length
+                if ($ExpectedBytes -gt 0 -and $curLen -eq $ExpectedBytes -and $ExpectedSha256) {
+                    if (Test-FileSha256 -FilePath $PartPath -ExpectedSha256 $ExpectedSha256 -Label $Label -ManualUrl $ManualUrl) {
+                        return $true
+                    }
+                }
+                Write-Msg "warn" "续传偏移异常（HTTP 416 / Range 错误），正在清理断点文件并从头重试当前线路..."
+                Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
+                $retryRes = Invoke-CurlWithHttpCode -CurlArgs @("-fL", "--progress-bar", "--connect-timeout", "15", "--speed-limit", "10240", "--speed-time", "30", "--retry", "1", "--retry-delay", "2", "-o", $PartPath, $u)
+                $rc = $retryRes.ExitCode
+                $httpCode = $retryRes.HttpCode
+            } elseif ($rc -eq 22) {
+                Write-Msg "warn" ("当前线路返回 HTTP " + $(if ($httpCode) { $httpCode } else { "4xx/5xx" }) + "，已保留断点进度并切换下一条镜像...")
+                continue
+            }
+
+            if ($rc -eq 0 -and (Test-Path -LiteralPath $PartPath)) {
+                $len = (Get-Item -LiteralPath $PartPath).Length
+                $sizeOk = if ($ExpectedBytes -gt 0) { $len -eq $ExpectedBytes } else { $len -ge $MinBytes }
+                if ($sizeOk) {
+                    if ($ExpectedSha256) {
+                        Write-Line ("  正在校验 " + $Label + " 的 SHA-256（大文件可能需要几秒到十几秒）...") "DarkGray"
+                        $hashOk = Test-FileSha256 -FilePath $PartPath -ExpectedSha256 $ExpectedSha256 -Label $Label -ManualUrl $ManualUrl
+                        if ($hashOk) {
+                            return $true
+                        }
+                        Write-Msg "warn" "已清理校验失败的临时文件，正在尝试下一条线路..."
+                        continue
+                    }
+                    return $true
+                }
+                Write-Msg "warn" ("下载文件大小异常（" + (Format-FileSize $len) + "），可能被拦截或未完成，已清理并尝试下一条镜像...")
+                Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
+            } else {
+                if ((Test-Path -LiteralPath $PartPath) -and $ExpectedBytes -gt 0 -and (Get-Item -LiteralPath $PartPath).Length -ge $ExpectedBytes) {
+                    $curLen2 = (Get-Item -LiteralPath $PartPath).Length
+                    if ($curLen2 -eq $ExpectedBytes -and $ExpectedSha256 -and (Test-FileSha256 -FilePath $PartPath -ExpectedSha256 $ExpectedSha256 -Label $Label -ManualUrl $ManualUrl)) {
+                        return $true
+                    }
+                    Remove-Item -LiteralPath $PartPath -Force -ErrorAction SilentlyContinue
+                }
+                Write-Msg "warn" "当前线路下载失败或停滞超时，已保留断点进度并切换下一条镜像线路..."
+            }
+        }
+        return $false
+    } finally {
+        Exit-FileLock -LockObj $lockObj
     }
-    return $false
 }
 
 function Invoke-EnsureRuntime {
     param([string]$BaseRoot, [switch]$IsDryRun)
     if (-not $BaseRoot) { $BaseRoot = (Get-Location).Path }
+    Clear-StaleTempArtifacts -BaseRoot $BaseRoot
+    $updateLock = Enter-FileLock -LockPath (Join-Path $BaseRoot "bin\.update.lock") -TimeoutMs 0
+    if ($updateLock) {
+        try {
+            Restore-InterruptedBinUpdate -BaseRoot $BaseRoot
+        } finally {
+            Exit-FileLock -LockObj $updateLock
+        }
+    }
     $binExe = Join-Path $BaseRoot "bin\llama-server.exe"
     $bgePath = Join-Path $BaseRoot "web\assets\bge_model_quantized.onnx"
     $ortPath = Join-Path $BaseRoot "web\assets\ort-wasm-simd.wasm"
@@ -1995,7 +2485,7 @@ function Invoke-EnsureRuntime {
         $lTag = if ($rt.LlamaStatus -eq "corrupt") { "不完整/缺失核心 DLL: $($rt.LlamaBadFiles -join ', ')" } else { "缺失" }
         $missingItems += "bin\llama-server.exe（llama.cpp $LLAMA_CPP_TAG，约 30 MB · $lTag）"
         $estMb += 30
-        $estBytes += [int64](120 * 1024 * 1024)
+        $estBytes += [int64](220 * 1024 * 1024)
     }
     if ($needBge) {
         $bTag = if ($rt.BgeStatus -eq "corrupt") { "文件损坏/截断，需重下" } else { "缺失" }
@@ -2064,21 +2554,30 @@ function Invoke-EnsureRuntime {
     if (-not (Test-FreeDiskSpace -TargetPath $BaseRoot -RequiredBytes $estBytes -Label "下载安装运行组件")) {
         exit 1
     }
+    if ($needLlama -and -not (Test-FreeDiskSpace -TargetPath $env:TEMP -RequiredBytes ([int64](150 * 1024 * 1024)) -Label "解压临时目录（TEMP）")) {
+        exit 1
+    }
 
     if ($needLlama) {
-        $tmpZip = Join-Path $env:TEMP "lorebox_llama_win_x64.zip.part"
-        $tmpFinal = Join-Path $env:TEMP "lorebox_llama_win_x64.zip"
-        $tmpExt = Join-Path $env:TEMP "lorebox_llama_extract"
+        $dlDir = Join-Path $BaseRoot "bin\.download"
+        if (-not (Test-Path -LiteralPath $dlDir)) {
+            New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+        }
+        $tmpZip = Join-Path $dlDir ("llama-" + $LLAMA_CPP_TAG + ".zip.part")
+        $tmpFinal = Join-Path $env:TEMP ("lorebox_llama_win_x64_" + $PID + ".zip")
+        $tmpExt = Join-Path $env:TEMP ("lorebox_llama_extract_" + $PID)
         if (Test-Path -LiteralPath $tmpExt) { Remove-Item -LiteralPath $tmpExt -Recurse -Force -ErrorAction SilentlyContinue }
         if (Test-Path -LiteralPath $tmpFinal) { Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue }
 
         Write-Msg "step" "下载 llama.cpp $LLAMA_CPP_TAG 推理引擎（Vulkan/CPU）..."
         $ok = Invoke-DownloadWithMirrors -Urls @($llamaMirror1, $llamaMirror2, $LLAMA_CPP_OFFICIAL_URL) -PartPath $tmpZip -MinBytes 10485760 -ExpectedBytes 31118973 -Label "llama.cpp $LLAMA_CPP_TAG" -ExpectedSha256 $LLAMA_CPP_SHA256 -ManualUrl $LLAMA_CPP_OFFICIAL_URL
         if (-not $ok) {
-            Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
             Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue
             Write-Host ""
-            Write-Msg "err" "llama.cpp 下载或 SHA-256 校验失败，已拒绝解压安装并清理临时文件。"
+            Write-Msg "err" "llama.cpp 下载或校验失败，未能安装。"
+            if (Test-Path -LiteralPath $tmpZip) {
+                Write-Line ("  已保留下载断点进度：" + $tmpZip + "（重新启动可继续续传）") "Yellow"
+            }
             Write-Line ("  官方手动直链：" + $LLAMA_CPP_OFFICIAL_URL) "Cyan"
             Write-Line ("  国内镜像直链：" + $llamaMirror1) "DarkGray"
             Write-Line "  下载后对照 docs\CHECKSUMS.md 核对 SHA-256，并将 llama-server.exe 与 *.dll 解压到 bin\ 目录。" "Gray"
@@ -2086,13 +2585,16 @@ function Invoke-EnsureRuntime {
         }
 
         Move-Item -LiteralPath $tmpZip -Destination $tmpFinal -Force
-        Write-Msg "step" "正在原子解压安装 llama-server.exe 与运行库到 bin\ ..."
-        $binDir = Join-Path $BaseRoot "bin"
+        Write-Msg "step" "正在校验并仅替换受管文件安装 llama-server.exe 与运行库到 bin\ ..."
         $stagingDir = Join-Path $BaseRoot ("bin.staging_" + $PID)
-        $backupDir = Join-Path $BaseRoot ("bin.backup_" + $PID)
-        if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
-        if (Test-Path -LiteralPath $backupDir) { Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue }
+        $instLock = Enter-FileLock -LockPath (Join-Path $BaseRoot "bin\.update.lock") -TimeoutMs 0
+        if (-not $instLock) {
+            Write-Msg "err" "另一个进程正在更新 bin\ 运行组件，已保留压缩包并中止本次安装。"
+            Write-Line ("  压缩包已保留在：" + $tmpFinal) "DarkGray"
+            exit 1
+        }
         try {
+            if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
             New-Item -ItemType Directory -Force -Path $tmpExt | Out-Null
             Expand-Archive -LiteralPath $tmpFinal -DestinationPath $tmpExt -Force
 
@@ -2125,27 +2627,17 @@ function Invoke-EnsureRuntime {
                 }
             }
 
-            $hadOldBin = Test-Path -LiteralPath $binDir
-            if ($hadOldBin) {
-                Move-Item -LiteralPath $binDir -Destination $backupDir -Force
-            }
-            try {
-                Move-Item -LiteralPath $stagingDir -Destination $binDir -Force
-            } catch {
-                if ($hadOldBin -and (Test-Path -LiteralPath $backupDir) -and -not (Test-Path -LiteralPath $binDir)) {
-                    Move-Item -LiteralPath $backupDir -Destination $binDir -Force -ErrorAction SilentlyContinue
-                }
-                throw
-            }
-            if (Test-Path -LiteralPath $backupDir) {
-                Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+            Install-LlamaFromStaging -BaseRoot $BaseRoot -StagingDir $stagingDir
+            if ((Test-Path -LiteralPath $dlDir) -and (@(Get-ChildItem -LiteralPath $dlDir -Force -ErrorAction SilentlyContinue).Count -eq 0)) {
+                Remove-Item -LiteralPath $dlDir -Force -ErrorAction SilentlyContinue
             }
         } catch {
-            Write-Msg "err" ("安装失败（已保持原 bin\ 不变或已回滚）：" + $_.Exception.Message)
+            Write-Msg "err" ("安装失败（已保持原 bin\ 受管文件不变或已回滚，用户自加文件未受影响）：" + $_.Exception.Message)
             if (Test-Path -LiteralPath $stagingDir) { Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
             Write-Line ("  压缩包已保留在：" + $tmpFinal) "DarkGray"
             exit 1
         } finally {
+            Exit-FileLock -LockObj $instLock
             Remove-Item -LiteralPath $tmpExt -Recurse -Force -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $binExe) {
                 Remove-Item -LiteralPath $tmpFinal -Force -ErrorAction SilentlyContinue
@@ -2167,9 +2659,11 @@ function Invoke-EnsureRuntime {
         Write-Msg "step" "下载中文语义检索模型 bge_model_quantized.onnx..."
         $okBge = Invoke-DownloadWithMirrors -Urls $BGE_ONNX_URLS -PartPath $bgePart -MinBytes 10485760 -ExpectedBytes $BGE_ONNX_BYTES -Label "bge_model_quantized.onnx" -ExpectedSha256 $BGE_ONNX_SHA256 -ManualUrl $BGE_ONNX_OFFICIAL_URL
         if (-not $okBge) {
-            Remove-Item -LiteralPath $bgePart -Force -ErrorAction SilentlyContinue
             Write-Host ""
-            Write-Msg "err" "中文语义检索模型下载或 SHA-256 校验失败，已清理临时文件。"
+            Write-Msg "err" "中文语义检索模型下载或校验失败。"
+            if (Test-Path -LiteralPath $bgePart) {
+                Write-Line ("  已保留下载断点进度：" + $bgePart + "（重新启动可继续续传）") "Yellow"
+            }
             Write-Line ("  魔搭直链：" + $BGE_ONNX_URLS[0]) "Cyan"
             Write-Line ("  官方直链：" + $BGE_ONNX_OFFICIAL_URL) "DarkGray"
             Write-Line "  下载后重命名为 bge_model_quantized.onnx 放到 web\assets\ 目录。" "Gray"
@@ -2183,9 +2677,11 @@ function Invoke-EnsureRuntime {
         Write-Msg "step" "下载 ONNX Runtime WASM 运行库 ort-wasm-simd.wasm..."
         $okOrt = Invoke-DownloadWithMirrors -Urls $ORT_WASM_URLS -PartPath $ortPart -MinBytes 5242880 -ExpectedBytes $ORT_WASM_BYTES -Label "ort-wasm-simd.wasm" -ExpectedSha256 $ORT_WASM_SHA256 -ManualUrl $ORT_WASM_OFFICIAL_URL
         if (-not $okOrt) {
-            Remove-Item -LiteralPath $ortPart -Force -ErrorAction SilentlyContinue
             Write-Host ""
-            Write-Msg "err" "WASM 运行库下载或 SHA-256 校验失败，已清理临时文件。"
+            Write-Msg "err" "WASM 运行库下载或校验失败。"
+            if (Test-Path -LiteralPath $ortPart) {
+                Write-Line ("  已保留下载断点进度：" + $ortPart + "（重新启动可继续续传）") "Yellow"
+            }
             Write-Line ("  国内镜像：" + $ORT_WASM_URLS[0]) "Cyan"
             Write-Line ("  官方直链：" + $ORT_WASM_OFFICIAL_URL) "DarkGray"
             Write-Line "  下载后保存为 ort-wasm-simd.wasm 放到 web\assets\ 目录。" "Gray"
@@ -2249,9 +2745,29 @@ function Invoke-DetectHw {
     if ($effFree -le 0 -and $gpu.Vram -gt 0) {
         $effFree = [int][math]::Floor($gpu.Vram * 0.85)
     }
+    # 核显（共享系统内存）保守估算：限制有效显存并避免把 3GB+ 大模型全层塞入共享显存导致卡死或爆内存
+    if ($gpu.DevTier -eq 1 -and $effFree -gt 0) {
+        $igpuCap = 3072
+        if ($ramGb -gt 0) {
+            $ramCap = [int][math]::Floor($ramGb * 1024 * 0.40)
+            if ($ramCap -lt $igpuCap) { $igpuCap = [math]::Max(512, $ramCap) }
+        }
+        if ($effFree -gt $igpuCap) { $effFree = $igpuCap }
+    }
 
     if ($modelMb -gt 0 -and $gpu.Vram -gt 0 -and $effFree -gt 0) {
-        if ($effFree -ge ($modelMb + 1400)) {
+        if ($gpu.DevTier -eq 1) {
+            $ctx = 4096
+            $availIgpu = $effFree - 950
+            if ($availIgpu -lt 600 -or $modelMb -ge 3000) {
+                $ngl = 0
+                $estReason = "auto_igpu_cpu"
+            } else {
+                $est = [int][math]::Floor(($availIgpu / [double]$modelMb) * $layers * 0.70)
+                $ngl = [math]::Max(0, [math]::Min([math]::Max(0, $layers - 1), $est))
+                $estReason = if ($ngl -gt 0) { "auto_igpu_partial" } else { "auto_igpu_cpu" }
+            }
+        } elseif ($effFree -ge ($modelMb + 1400)) {
             $ngl = 99
             $ctx = 8192
             $estReason = "auto_full_8k"
@@ -2302,7 +2818,7 @@ function Invoke-DetectHw {
     if ($estReason) { $out += ("EST_REASON=" + $estReason) }
 
     if ($OutCfg) {
-        [System.IO.File]::WriteAllLines($OutCfg, $out, (Get-GbkEncoding))
+        Write-CfgLines -Path $OutCfg -Lines $out
     } else {
         foreach ($ln in $out) { Write-Output $ln }
     }
@@ -2326,6 +2842,19 @@ function Invoke-SelectOrDownloadModel {
             $curNum = [int]$matches[2]
             $totStr = $matches[3]
             $totNum = [int]$totStr
+            if ($totNum -lt 1 -or $curNum -lt 1 -or $curNum -gt $totNum) {
+                $entries += [PSCustomObject]@{
+                    RelPath = "models\" + $f.Name
+                    DisplayName = $f.Name
+                    Files = @($f)
+                    TotalBytes = [int64]$f.Length
+                    Size = Format-FileSize $f.Length
+                    Kind = "异常分卷"
+                    MissingShards = @()
+                    InvalidShards = @($f.Name)
+                }
+                continue
+            }
             $gKey = ($pref.ToLower() + "|" + $totStr)
             if (-not $shardGroups.ContainsKey($gKey)) {
                 $shardGroups[$gKey] = @{
@@ -2345,6 +2874,7 @@ function Invoke-SelectOrDownloadModel {
                 Size = Format-FileSize $f.Length
                 Kind = "单文件"
                 MissingShards = @()
+                InvalidShards = @()
             }
         }
     }
@@ -2372,6 +2902,7 @@ function Invoke-SelectOrDownloadModel {
             Size = Format-FileSize $totBytes
             Kind = ("分卷 " + $grp.TotNum + " 卷")
             MissingShards = $missingShards
+            InvalidShards = @()
         }
     }
     $entries = @($entries | Sort-Object DisplayName)
@@ -2397,11 +2928,41 @@ function Invoke-SelectOrDownloadModel {
             $okTag = if ($check.IsCustom) { "GGUF 结构校验通过" } elseif ($IsDryRun) { "大小与文件头校验通过" } else { "SHA-256 校验通过" }
             Write-Line ("  已发现模型：" + $sel.DisplayName + "（" + $sel.Size + " · " + $sel.Kind + " · " + $okTag + "）") "DarkGray"
         }
+        if ($sel.TotalBytes -ge [int64](3.2 * 1GB)) {
+            $ramGb1 = Get-RamGb
+            $gpu1 = Get-GpuInfo -BinPath $BinPath
+            $recTier1 = Get-RecommendedModelTier -Gpu $gpu1 -RamGb $ramGb1
+            if ($recTier1 -ne "7b") {
+                $recSizeTxt = if ($recTier1 -eq "3b") { "约 2.0 GB · 非商用研究许可" } else { "约 1.0 GB · Apache 2.0" }
+                Write-Msg "warn" ("当前电脑配置推荐「$recTier1」档（$recSizeTxt），直接运行 $($sel.DisplayName) 可能偏慢或内存不足。")
+                if (-not $IsDryRun) {
+                    $singleChoice = Invoke-TuiSelect -Title "当前仅有大体积模型，是否顺便下载更适合本机的推荐档位？" -SubTitle "内存 $ramGb1 GB | 推荐档位：$recTier1" -Items @(
+                        @{ Label = "继续使用当前模型：$($sel.DisplayName)"; Note = "可能响应较慢，但不消耗下载流量"; Color = "White"; Act = "keep" },
+                        @{ Label = "下载推荐档位：Qwen2.5-$($recTier1.ToUpper()) ($recSizeTxt)"; Note = "下载校验通过后直接使用推荐模型启动"; Color = "Green"; Act = "dl" },
+                        @{ Label = "取消启动"; Note = ""; Color = "DarkGray"; Act = "cancel" }
+                    ) -DefaultIndex 0 -ConfirmLabel "确认" -CancelLabel "取消"
+                    if ($singleChoice -lt 0 -or $singleChoice -eq 2) {
+                        Write-Msg "warn" "已取消启动。"
+                        exit 1
+                    }
+                    if ($singleChoice -eq 1) {
+                        $recFname = if ($recTier1 -eq "3b") { "qwen2.5-3b-instruct-q4_k_m.gguf" } else { "qwen2.5-1.5b-instruct-q4_k_m.gguf" }
+                        $recMeta = $MODEL_META_MAP[$recFname]
+                        if ($recMeta.NonCommercial) { Write-Msg "warn" $MODEL_3B_LICENSE_NOTICE }
+                        $recPlan = @(@{ Label = $recMeta.Label; File = $recFname; Repo = $recMeta.Repo })
+                        if (Invoke-DownloadPlanFiles -ModelsDir $modelsDir -PlanFiles $recPlan) {
+                            $sel.RelPath = "models\" + $recFname
+                            $sel.DisplayName = $recFname
+                        }
+                    }
+                }
+            }
+        }
         if ($sel.DisplayName.ToLowerInvariant() -match 'qwen2\.5-3b') {
             Write-Msg "warn" $MODEL_3B_LICENSE_NOTICE
         }
         if ($OutCfg) {
-            [System.IO.File]::WriteAllLines($OutCfg, @("MODEL=" + $sel.RelPath), (Get-GbkEncoding))
+            Write-CfgLines -Path $OutCfg -Lines @("MODEL=" + $sel.RelPath)
         }
         exit 0
     }
@@ -2425,13 +2986,34 @@ function Invoke-SelectOrDownloadModel {
             if ($checks[$i].Ok) { $healthyIndices += $i }
         }
         if ($healthyIndices.Count -gt 0) {
-            if ($recTier -eq "7b") {
+            # 优先匹配官方清单中对应推荐档位的健康模型，避免超大/极小自定义模型带偏默认推荐项
+            $officialTierMatches = @($healthyIndices | Where-Object {
+                $dn = $entries[$_].DisplayName.ToLowerInvariant()
+                $matchedTier = ""
+                foreach ($fObj in $entries[$_].Files) {
+                    $fnLow = $fObj.Name.ToLowerInvariant()
+                    if ($MODEL_META_MAP.ContainsKey($fnLow)) {
+                        $matchedTier = $MODEL_META_MAP[$fnLow].Tier
+                        break
+                    }
+                }
+                if (-not $matchedTier) {
+                    if ($dn -match 'qwen2\.5-7b') { $matchedTier = "7b" }
+                    elseif ($dn -match 'qwen2\.5-3b') { $matchedTier = "3b" }
+                    elseif ($dn -match 'qwen2\.5-1\.5b') { $matchedTier = "1.5b" }
+                }
+                $matchedTier -eq $recTier
+            })
+            if ($officialTierMatches.Count -gt 0) {
+                $recIdx = $officialTierMatches[0]
+            } elseif ($recTier -eq "7b") {
+                $band = @($healthyIndices | Where-Object { $entries[$_].TotalBytes -ge [int64](3.2 * 1GB) -and $entries[$_].TotalBytes -le [int64](6.0 * 1GB) })
+                $pool = if ($band.Count -gt 0) { $band } else { $healthyIndices }
                 $bestB = [int64]-1
-                foreach ($hi in $healthyIndices) {
+                foreach ($hi in $pool) {
                     if ([int64]$entries[$hi].TotalBytes -gt $bestB) { $bestB = [int64]$entries[$hi].TotalBytes; $recIdx = $hi }
                 }
             } elseif ($recTier -eq "3b") {
-                # 优先 3B 区间（文件名含 3b 或 1.5GB < size <= 3.0GB），次选 <=3.0GB 中最大，最后回退最小健康模型
                 $midCands = @($healthyIndices | Where-Object {
                     ($entries[$_].DisplayName.ToLowerInvariant() -match '3b') -or
                     ($entries[$_].TotalBytes -gt [int64](1.5 * 1GB) -and $entries[$_].TotalBytes -le [int64](3.0 * 1GB))
@@ -2453,8 +3035,10 @@ function Invoke-SelectOrDownloadModel {
                     }
                 }
             } else {
+                $lightCands = @($healthyIndices | Where-Object { $entries[$_].TotalBytes -le [int64](1.5 * 1GB) })
+                $pool = if ($lightCands.Count -gt 0) { $lightCands } else { $healthyIndices }
                 $bestB = [int64]::MaxValue
-                foreach ($hi in $healthyIndices) {
+                foreach ($hi in $pool) {
                     if ([int64]$entries[$hi].TotalBytes -lt $bestB) { $bestB = [int64]$entries[$hi].TotalBytes; $recIdx = $hi }
                 }
             }
@@ -2480,11 +3064,11 @@ function Invoke-SelectOrDownloadModel {
             $lowName = $e.DisplayName.ToLowerInvariant()
             $suitNote = ""
             if ($lowName -match 'qwen2\.5-7b') {
-                $suitNote = "主力档，建议 8GB 显存独显或 16GB 内存，正确率最高"
+                $suitNote = "主力档，需 6GB+ 显存独显（推荐 8GB）且 12GB+ 内存（推荐 16GB），正确率最高"
             } elseif ($lowName -match 'qwen2\.5-3b') {
-                $suitNote = "均衡档，8GB 内存或核显优先推荐，正确率明显好于 1.5B（非商用研究许可）"
+                $suitNote = "均衡档，8GB+ 内存的核显、纯 CPU 或 4GB 独显优先推荐，正确率明显好于 1.5B（非商用研究许可）"
             } elseif ($lowName -match 'qwen2\.5-1\.5b') {
-                $suitNote = "保底档，4GB 内存、纯 CPU 即可运行，老办公本可用"
+                $suitNote = "保底档，内存不足 8GB（如 4GB 老办公本）纯 CPU 可用"
             }
             $badge = if ($ck.Status -eq "incomplete") {
                 if ($ck.Repairable) { "[缺分卷·可修复]" } else { "[缺分卷!]" }
@@ -2552,7 +3136,7 @@ function Invoke-SelectOrDownloadModel {
             Write-Msg "warn" $MODEL_3B_LICENSE_NOTICE
         }
         if ($OutCfg) {
-            [System.IO.File]::WriteAllLines($OutCfg, @("MODEL=" + $sel.RelPath), (Get-GbkEncoding))
+            Write-CfgLines -Path $OutCfg -Lines @("MODEL=" + $sel.RelPath)
         }
         exit 0
     }
@@ -2586,37 +3170,44 @@ function Invoke-SelectOrDownloadModel {
         @{
             Label = "Qwen2.5-7B-Instruct (Q4_K_M · 约 4.4 GB · 2 分卷)"
             Badge = if ($recChoice -eq 1) { "[推荐]" } else { "" }
-            Note = "主力档，建议 8GB 显存独显或 16GB 内存，正确率最高"
+            Note = "主力档，需 6GB+ 显存独显（推荐 8GB）且 12GB+ 内存（推荐 16GB），正确率最高"
             Color = if ($recChoice -eq 1) { "Green" } else { "White" }
             Choice = "1"
         },
         @{
-            Label = "Qwen2.5-3B-Instruct (Q4_K_M · 约 1.9 GB · 单文件 · 非商用研究许可)"
+            Label = "Qwen2.5-3B-Instruct (Q4_K_M · 约 2.0 GB · 单文件 · 非商用研究许可)"
             Badge = if ($recChoice -eq 2) { "[推荐]" } else { "" }
-            Note = "均衡档，8GB 内存或核显优先推荐，正确率明显好于 1.5B（非商用研究许可，仅供学习研究）"
+            Note = "均衡档，8GB+ 内存的核显、纯 CPU 或 4GB 独显优先推荐，正确率明显好于 1.5B（非商用研究许可）"
             Color = if ($recChoice -eq 2) { "Green" } else { "White" }
             Choice = "2"
         },
         @{
             Label = "Qwen2.5-1.5B-Instruct (Q4_K_M · 约 1.0 GB · 单文件)"
             Badge = if ($recChoice -eq 3) { "[推荐]" } else { "" }
-            Note = "保底档，4GB 内存、纯 CPU 即可运行，老办公本可用"
+            Note = "保底档，内存不足 8GB（如 4GB 老办公本）纯 CPU 可用"
             Color = if ($recChoice -eq 3) { "Green" } else { "White" }
             Choice = "3"
         },
         @{
-            Label = "同时下载 7B + 1.5B（共约 5.4 GB · Apache 2.0）"
+            Label = "同时下载 7B + 3B（共约 6.4 GB · 3B 为非商用研究许可）"
             Badge = ""
-            Note = "同时保留主力档与保底档，方便在不同配置电脑上切换"
+            Note = "主力档与均衡档双备，方便在独显与 8GB+ 核显/办公本之间切换"
             Color = "White"
             Choice = "4"
+        },
+        @{
+            Label = "同时下载 7B + 1.5B（共约 5.4 GB · Apache 2.0）"
+            Badge = ""
+            Note = "同时保留主力档与保底档，方便在高低配电脑之间切换"
+            Color = "White"
+            Choice = "5"
         },
         @{
             Label = "打开魔搭网页手动下载（下载后放到 models\ 目录）"
             Badge = ""
             Note = ""
             Color = "White"
-            Choice = "5"
+            Choice = "6"
         },
         @{
             Label = "退出启动"
@@ -2656,7 +3247,7 @@ function Invoke-SelectOrDownloadModel {
         Write-Msg "info" "已取消启动。"
         exit 1
     }
-    if ($choice -eq "5") {
+    if ($choice -eq "6") {
         $pageUrl = if ($recTier -eq "7b") {
             "https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/files"
         } elseif ($recTier -eq "3b") {
@@ -2707,6 +3298,30 @@ function Invoke-SelectOrDownloadModel {
         )
         $targetEntry = "models\qwen2.5-1.5b-instruct-q4_k_m.gguf"
     } elseif ($choice -eq "4") {
+        Write-Msg "warn" $MODEL_3B_LICENSE_NOTICE
+        $planFiles = @(
+            @{
+                Label = "7B 分卷 1/2"
+                File = "qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
+                Repo = "Qwen2.5-7B-Instruct-GGUF"
+            },
+            @{
+                Label = "7B 分卷 2/2"
+                File = "qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"
+                Repo = "Qwen2.5-7B-Instruct-GGUF"
+            },
+            @{
+                Label = "3B 单文件"
+                File = "qwen2.5-3b-instruct-q4_k_m.gguf"
+                Repo = "Qwen2.5-3B-Instruct-GGUF"
+            }
+        )
+        $targetEntry = if ($recTier -eq "7b") {
+            "models\qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
+        } else {
+            "models\qwen2.5-3b-instruct-q4_k_m.gguf"
+        }
+    } elseif ($choice -eq "5") {
         $planFiles = @(
             @{
                 Label = "7B 分卷 1/2"
@@ -2741,7 +3356,7 @@ function Invoke-SelectOrDownloadModel {
     }
 
     if ($OutCfg) {
-        [System.IO.File]::WriteAllLines($OutCfg, @("MODEL=" + $targetEntry), (Get-GbkEncoding))
+        Write-CfgLines -Path $OutCfg -Lines @("MODEL=" + $targetEntry)
     }
     exit 0
 }
@@ -2805,7 +3420,7 @@ function Invoke-PickSource {
         exit 2
     }
     if ($OutCfg) {
-        [System.IO.File]::WriteAllLines($OutCfg, @("TARGET=" + $picked), (Get-GbkEncoding))
+        Write-CfgLines -Path $OutCfg -Lines @("TARGET=" + $picked)
     } else {
         Write-Output ("TARGET=" + $picked)
     }
@@ -2827,7 +3442,7 @@ function Invoke-PromptName {
     $raw = Read-Host "  请输入知识库名称 [直接回车使用默认名]"
     $finalName = if ($raw -and $raw.Trim()) { $raw.Trim() } else { $DefName }
     if ($OutCfg) {
-        [System.IO.File]::WriteAllLines($OutCfg, @("PACK_NAME=" + $finalName), (Get-GbkEncoding))
+        Write-CfgLines -Path $OutCfg -Lines @("PACK_NAME=" + $finalName)
     } else {
         Write-Output ("PACK_NAME=" + $finalName)
     }
@@ -2899,8 +3514,10 @@ function Invoke-CheckUpdate {
         if ($OverrideTag) {
             $tag = $OverrideTag.Trim()
         } else {
+            $curlExe = Resolve-CurlExe
+            if (-not $curlExe) { exit 0 }
             $apiUrl = "https://api.github.com/repos/$LOREBOX_REPO/releases/latest"
-            $raw = & curl.exe -fsSL --connect-timeout 2 --max-time 3 -H "Accept: application/vnd.github+json" -H "User-Agent: LoreBox-RAG" $apiUrl 2>$null
+            $raw = & $curlExe -fsSL --connect-timeout 2 --max-time 3 -H "Accept: application/vnd.github+json" -H "User-Agent: LoreBox-RAG" $apiUrl 2>$null
             if ($LASTEXITCODE -ne 0 -or -not $raw) {
                 exit 0
             }
@@ -2929,6 +3546,14 @@ function Invoke-ShowReady {
         [string]$UrlArg
     )
     if (-not $BaseRoot) { $BaseRoot = (Get-Location).Path }
+    $updateLock = Enter-FileLock -LockPath (Join-Path $BaseRoot "bin\.update.lock") -TimeoutMs 0
+    if ($updateLock) {
+        try {
+            Restore-InterruptedBinUpdate -BaseRoot $BaseRoot
+        } finally {
+            Exit-FileLock -LockObj $updateLock
+        }
+    }
 
     # 组件状态（复用 Test-RuntimeStatus 快速校验核心文件与精确字节数）
     $rt = Test-RuntimeStatus -BaseRoot $BaseRoot

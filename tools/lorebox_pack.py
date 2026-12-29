@@ -16,11 +16,14 @@ LoreBox RAG — 通用一键生成知识库工具链 (lorebox-pack)
 """
 import argparse
 import collections
+import ctypes
 import hashlib
 import json
 import os
 import re
+import shutil
 import sys
+import time
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS_DIR = os.path.join(BASE_DIR, "web", "assets")
@@ -342,14 +345,143 @@ def _pdf_pages_to_markdown(page_texts):
     return "\n\n".join(f"## 第 {i + 1} 页\n{txt}" for i, txt in enumerate(cleaned_pages))
 
 
+def _is_pid_alive(pid):
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        k32 = ctypes.windll.kernel32
+        handle = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong(0)
+            if k32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return code.value == STILL_ACTIVE
+            return True
+        finally:
+            k32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def acquire_file_lock(lock_path, timeout_s=0.0):
+    """跨进程独占文件锁（Windows 使用 CreateFileW dwShareMode=0，与 PowerShell FileShare.None 互斥；进程崩溃由 OS 自动释放）。"""
+    os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
+    deadline = time.monotonic() + max(0.0, float(timeout_s or 0.0))
+    if os.name == "nt":
+        GENERIC_READ = 0x80000000
+        GENERIC_WRITE = 0x40000000
+        OPEN_ALWAYS = 4
+        FILE_ATTRIBUTE_NORMAL = 0x80
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+        k32 = ctypes.windll.kernel32
+        k32.CreateFileW.restype = ctypes.c_void_p
+        k32.CreateFileW.argtypes = [
+            ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+        ]
+        while True:
+            handle = k32.CreateFileW(
+                str(lock_path),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                None,
+                OPEN_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+            if handle and handle != INVALID_HANDLE_VALUE:
+                try:
+                    pid_bytes = f"{os.getpid()}\n".encode("ascii")
+                    written = ctypes.c_uint32(0)
+                    k32.SetFilePointer(ctypes.c_void_p(handle), 0, None, 0)
+                    k32.WriteFile(ctypes.c_void_p(handle), pid_bytes, len(pid_bytes), ctypes.byref(written), None)
+                    k32.SetEndOfFile(ctypes.c_void_p(handle))
+                except Exception:
+                    pass
+                return {"kind": "win32", "handle": handle, "path": str(lock_path)}
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(0.1)
+    else:
+        import fcntl
+        f = open(lock_path, "a+")
+        while True:
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                f.seek(0)
+                f.truncate()
+                f.write(f"{os.getpid()}\n")
+                f.flush()
+                return {"kind": "posix", "file": f, "path": str(lock_path)}
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    f.close()
+                    return None
+                time.sleep(0.1)
+
+
+def release_file_lock(lock_obj):
+    if not lock_obj:
+        return
+    path = lock_obj.get("path")
+    try:
+        if lock_obj.get("kind") == "win32":
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(lock_obj["handle"]))
+        elif lock_obj.get("kind") == "posix":
+            import fcntl
+            f = lock_obj["file"]
+            try:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+            finally:
+                f.close()
+    except Exception:
+        pass
+    if path:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def read_text_with_encoding_fallback(path):
+    """严格按 BOM -> UTF-8 -> GB18030 解码文本；仅在全部失败时替换解码并告警。"""
+    with open(path, "rb") as f:
+        raw = f.read()
+    if raw.startswith(b"\xef\xbb\xbf"):
+        return raw.decode("utf-8-sig")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    try:
+        return raw.decode("gb18030")
+    except UnicodeDecodeError:
+        pass
+    u_txt = raw.decode("utf-8", errors="replace")
+    g_txt = raw.decode("gb18030", errors="replace")
+    chosen = g_txt if g_txt.count("\ufffd") < u_txt.count("\ufffd") else u_txt
+    print(_c(f"[提示] 文档编码存在无法解码字符，已使用替换符保留可读内容：{os.path.basename(path)}", "33"))
+    return chosen
+
+
 def read_document_text(path):
     ext = os.path.splitext(path)[1].lower()
     if ext in (".md", ".markdown"):
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            return f.read(), ext
+        return read_text_with_encoding_fallback(path), ext
     if ext == ".txt":
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            txt = f.read()
+        txt = read_text_with_encoding_fallback(path)
         if not re.search(r"(?m)^#{1,4}\s+\S", txt):
             inferred, h_count = _infer_headings_in_text(txt)
             if h_count >= 1:
@@ -360,8 +492,7 @@ def read_document_text(path):
             import bs4  # noqa: F401
         except ImportError:
             raise RuntimeError("解析 .html 需要安装 beautifulsoup4: pip install beautifulsoup4")
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            return _html_to_markdown(f.read()), ".md"
+        return _html_to_markdown(read_text_with_encoding_fallback(path)), ".md"
     if ext == ".docx":
         try:
             import docx
@@ -1031,74 +1162,342 @@ def safe_folder_name(name, fallback):
     return cleaned or fallback
 
 
-def sync_knowledge_index():
-    """自动扫描根目录 knowledges/*/manifest.json 并刷新 web/knowledges_index.local.json（不污染 Git 追踪的 web/knowledges_index.json）"""
-    os.makedirs(PACKS_DIR, exist_ok=True)
-    read_path = LOCAL_INDEX_PATH if os.path.exists(LOCAL_INDEX_PATH) else INDEX_PATH
-    old_default = ""
-    old_order = []
-    if os.path.exists(read_path):
-        try:
-            with open(read_path, "r", encoding="utf-8") as f:
-                old_reg = json.load(f)
-            old_default = old_reg.get("defaultPack", "")
-            old_order = [p.get("id") for p in old_reg.get("packs", []) if p.get("id")]
-        except Exception:
-            pass
+def _parse_nonneg_int(val, field_name):
+    if val is None:
+        return 0
+    if isinstance(val, bool):
+        raise ValueError(f"{field_name} 不能是布尔值")
+    if isinstance(val, int):
+        if val < 0:
+            raise ValueError(f"{field_name} 不能为负数: {val}")
+        return val
+    if isinstance(val, float) and val.is_integer() and val >= 0:
+        return int(val)
+    if isinstance(val, str) and val.strip().isdigit():
+        return int(val.strip())
+    raise ValueError(f"{field_name} 类型无效: {val!r}")
 
-    found = {}
-    for entry_name in sorted(os.listdir(PACKS_DIR)):
-        pdir = os.path.join(PACKS_DIR, entry_name)
-        mpath = os.path.join(pdir, "manifest.json")
-        if not os.path.isdir(pdir) or not os.path.isfile(mpath):
+
+def _validate_rel_filename(val, default_name, field_name):
+    if val is None or val == "":
+        return default_name
+    if not isinstance(val, str):
+        raise ValueError(f"{field_name} 必须是字符串: {val!r}")
+    if os.path.isabs(val) or ".." in val.replace("\\", "/").split("/"):
+        raise ValueError(f"{field_name} 路径非法: {val!r}")
+    return val
+
+
+def recover_interrupted_pack(packs_dir, folder_name=None):
+    """扫描并恢复因崩溃/断电中断的知识库原子替换临时目录（.backup_* / .staging_*）。"""
+    if not os.path.isdir(packs_dir):
+        return
+    pat = re.compile(r"^\.(backup|staging)_(.+)_(\d+)$")
+    for entry in sorted(os.listdir(packs_dir)):
+        m = pat.match(entry)
+        if not m:
             continue
-        try:
-            with open(mpath, "r", encoding="utf-8") as f:
-                mf = json.load(f)
-            if not isinstance(mf, dict):
-                print(_c(f"[提示] 跳过格式异常的知识库 manifest：{entry_name}/manifest.json", "33"))
-                continue
-            kb_file = (mf.get("files") or {}).get("kb", "kb.json")
-            if not os.path.isfile(os.path.join(pdir, kb_file)):
-                print(_c(f"[提示] 知识库 '{entry_name}' 缺少数据文件 {kb_file}，已跳过。", "33"))
-                continue
-            pid = str(mf.get("id") or entry_name).strip() or entry_name
-            if pid in found:
-                new_pid = f"{pid}__{entry_name}"
-                suffix = 2
-                while new_pid in found:
-                    new_pid = f"{pid}__{entry_name}_{suffix}"
-                    suffix += 1
-                print(_c(f"[提示] 检测到重复知识库 ID '{pid}'（目录：{entry_name}），已自动重命名为 '{new_pid}' 避免覆盖。", "33"))
-                pid = new_pid
-            stats = mf.get("stats") if isinstance(mf.get("stats"), dict) else {}
-            found[pid] = {
-                "id": pid,
-                "name": str(mf.get("name") or pid),
-                "subtitle": str(mf.get("subtitle") or ""),
-                "icon": str(mf.get("icon") or "📚"),
-                "mode": str(mf.get("mode") or "qa"),
-                "modules": int(stats.get("modules", 0) or 0),
-                "items": int(stats.get("items", 0) or 0),
-                "path": entry_name,
+        kind, target_name, pid_str = m.group(1), m.group(2), m.group(3)
+        if folder_name and target_name != folder_name:
+            continue
+        if _is_pid_alive(int(pid_str)):
+            continue
+        full_path = os.path.join(packs_dir, entry)
+        if not os.path.isdir(full_path):
+            continue
+        target_path = os.path.join(packs_dir, target_name)
+        if kind == "backup":
+            if not os.path.exists(target_path):
+                try:
+                    os.rename(full_path, target_path)
+                    print(_c(f"[提示] 检测到上次知识库更新中断，已自动恢复：{target_name}", "33"))
+                except OSError as e:
+                    print(_c(f"[提示] 自动恢复知识库备份失败 ({entry}): {e}", "33"))
+            else:
+                shutil.rmtree(full_path, ignore_errors=True)
+        elif kind == "staging":
+            shutil.rmtree(full_path, ignore_errors=True)
+
+
+def write_pack_atomic(
+    packs_dir,
+    folder_name,
+    pack_id,
+    pack_name,
+    modules,
+    items,
+    final_vecs,
+    vec_sha,
+    subtitle="",
+    icon="📚",
+    mode="qa",
+    hold_lock=True,
+):
+    """以 staging + backup 原子方式写入/覆盖知识库，保证向量与 kb.json 永不失配。"""
+    os.makedirs(packs_dir, exist_ok=True)
+    lock_obj = None
+    if hold_lock:
+        lock_path = os.path.join(packs_dir, f".{folder_name}.lock")
+        lock_obj = acquire_file_lock(lock_path, timeout_s=0.0)
+        if not lock_obj:
+            raise RuntimeError(f"知识库「{folder_name}」正被另一个导入进程写入，请等待其完成后重试。")
+
+    pack_dir = os.path.join(packs_dir, folder_name)
+    pid = os.getpid()
+    staging_dir = os.path.join(packs_dir, f".staging_{folder_name}_{pid}")
+    backup_dir = os.path.join(packs_dir, f".backup_{folder_name}_{pid}")
+
+    try:
+        recover_interrupted_pack(packs_dir, folder_name)
+        if os.path.exists(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        os.makedirs(staging_dir, exist_ok=True)
+
+        # 保留用户手工微调过的 anchors.json / profile.json；否则在 staging 中生成初稿
+        old_anchors = os.path.join(pack_dir, "anchors.json")
+        st_anchors = os.path.join(staging_dir, "anchors.json")
+        if os.path.isfile(old_anchors):
+            shutil.copy2(old_anchors, st_anchors)
+        else:
+            with open(st_anchors, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(extract_auto_anchors(items), f, ensure_ascii=False, indent=2)
+
+        old_profile = os.path.join(pack_dir, "profile.json")
+        st_profile = os.path.join(staging_dir, "profile.json")
+        if os.path.isfile(old_profile):
+            shutil.copy2(old_profile, st_profile)
+        else:
+            profile = {
+                "schemaVersion": 2,
+                "rolePrompt": f"你是《{pack_name}》专属本地知识库助手。请严格依据检索到的【参考证据】简洁、准确地用中文作答。",
+                "coreRules": [
+                    "1. 优先严格依据【参考证据】作答，关键事实、数字、命令或定义忠实原文并标注 `[证据k]`。",
+                    "2. 若【参考证据】未覆盖该问题，请在第一行注明「⚠️ 知识库未直接命中，以下基于通用知识推理：」再回答。",
+                    "3. 严禁编造证据中未出现的参数或数据。",
+                ],
+                "essayRules": [
+                    "【综合分析作答准则】",
+                    "A. 按提问要点分条回应，先给结论再展开细节。",
+                    "B. 涉及命令/代码优先引用【参考证据】原文。",
+                ],
+                "enableStudyPipeline": mode == "study",
+                "suggestedPrompts": [f"总结《{pack_name}》的核心内容框架"],
             }
-        except Exception as e:
-            print(_c(f"[提示] 跳过损坏的知识库 manifest '{entry_name}': {e}", "33"))
+            with open(st_profile, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(profile, f, ensure_ascii=False, indent=2)
+
+        vec_out_path = os.path.join(staging_dir, "embeddings.int8.bin")
+        final_vecs.tofile(vec_out_path)
+        if not vec_sha:
+            with open(vec_out_path, "rb") as vf:
+                vec_sha = hashlib.sha256(vf.read()).hexdigest()[:16]
+
+        with open(os.path.join(staging_dir, "kb.json"), "w", encoding="utf-8", newline="\n") as f:
+            json.dump({"schemaVersion": 2, "packId": pack_id, "modules": modules, "items": items}, f, ensure_ascii=False, separators=(",", ":"))
+
+        manifest = {
+            "schemaVersion": 2,
+            "id": pack_id,
+            "name": pack_name,
+            "subtitle": subtitle or f"由 lorebox-pack 自动构建（{len(modules)} 个文档 / {len(items)} 条切片）",
+            "version": "1.0.0",
+            "icon": icon,
+            "mode": mode,
+            "language": "zh",
+            "embedding": {
+                "model": "bge-small-zh",
+                "dim": DIM,
+                "quant": "int8",
+                "queryPrefix": QUERY_PREFIX,
+                "rows": len(items),
+                "sha256Prefix": vec_sha,
+            },
+            "files": {
+                "kb": "kb.json",
+                "embeddings": "embeddings.int8.bin",
+                "profile": "profile.json",
+                "anchors": "anchors.json",
+            },
+            "categories": [{"id": "all", "label": f"全部 ({len(modules)})"}],
+            "stats": {"modules": len(modules), "items": len(items)},
+        }
+        with open(os.path.join(staging_dir, "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
+            json.dump(manifest, f, ensure_ascii=False, indent=2)
+
+        # 原子替换目录：若旧目录存在则先挪到 backup，失败自动回滚
+        if os.path.exists(backup_dir):
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        had_old = os.path.exists(pack_dir)
+        if had_old:
+            os.rename(pack_dir, backup_dir)
+        try:
+            os.rename(staging_dir, pack_dir)
+        except BaseException:
+            if had_old and os.path.exists(backup_dir) and not os.path.exists(pack_dir):
+                try:
+                    os.rename(backup_dir, pack_dir)
+                except OSError:
+                    pass
+            raise
+        if had_old and os.path.exists(backup_dir):
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        return vec_sha
+    except BaseException:
+        if os.path.exists(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+    finally:
+        if hold_lock and lock_obj:
+            release_file_lock(lock_obj)
+
+
+def _cleanup_stale_index_temps(index_path):
+    parent = os.path.dirname(os.path.abspath(index_path))
+    base = os.path.basename(index_path)
+    if not os.path.isdir(parent):
+        return
+    prefix = f"{base}.tmp."
+    for fn in os.listdir(parent):
+        if not fn.startswith(prefix):
             continue
+        pid_str = fn[len(prefix):]
+        if pid_str.isdigit() and not _is_pid_alive(int(pid_str)):
+            try:
+                os.remove(os.path.join(parent, fn))
+            except OSError:
+                pass
 
-    ordered = []
-    for pid in old_order:
-        if pid in found:
-            ordered.append(found.pop(pid))
-    for pid in sorted(found.keys()):
-        ordered.append(found[pid])
 
-    valid_ids = {p["id"] for p in ordered}
-    default_pack = old_default if old_default in valid_ids else (ordered[0]["id"] if ordered else "")
-    reg = {"schemaVersion": 2, "defaultPack": default_pack, "packs": ordered}
-    with open(LOCAL_INDEX_PATH, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(reg, f, ensure_ascii=False, indent=2)
-    return reg
+def sync_knowledge_index():
+    """自动扫描根目录 knowledges/*/manifest.json 并原子刷新 web/knowledges_index.local.json（带独占锁、坏库告警汇总与临时文件清理）。"""
+    os.makedirs(PACKS_DIR, exist_ok=True)
+    recover_interrupted_pack(PACKS_DIR)
+    _cleanup_stale_index_temps(LOCAL_INDEX_PATH)
+
+    lock_obj = acquire_file_lock(LOCAL_INDEX_PATH + ".lock", timeout_s=5.0)
+    if not lock_obj:
+        raise RuntimeError("索引文件正被另一个进程更新，请稍后重试。")
+
+    warnings = []
+    try:
+        read_path = LOCAL_INDEX_PATH if os.path.exists(LOCAL_INDEX_PATH) else INDEX_PATH
+        old_default = ""
+        old_order = []
+        if os.path.exists(read_path):
+            try:
+                with open(read_path, "r", encoding="utf-8") as f:
+                    old_reg = json.load(f)
+                if isinstance(old_reg, dict):
+                    old_default = str(old_reg.get("defaultPack") or "")
+                    old_order = [p.get("id") for p in (old_reg.get("packs") or []) if isinstance(p, dict) and p.get("id")]
+                else:
+                    raise ValueError("根节点不是 JSON 对象")
+            except Exception as e:
+                msg = f"原索引文件已损坏，已忽略并重建：{os.path.basename(read_path)}（{e}）"
+                warnings.append(msg)
+                print(_c(f"[提示] {msg}", "33"))
+
+        found = {}
+        for entry_name in sorted(os.listdir(PACKS_DIR)):
+            if entry_name.startswith("."):
+                continue
+            pdir = os.path.join(PACKS_DIR, entry_name)
+            if not os.path.isdir(pdir):
+                continue
+            mpath = os.path.join(pdir, "manifest.json")
+            if not os.path.isfile(mpath):
+                msg = f"跳过缺少 manifest.json 的目录：{entry_name}"
+                warnings.append(msg)
+                print(_c(f"[提示] {msg}", "33"))
+                continue
+            try:
+                with open(mpath, "r", encoding="utf-8") as f:
+                    mf = json.load(f)
+                if not isinstance(mf, dict):
+                    raise ValueError("manifest 根节点不是 JSON 对象")
+                files_cfg = mf.get("files")
+                if files_cfg is not None and not isinstance(files_cfg, dict):
+                    raise ValueError("files 字段必须是 JSON 对象")
+                kb_file = _validate_rel_filename((files_cfg or {}).get("kb"), "kb.json", "files.kb")
+                kb_path = os.path.join(pdir, kb_file)
+                if not os.path.isfile(kb_path):
+                    msg = f"知识库 '{entry_name}' 缺少数据文件 {kb_file}，已跳过。"
+                    warnings.append(msg)
+                    print(_c(f"[提示] {msg}", "33"))
+                    continue
+                try:
+                    with open(kb_path, "r", encoding="utf-8") as kf:
+                        kb_obj = json.load(kf)
+                    if not isinstance(kb_obj, dict):
+                        raise ValueError("根节点不是 JSON 对象")
+                    if "items" in kb_obj and not isinstance(kb_obj["items"], list):
+                        raise ValueError("items 字段不是数组")
+                except Exception as ke:
+                    msg = f"知识库 '{entry_name}' 数据文件 {kb_file} 损坏（{ke}），已跳过。"
+                    warnings.append(msg)
+                    print(_c(f"[提示] {msg}", "33"))
+                    continue
+                stats_raw = mf.get("stats")
+                if stats_raw is not None and not isinstance(stats_raw, dict):
+                    raise ValueError("stats 字段必须是 JSON 对象")
+                stats = stats_raw or {}
+                mods_n = _parse_nonneg_int(stats.get("modules"), "stats.modules")
+                items_n = _parse_nonneg_int(stats.get("items"), "stats.items")
+
+                pid = str(mf.get("id") or entry_name).strip() or entry_name
+                if pid in found:
+                    new_pid = f"{pid}__{entry_name}"
+                    suffix = 2
+                    while new_pid in found:
+                        new_pid = f"{pid}__{entry_name}_{suffix}"
+                        suffix += 1
+                    msg = f"检测到重复知识库 ID '{pid}'（目录：{entry_name}），已自动重命名为 '{new_pid}' 避免覆盖。"
+                    warnings.append(msg)
+                    print(_c(f"[提示] {msg}", "33"))
+                    pid = new_pid
+                found[pid] = {
+                    "id": pid,
+                    "name": str(mf.get("name") or pid),
+                    "subtitle": str(mf.get("subtitle") or ""),
+                    "icon": str(mf.get("icon") or "📚"),
+                    "mode": str(mf.get("mode") or "qa"),
+                    "modules": mods_n,
+                    "items": items_n,
+                    "path": entry_name,
+                }
+            except Exception as e:
+                msg = f"跳过损坏的知识库 manifest '{entry_name}': {e}"
+                warnings.append(msg)
+                print(_c(f"[提示] {msg}", "33"))
+                continue
+
+        ordered = []
+        for pid in old_order:
+            if pid in found:
+                ordered.append(found.pop(pid))
+        for pid in sorted(found.keys()):
+            ordered.append(found[pid])
+
+        valid_ids = {p["id"] for p in ordered}
+        default_pack = old_default if old_default in valid_ids else (ordered[0]["id"] if ordered else "")
+        reg = {"schemaVersion": 2, "defaultPack": default_pack, "packs": ordered}
+        tmp_idx = f"{LOCAL_INDEX_PATH}.tmp.{os.getpid()}"
+        try:
+            with open(tmp_idx, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(reg, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_idx, LOCAL_INDEX_PATH)
+        except BaseException:
+            if os.path.exists(tmp_idx):
+                try:
+                    os.remove(tmp_idx)
+                except OSError:
+                    pass
+            raise
+        if warnings:
+            print(_c(f"[提示] 知识库同步汇总：跳过或修复 {len(warnings)} 项异常，请核查上方日志。", "33"))
+        return reg
+    finally:
+        release_file_lock(lock_obj)
 
 
 def main():
@@ -1144,171 +1543,130 @@ def main():
         print(_c(f"[错误] 未在 {input_path} 找到支持的文档 (.md/.txt/.html/.docx/.pdf)", "31"))
         sys.exit(1)
 
-    pack_dir = os.path.join(PACKS_DIR, folder_name)
-    os.makedirs(pack_dir, exist_ok=True)
-
-    # 加载已有向量哈希缓存以支持增量编码
-    old_hash_to_vec = {}
-    old_kb_path = os.path.join(pack_dir, "kb.json")
-    old_vec_path = os.path.join(pack_dir, "embeddings.int8.bin")
-    if os.path.exists(old_kb_path) and os.path.exists(old_vec_path):
-        try:
-            with open(old_kb_path, "r", encoding="utf-8") as f:
-                old_kb = json.load(f)
-            old_vecs = np.fromfile(old_vec_path, dtype=np.int8).reshape(-1, DIM)
-            old_items = old_kb.get("items", [])
-            if len(old_items) == old_vecs.shape[0]:
-                for idx, it in enumerate(old_items):
-                    h = it.get("hash")
-                    if h:
-                        old_hash_to_vec[h] = old_vecs[idx]
-        except Exception:
-            pass
-
-    modules = []
-    items = []
-    uid = 0
-
-    for f_idx, fpath in enumerate(files):
-        base_name = os.path.splitext(os.path.basename(fpath))[0]
-        mod_id = f"mod-{f_idx + 1}"
-        mod_title = f"文档 {f_idx + 1}：{base_name}"
-        try:
-            raw_text, _ = read_document_text(fpath)
-        except RuntimeError as e:
-            print(f"[错误] {e}")
-            sys.exit(1)
-        if not raw_text.strip():
-            continue
-        raw_chunks = chunk_markdown(
-            raw_text,
-            mod_id,
-            mod_title,
-            max_chars=args.chunk_size,
-            overlap=args.overlap,
-            min_chars=args.min_chunk_size,
-        )
-        for ch in raw_chunks:
-            embed_input = (ch["sec"] + " " + ch["text"]).strip()
-            h = hashlib.sha256(embed_input.encode("utf-8")).hexdigest()[:16]
-            item_obj = {
-                "id": f"kb-{uid}",
-                "modId": mod_id,
-                "cat": "docs",
-                "mod": mod_title,
-                "sec": ch["sec"],
-                "stype": ch["stype"],
-                "title": ch["title"],
-                "text": ch["text"],
-                "hash": h,
-            }
-            if ch.get("lang"):
-                item_obj["lang"] = ch["lang"]
-            items.append(item_obj)
-            uid += 1
-
-        modules.append({
-            "id": mod_id,
-            "code": f"文档 {f_idx + 1}",
-            "name": base_name,
-            "title": mod_title,
-            "cat": "docs",
-            "badge": "文档",
-            "summary": os.path.basename(fpath),
-            "itemCount": len(raw_chunks),
-        })
-
-    if not items:
-        print(_c("[错误] 切片结果为空，请检查源文档内容", "31"))
+    os.makedirs(PACKS_DIR, exist_ok=True)
+    target_lock = acquire_file_lock(os.path.join(PACKS_DIR, f".{folder_name}.lock"), timeout_s=0.0)
+    if not target_lock:
+        print(_c(f"[错误] 知识库「{folder_name}」正被另一个导入进程写入，请等待其完成后重试。", "31"))
         sys.exit(1)
 
-    # 增量 BGE 编码
-    need_encode_indices = []
-    need_encode_texts = []
-    final_vecs = np.zeros((len(items), DIM), dtype=np.int8)
+    try:
+        recover_interrupted_pack(PACKS_DIR, folder_name)
+        pack_dir = os.path.join(PACKS_DIR, folder_name)
 
-    for idx, it in enumerate(items):
-        if it["hash"] in old_hash_to_vec:
-            final_vecs[idx] = old_hash_to_vec[it["hash"]]
-        else:
-            need_encode_indices.append(idx)
-            need_encode_texts.append((it["sec"] + " " + it["text"]).strip())
+        # 加载已有向量哈希缓存以支持增量编码
+        old_hash_to_vec = {}
+        old_kb_path = os.path.join(pack_dir, "kb.json")
+        old_vec_path = os.path.join(pack_dir, "embeddings.int8.bin")
+        if os.path.exists(old_kb_path) and os.path.exists(old_vec_path):
+            try:
+                with open(old_kb_path, "r", encoding="utf-8") as f:
+                    old_kb = json.load(f)
+                old_vecs = np.fromfile(old_vec_path, dtype=np.int8).reshape(-1, DIM)
+                old_items = old_kb.get("items", [])
+                if len(old_items) == old_vecs.shape[0]:
+                    for idx, it in enumerate(old_items):
+                        h = it.get("hash")
+                        if h:
+                            old_hash_to_vec[h] = old_vecs[idx]
+            except Exception:
+                pass
 
-    reused = len(items) - len(need_encode_indices)
-    print(_c(f"[信息] 共切片 {len(items)} 条（来自 {len(modules)} 个文档），增量复用 {reused} 条，需新编码 {len(need_encode_indices)} 条", "36"))
+        modules = []
+        items = []
+        uid = 0
 
-    if need_encode_indices:
-        vocab = load_vocab(VOCAB_PATH)
-        session = ort.InferenceSession(ONNX_PATH, providers=["CPUExecutionProvider"])
-        new_f32 = encode_texts(session, vocab, need_encode_texts, max_len=256)
-        new_i8 = np.clip(np.rint(new_f32 * 127.0), -127, 127).astype(np.int8)
-        for j, idx in enumerate(need_encode_indices):
-            final_vecs[idx] = new_i8[j]
+        for f_idx, fpath in enumerate(files):
+            base_name = os.path.splitext(os.path.basename(fpath))[0]
+            mod_id = f"mod-{f_idx + 1}"
+            mod_title = f"文档 {f_idx + 1}：{base_name}"
+            try:
+                raw_text, _ = read_document_text(fpath)
+            except RuntimeError as e:
+                print(f"[错误] {e}")
+                sys.exit(1)
+            if not raw_text.strip():
+                continue
+            raw_chunks = chunk_markdown(
+                raw_text,
+                mod_id,
+                mod_title,
+                max_chars=args.chunk_size,
+                overlap=args.overlap,
+                min_chars=args.min_chunk_size,
+            )
+            for ch in raw_chunks:
+                embed_input = (ch["sec"] + " " + ch["text"]).strip()
+                h = hashlib.sha256(embed_input.encode("utf-8")).hexdigest()[:16]
+                item_obj = {
+                    "id": f"kb-{uid}",
+                    "modId": mod_id,
+                    "cat": "docs",
+                    "mod": mod_title,
+                    "sec": ch["sec"],
+                    "stype": ch["stype"],
+                    "title": ch["title"],
+                    "text": ch["text"],
+                    "hash": h,
+                }
+                if ch.get("lang"):
+                    item_obj["lang"] = ch["lang"]
+                items.append(item_obj)
+                uid += 1
 
-    vec_out_path = os.path.join(pack_dir, "embeddings.int8.bin")
-    final_vecs.tofile(vec_out_path)
-    with open(vec_out_path, "rb") as vf:
-        vec_sha = hashlib.sha256(vf.read()).hexdigest()[:16]
+            modules.append({
+                "id": mod_id,
+                "code": f"文档 {f_idx + 1}",
+                "name": base_name,
+                "title": mod_title,
+                "cat": "docs",
+                "badge": "文档",
+                "summary": os.path.basename(fpath),
+                "itemCount": len(raw_chunks),
+            })
 
-    # 写 kb.json
-    with open(os.path.join(pack_dir, "kb.json"), "w", encoding="utf-8", newline="\n") as f:
-        json.dump({"schemaVersion": 2, "packId": pack_id, "modules": modules, "items": items}, f, ensure_ascii=False, separators=(",", ":"))
+        if not items:
+            print(_c("[错误] 切片结果为空，请检查源文档内容", "31"))
+            sys.exit(1)
 
-    # 若 anchors.json / profile.json 不存在则生成初稿（避免覆盖用户手工微调）
-    anchors_path = os.path.join(pack_dir, "anchors.json")
-    if not os.path.exists(anchors_path):
-        with open(anchors_path, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(extract_auto_anchors(items), f, ensure_ascii=False, indent=2)
+        # 增量 BGE 编码
+        need_encode_indices = []
+        need_encode_texts = []
+        final_vecs = np.zeros((len(items), DIM), dtype=np.int8)
 
-    profile_path = os.path.join(pack_dir, "profile.json")
-    if not os.path.exists(profile_path):
-        profile = {
-            "schemaVersion": 2,
-            "rolePrompt": f"你是《{args.name}》专属本地知识库助手。请严格依据检索到的【参考证据】简洁、准确地用中文作答。",
-            "coreRules": [
-                "1. 优先严格依据【参考证据】作答，关键事实、数字、命令或定义忠实原文并标注 `[证据k]`。",
-                "2. 若【参考证据】未覆盖该问题，请在第一行注明「⚠️ 知识库未直接命中，以下基于通用知识推理：」再回答。",
-                "3. 严禁编造证据中未出现的参数或数据。"
-            ],
-            "essayRules": [
-                "【综合分析作答准则】",
-                "A. 按提问要点分条回应，先给结论再展开细节。",
-                "B. 涉及命令/代码优先引用【参考证据】原文。"
-            ],
-            "enableStudyPipeline": args.mode == "study",
-            "suggestedPrompts": [f"总结《{args.name}》的核心内容框架"],
-        }
-        with open(profile_path, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(profile, f, ensure_ascii=False, indent=2)
+        for idx, it in enumerate(items):
+            if it["hash"] in old_hash_to_vec:
+                final_vecs[idx] = old_hash_to_vec[it["hash"]]
+            else:
+                need_encode_indices.append(idx)
+                need_encode_texts.append((it["sec"] + " " + it["text"]).strip())
 
-    manifest = {
-        "schemaVersion": 2,
-        "id": pack_id,
-        "name": args.name,
-        "subtitle": args.subtitle or f"由 lorebox-pack 自动构建（{len(modules)} 个文档 / {len(items)} 条切片）",
-        "version": "1.0.0",
-        "icon": args.icon,
-        "mode": args.mode,
-        "language": "zh",
-        "embedding": {
-            "model": "bge-small-zh",
-            "dim": DIM,
-            "quant": "int8",
-            "queryPrefix": QUERY_PREFIX,
-            "rows": len(items),
-            "sha256Prefix": vec_sha,
-        },
-        "files": {
-            "kb": "kb.json",
-            "embeddings": "embeddings.int8.bin",
-            "profile": "profile.json",
-            "anchors": "anchors.json",
-        },
-        "categories": [{"id": "all", "label": f"全部 ({len(modules)})"}],
-        "stats": {"modules": len(modules), "items": len(items)},
-    }
-    with open(os.path.join(pack_dir, "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
-        json.dump(manifest, f, ensure_ascii=False, indent=2)
+        reused = len(items) - len(need_encode_indices)
+        print(_c(f"[信息] 共切片 {len(items)} 条（来自 {len(modules)} 个文档），增量复用 {reused} 条，需新编码 {len(need_encode_indices)} 条", "36"))
+
+        if need_encode_indices:
+            vocab = load_vocab(VOCAB_PATH)
+            session = ort.InferenceSession(ONNX_PATH, providers=["CPUExecutionProvider"])
+            new_f32 = encode_texts(session, vocab, need_encode_texts, max_len=256)
+            new_i8 = np.clip(np.rint(new_f32 * 127.0), -127, 127).astype(np.int8)
+            for j, idx in enumerate(need_encode_indices):
+                final_vecs[idx] = new_i8[j]
+
+        vec_sha = write_pack_atomic(
+            packs_dir=PACKS_DIR,
+            folder_name=folder_name,
+            pack_id=pack_id,
+            pack_name=args.name,
+            modules=modules,
+            items=items,
+            final_vecs=final_vecs,
+            vec_sha="",
+            subtitle=args.subtitle,
+            icon=args.icon,
+            mode=args.mode,
+            hold_lock=False,
+        )
+    finally:
+        release_file_lock(target_lock)
 
     # 同步刷新 web/knowledges_index.local.json 运行时注册表
     sync_knowledge_index()

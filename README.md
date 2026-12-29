@@ -23,11 +23,11 @@
 | 项目 | 要求 / 建议 |
 | :--- | :--- |
 | **操作系统** | 仅支持 **Windows 10 / 11（64 位）** |
-| **使用 7B 模型（主力档）** | 建议 **8 GB 显存独显或 16 GB 内存**及以上，正确率最高（约 4.4 GB） |
-| **使用 3B 模型（均衡档）** | **8 GB 内存或核显**优先推荐，正确率明显好于 1.5B（约 1.9 GB，非商用研究许可） |
-| **使用 1.5B 模型（保底档）** | **4 GB 内存、纯 CPU** 就能跑，老办公本可用（约 1.0 GB） |
-| **无独显（纯 CPU）** | 8 GB 内存可优先选 3B，4 GB 老办公本选 1.5B，或直接用「只搜原文」模式 |
-| **首次下载流量** | 运行组件约 **63 MB**（`llama.cpp` 约 30 MB + 中文语义模型约 23 MB + WASM 运行库约 10 MB，仅首次下载）+ 本地模型约 **1.0 GB**（1.5B）、**1.9 GB**（3B）或 **4.4 GB**（7B）；同时下载 7B+1.5B 约 **5.4 GB** |
+| **使用 7B 模型（主力档）** | 建议 **6 GB+ 显存独显（推荐 8 GB 显存）且 12 GB+ 内存（推荐 16 GB）**，正确率最高（约 4.4 GB） |
+| **使用 3B 模型（均衡档）** | **8 GB+ 内存的核显、纯 CPU 或 4 GB 独显**优先推荐，正确率明显好于 1.5B（约 2.0 GB，非商用研究许可） |
+| **使用 1.5B 模型（保底档）** | **内存不足 8 GB（如 4 GB 老办公本）**、纯 CPU 就能跑（约 1.0 GB） |
+| **无独显（纯 CPU）** | 8 GB+ 内存优先推荐 3B，不足 8 GB（如 4 GB 老办公本）选 1.5B，或直接用「只搜原文」模式 |
+| **首次下载流量** | 运行组件约 **63 MB**（`llama.cpp` 约 30 MB + 中文语义模型约 23 MB + WASM 运行库约 10 MB，仅首次下载）+ 本地模型约 **1.0 GB**（1.5B）、**2.0 GB**（3B）或 **4.4 GB**（7B）；组合下载 **7B+3B** 约 **6.4 GB**、**7B+1.5B** 约 **5.4 GB** |
 
 ## 快速开始（3 步上手）
 
@@ -60,10 +60,10 @@
 - **中文语义检索模型 `Xenova/bge-small-zh-v1.5`（约 23 MB）**：下载 `onnx/model_quantized.onnx`，重命名为 `bge_model_quantized.onnx` 放入 `web\assets\` 目录。[魔搭下载](https://modelscope.cn/models/Xenova/bge-small-zh-v1.5/files) · [Hugging Face 备用](https://huggingface.co/Xenova/bge-small-zh-v1.5/tree/main/onnx)
 - **ONNX Runtime WASM 运行库（`1.18.0`，约 10 MB）**：下载 `ort-wasm-simd.wasm` 放入 `web\assets\` 目录。[国内镜像直链](https://registry.npmmirror.com/onnxruntime-web/1.18.0/files/dist/ort-wasm-simd.wasm) · [unpkg 官方直链](https://unpkg.com/onnxruntime-web@1.18.0/dist/ort-wasm-simd.wasm)
 - **推荐本地大模型**（手动下载后放入 `models\` 目录）：
-  - **`Qwen2.5-7B-Instruct (Q4_K_M)`（约 4.4 GB，2 个分卷都要下载 · Apache 2.0）**：主力档，建议 8GB 显存独显或 16GB 内存，正确率最高。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/files)
-  - **`Qwen2.5-3B-Instruct (Q4_K_M)`（约 1.9 GB，单文件 · 非商用研究许可）**：均衡档，8GB 内存或核显优先推荐，正确率明显好于 1.5B。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-3B-Instruct-GGUF/files)  
+  - **`Qwen2.5-7B-Instruct (Q4_K_M)`（约 4.4 GB，2 个分卷都要下载 · Apache 2.0）**：主力档，需 6 GB+ 显存独显（推荐 8 GB）且 12 GB+ 内存（推荐 16 GB），正确率最高。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-7B-Instruct-GGUF/files)
+  - **`Qwen2.5-3B-Instruct (Q4_K_M)`（约 2.0 GB，单文件 · 非商用研究许可）**：均衡档，8 GB+ 内存的核显、纯 CPU 或 4 GB 独显优先推荐，正确率明显好于 1.5B。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-3B-Instruct-GGUF/files)  
     > **许可提示**：`Qwen2.5-3B-Instruct` 采用 **Qwen Research License 非商用研究许可**（非 Apache 2.0），仅供个人学习与研究评估，请用户按需自行从官方上游下载使用，勿用于商业用途。
-  - **`Qwen2.5-1.5B-Instruct (Q4_K_M)`（约 1.0 GB，单文件 · Apache 2.0）**：保底档，4GB 内存、纯 CPU 就能跑，老办公本可用。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/files)
+  - **`Qwen2.5-1.5B-Instruct (Q4_K_M)`（约 1.0 GB，单文件 · Apache 2.0）**：保底档，内存不足 8 GB（如 4 GB 老办公本）纯 CPU 就能跑。[魔搭下载](https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/files)
 
 ## 常见问题
 

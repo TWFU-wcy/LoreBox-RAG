@@ -35,7 +35,10 @@
     var CN_NUMS = "一二三四五六七八九十";
 
     function isChoiceLike(s) {
-      return /(?:^|[\s\n•·\-（(：:])A\s*[\.、．\)）]\s*\S/.test(s) && /(?:^|[\s\n•·\-（(：:])B\s*[\.、．\)）]\s*\S/.test(s);
+      if (!s || typeof s !== "string") return false;
+      var hasA = /(?:^|[\s\n•·\-（(：:])[AaＡａ]\s*(?:[、．）]|[\.\)](?=\s|[^\x00-\x7f]|$))\s*\S/.test(s);
+      var hasB = /(?:^|[\s\n•·\-（(：:])[BbＢｂ]\s*(?:[、．）]|[\.\)](?=\s|[^\x00-\x7f]|$))\s*\S/.test(s);
+      return hasA && hasB;
     }
 
     function parseEssaySubQuestions(raw) {
@@ -349,31 +352,64 @@
       var s = String(text || "").trim();
       if (!s || maxTokens <= 0) return "";
       if (estimateTokens(s) <= maxTokens) return s;
-      // 粗略按每字符平均 token 估算目标字符数并收敛
       var ratio = s.length / Math.max(1, estimateTokens(s));
-      var targetChars = Math.max(120, Math.floor(maxTokens * ratio * 0.92));
+      var targetChars = Math.max(16, Math.floor(maxTokens * ratio * 0.92));
       var marker = "\n...（问题过长已省略中间部分）...\n";
-      while (targetChars >= 120) {
-        var keep = Math.max(40, targetChars - marker.length);
-        var headLen = Math.floor(keep * 0.65);
-        var tailLen = keep - headLen;
-        var candidate = s.slice(0, headLen) + marker + s.slice(s.length - tailLen);
+      while (targetChars >= 16) {
+        var useMarker = targetChars > marker.length + 24;
+        var candidate;
+        if (useMarker) {
+          var keep = targetChars - marker.length;
+          var headLen = Math.floor(keep * 0.65);
+          var tailLen = keep - headLen;
+          candidate = s.slice(0, headLen) + marker + s.slice(s.length - tailLen);
+        } else {
+          candidate = s.slice(0, Math.max(8, targetChars)) + "...";
+        }
         if (estimateTokens(candidate) <= maxTokens) return candidate;
-        targetChars = Math.floor(targetChars * 0.85);
+        targetChars = Math.floor(targetChars * 0.8);
       }
-      return s.slice(0, 120) + "...";
+      return s.slice(0, 8) + "...";
+    }
+
+    function fitQuestionToBudget(text, maxTokens) {
+      var s = String(text || "").trim();
+      if (!s || maxTokens <= 0) return { text: "", truncated: !!s };
+      if (estimateTokens(s) <= maxTokens) return { text: s, truncated: false };
+      return { text: compressTextToTokenBudget(s, maxTokens), truncated: true };
+    }
+
+    function makeContextOverflowError(inToks) {
+      var ce = new Error("输入内容过长（估算 " + inToks + " tokens），超出当前模型上下文窗口（" + contextWindow + " tokens），请精简问题后重试。");
+      ce.name = "ContextOverflowError";
+      return ce;
     }
 
     function isEvidenceRelevant(r, meta, neuralUsed) {
       if (!r || !r.item) return false;
       var hasAnchors = !!(meta && meta.hasAnchors);
+      var topScore = (meta && typeof meta.topScore === "number") ? meta.topScore : 0;
+      var corpusSize = (meta && typeof meta.corpusSize === "number") ? meta.corpusSize : 0;
+      var queryGroupCount = (meta && typeof meta.queryGroupCount === "number") ? meta.queryGroupCount : 0;
+      var exactHit = !!r.exactPhraseHit;
+      var anchorHits = r.anchorHits || 0;
+      var lowDfHits = r.matchedLowDfHits || 0;
+      var coverage = r.coverage || 0;
+      var minDf = r.minMatchedDfRatio !== undefined ? r.minMatchedDfRatio : 1.0;
+
       if (neuralUsed) {
-        if (hasAnchors && (r.anchorHits || 0) === 0 && (r.semSim || 0) < 0.64) return false;
+        if (hasAnchors && anchorHits === 0 && (r.semSim || 0) < 0.64) return false;
+        if ((r.semSim || 0) < 0.45 && !exactHit && anchorHits === 0 && !((r.lexScore || 0) >= 12 && lowDfHits > 0)) return false;
         if ((r.score || 0) < 22 && (r.semSim || 0) < 0.64 && !((r.lexScore || 0) >= 5 && (r.semSim || 0) >= 0.52)) return false;
+        if (topScore >= 40 && (r.score || 0) < topScore * 0.35 && (r.semSim || 0) < 0.62 && !exactHit && anchorHits === 0) return false;
         return true;
       }
       if ((r.score || 0) < 3.5) return false;
-      if (hasAnchors && (r.anchorHits || 0) === 0 && (r.score || 0) < 12) return false;
+      if (hasAnchors && anchorHits === 0 && (r.score || 0) < 12) return false;
+      if (topScore > 0 && (r.score || 0) < topScore * 0.28 && !exactHit && anchorHits === 0) return false;
+      if (corpusSize >= 6 && !exactHit && anchorHits === 0 && lowDfHits === 0 && !(coverage >= 0.6 && (r.score || 0) >= 18)) return false;
+      if (queryGroupCount >= 4 && !exactHit && anchorHits === 0 && coverage < 0.25 && (r.score || 0) < 14) return false;
+      if ((r.distinctHits || 0) <= 1 && queryGroupCount >= 3 && minDf >= 0.25 && !exactHit && anchorHits === 0) return false;
       return true;
     }
 
@@ -491,20 +527,39 @@
         perQueryTop.push({ label: queryLabels[qi], query: qText, results: filtered });
       }
 
-      var picked = [];
-      var seenIdx = Object.create(null);
-      var totalChars = 0;
+      var isOptPath = !!(parsed && parsed.options && parsed.options.length >= 2);
+      var optQueryCount = 0;
+      var hasStemQuery = false;
+      for (var ql = 0; ql < queryLabels.length; ql++) {
+        if (queryLabels[ql] === "题干") hasStemQuery = true;
+        else if (queryLabels[ql].indexOf("选项") === 0) optQueryCount++;
+      }
+      var defaultMaxEv = contextWindow >= 8192 ? 8 : 5;
+      var maxEvidence = optsArg.maxEvidence
+        ? optsArg.maxEvidence
+        : (isOptPath ? Math.max(defaultMaxEv, optQueryCount + (hasStemQuery ? 1 : 0)) : defaultMaxEv);
 
-      function tryAdd(r, fromLabel) {
-        if (!r || seenIdx[r.idx]) return false;
-        var snipMax = contextWindow >= 8192
-          ? ((r.item && r.item.stype === "code") ? 760 : 640)
-          : 420;
-        var snip = formatEvidenceSnippet(r.item, snipMax);
-        if (picked.length > 0 && totalChars + snip.length > charBudget) return false;
-        seenIdx[r.idx] = 1;
+      var picked = [];
+      var pickedByIdx = Object.create(null);
+      var totalChars = 0;
+      var defaultSnipMax = contextWindow >= 8192 ? 640 : 420;
+
+      function tryAdd(r, fromLabel, customSnipMax, allowOverBudget) {
+        if (!r) return false;
+        if (pickedByIdx[r.idx]) {
+          var existing = pickedByIdx[r.idx];
+          if (fromLabel && existing.from.indexOf(fromLabel) === -1) {
+            existing.from += "/" + fromLabel;
+          }
+          return false;
+        }
+        var snipCap = customSnipMax || (contextWindow >= 8192
+          ? ((r.item && r.item.stype === "code") ? 760 : defaultSnipMax)
+          : defaultSnipMax);
+        var snip = formatEvidenceSnippet(r.item, snipCap);
+        if (!allowOverBudget && picked.length > 0 && totalChars + snip.length > charBudget) return false;
         totalChars += snip.length;
-        picked.push({
+        var evObj = {
           evidenceId: picked.length + 1,
           from: fromLabel,
           score: r.score,
@@ -512,20 +567,50 @@
           semPct: r.semPct || Math.round(Math.max(0, Math.min(1, r.semSim || 0)) * 100),
           item: r.item,
           snippet: snip
-        });
+        };
+        pickedByIdx[r.idx] = evObj;
+        picked.push(evObj);
         return true;
       }
 
-      if (perQueryTop.length && perQueryTop[0].label === "题干") {
-        var stemRes = perQueryTop[0].results;
-        for (var sr = 0; sr < Math.min(2, stemRes.length) && picked.length < maxEvidence; sr++) {
-          tryAdd(stemRes[sr], "题干");
+      if (isOptPath) {
+        // 先保证每个选项至少有 1 条证据（共享命中则合并来源标记，并尝试下一条未选证据），再补题干与高分池
+        var optSnipMax = Math.min(defaultSnipMax, Math.max(180, Math.floor(charBudget / Math.max(1, optQueryCount + (hasStemQuery ? 1 : 0)))));
+        for (var pq = 0; pq < perQueryTop.length && picked.length < maxEvidence; pq++) {
+          if (perQueryTop[pq].label === "题干") continue;
+          var optRes = perQueryTop[pq].results;
+          var addedOpt = false;
+          for (var oc = 0; oc < optRes.length; oc++) {
+            if (pickedByIdx[optRes[oc].idx]) {
+              if (optRes[oc].from !== perQueryTop[pq].label) {
+                var exEv = pickedByIdx[optRes[oc].idx];
+                if (exEv.from.indexOf(perQueryTop[pq].label) === -1) exEv.from += "/" + perQueryTop[pq].label;
+              }
+              continue;
+            }
+            if (tryAdd(optRes[oc], perQueryTop[pq].label, optSnipMax, true)) {
+              addedOpt = true;
+              break;
+            }
+          }
+          if (!addedOpt && optRes.length > 0 && pickedByIdx[optRes[0].idx]) {
+            var sharedEv = pickedByIdx[optRes[0].idx];
+            if (sharedEv.from.indexOf(perQueryTop[pq].label) === -1) sharedEv.from += "/" + perQueryTop[pq].label;
+          }
+        }
+        if (perQueryTop.length && perQueryTop[0].label === "题干") {
+          var stemRes = perQueryTop[0].results;
+          for (var sr = 0; sr < Math.min(2, stemRes.length) && picked.length < maxEvidence; sr++) {
+            tryAdd(stemRes[sr], "题干");
+          }
+        }
+      } else if (perQueryTop.length && perQueryTop[0].label === "题干") {
+        var stemRes2 = perQueryTop[0].results;
+        for (var sr2 = 0; sr2 < Math.min(2, stemRes2.length) && picked.length < maxEvidence; sr2++) {
+          tryAdd(stemRes2[sr2], "题干");
         }
       }
-      for (var pq = 0; pq < perQueryTop.length && picked.length < maxEvidence; pq++) {
-        if (perQueryTop[pq].label === "题干") continue;
-        if (perQueryTop[pq].results.length > 0) tryAdd(perQueryTop[pq].results[0], perQueryTop[pq].label);
-      }
+
       var pool = [];
       for (var p = 0; p < perQueryTop.length; p++) {
         for (var k = 0; k < perQueryTop[p].results.length; k++) {
@@ -539,7 +624,7 @@
 
       return {
         evidence: picked,
-        isOptionMultiPath: !!(parsed && parsed.options && parsed.options.length >= 2),
+        isOptionMultiPath: isOptPath,
         queriesUsed: queryLabels,
         primaryResults: perQueryTop.length ? perQueryTop[0].results : [],
         isNegated: engine.detectNegation(rawInput),
@@ -644,14 +729,19 @@
         subEvidenceLists.push(subPicked);
       }
 
+      var subNegated = subs.map(function (s) {
+        return engine.detectNegation((s && s.text) || "");
+      });
+
       return {
         isSubQuestionMultiPath: true,
         background: parsedEssay.background || "",
         subQuestions: subs,
         subEvidenceLists: subEvidenceLists,
+        subNegated: subNegated,
         evidence: allEvidence,
         queriesUsed: queryLabels,
-        isNegated: engine.detectNegation((parsedEssay.background || "") + "\n" + subs.map(function (s) { return s.text; }).join("\n")),
+        isNegated: subNegated.some(Boolean),
         neuralUsed: neuralUsedAny,
         neuralDegraded: neuralDegraded
       };
@@ -669,12 +759,24 @@
     }
 
     function buildMessages(rawQuestion, qType, ragResult, profile) {
-      // 无知识库纯对话模式（单轮）
+      // 无知识库纯对话模式（单轮，严格按上下文预算压缩）
       if (!ragResult) {
-        return [
-          { role: "system", content: "你是 LoreBox（知匣）离线本地 AI 助手。当前未挂载知识库，处于纯本地模型对话模式。请清晰、准确、简洁地用中文回答问题。" },
-          { role: "user", content: rawQuestion.trim() }
+        var pureSys = "你是 LoreBox（知匣）离线本地 AI 助手。当前未挂载知识库，处于纯本地模型对话模式。请清晰、准确、简洁地用中文回答问题。";
+        var pureMinOut = Math.min(512, Math.floor(contextWindow * 0.25));
+        var pureQMax = contextWindow - estimateTokens(pureSys) - pureMinOut - 180;
+        if (pureQMax < 64) {
+          throw makeContextOverflowError(estimateTokens(pureSys) + estimateTokens(rawQuestion));
+        }
+        var pureFitted = fitQuestionToBudget(rawQuestion, pureQMax);
+        var pureUserContent = pureFitted.truncated
+          ? ("（注：原始问题过长，已自动省略中间部分以适配当前上下文窗口）\n" + pureFitted.text)
+          : pureFitted.text;
+        var pureMsgs = [
+          { role: "system", content: pureSys },
+          { role: "user", content: pureUserContent }
         ];
+        if (pureFitted.truncated) pureMsgs._truncated = true;
+        return pureMsgs;
       }
 
       var prof = mergeProfile(profile);
@@ -706,7 +808,8 @@
       var qTextClean = String(rawQuestion || "").trim();
       var evReserve = hasEvidence ? Math.min(600, Math.floor(contextWindow * 0.25)) : 0;
       var qMaxTokens = Math.max(180, contextWindow - estimateTokens(sysText) - minOutTokens - 220 - evReserve);
-      var qFitted = compressTextToTokenBudget(qTextClean, qMaxTokens);
+      var qFit = fitQuestionToBudget(qTextClean, qMaxTokens);
+      var qFitted = qFit.text;
 
       var questionPart = "【参考证据】\n\n\n【当前问题】\n" + qFitted + negHint;
       var evText = "（未检索到高相关原文）";
@@ -719,15 +822,18 @@
         }
       }
 
-      var userPrompt = "【参考证据】\n" + evText + "\n\n【当前问题】\n" + qFitted + negHint;
+      var truncNotice = qFit.truncated ? "（注：原始问题过长，已自动省略中间部分以适配当前上下文窗口）\n" : "";
+      var userPrompt = truncNotice + "【参考证据】\n" + evText + "\n\n【当前问题】\n" + qFitted + negHint;
 
-      return [
+      var msgs = [
         { role: "system", content: sysText },
         { role: "user", content: userPrompt }
       ];
+      if (qFit.truncated) msgs._truncated = true;
+      return msgs;
     }
 
-    function buildSubQuestionMessages(background, subQ, subEvidence, subIndex, totalSubs, profile) {
+    function buildSubQuestionMessages(background, subQ, subEvidence, subIndex, totalSubs, profile, isNegated) {
       var prof = mergeProfile(profile);
       var sysLines = [
         prof.rolePrompt + " 当前正在逐小问分步作答第 " + subIndex + " / " + totalSubs + " 问。",
@@ -738,29 +844,55 @@
         "4. 严格审题：若题干或括号内明确指定了参数/格式要求（如「需体现 -l 与 -p」），必须在命令中真实写出该参数并解释其真实含义，不得用互斥参数替代或遗漏；涉及数量计算时必须先逐项列出「参与方 → 节点数」再求和，算出正确结果后严禁自我推翻；涉及日志故障须分清「日志直接现象/机制」与「底层根因」；涉及清理数据重启节点须写全「停节点 → 清数据 → 启节点 → 验日志」完整步骤与路径。"
       ].concat(prof.essayRules);
 
-      var bgCap = contextWindow >= 8192 ? 1100 : 600;
-      var secCap = contextWindow >= 8192 ? 900 : 500;
-      var bgClean = String(background || "").trim();
-      if (bgClean.length > bgCap) bgClean = bgClean.slice(0, bgCap) + "\n...（背景过长已截断）";
-
-      var tailParts = [];
-      if (bgClean) tailParts.push("【全局背景信息】\n" + bgClean);
-      if (subQ.sectionTitle || subQ.sectionContext) {
-        var secBlock = [subQ.sectionTitle || "", subQ.sectionContext || ""].filter(Boolean).join("\n");
-        if (secBlock.length > secCap) secBlock = secBlock.slice(0, secCap) + "\n...（已截断）";
-        tailParts.push("【本大题补充背景/日志】\n" + secBlock);
-      }
-      tailParts.push("【当前作答（第 " + subIndex + "/" + totalSubs + " 问）】\n" + subQ.label + " " + subQ.text);
-      tailParts.push("请直接分条给出本小问的完整答案：");
-
       var sysText = sysLines.join("\n");
       var hasSubEv = !!(subEvidence && subEvidence.length);
+      var minOutToks = 400;
+      var evReserve = hasSubEv ? Math.min(500, Math.floor(contextWindow * 0.22)) : 0;
+      var textBudget = contextWindow - estimateTokens(sysText) - minOutToks - 220 - evReserve;
+      if (textBudget < 96) {
+        textBudget = Math.max(64, contextWindow - estimateTokens(sysText) - 240);
+      }
+      var anyTruncated = false;
+
+      var bgClean = String(background || "").trim();
+      var secBlockRaw = (subQ.sectionTitle || subQ.sectionContext)
+        ? [subQ.sectionTitle || "", subQ.sectionContext || ""].filter(Boolean).join("\n")
+        : "";
+      var negHint = (isNegated || (subQ && subQ.isNegated))
+        ? "\n【注意】本小问含否定/反向问法，请务必核对并重点指出「错误/不符合/不属于/禁止」项！"
+        : "";
+
+      var subMaxTokens = Math.max(96, Math.floor(textBudget * (bgClean || secBlockRaw ? 0.55 : 0.90)));
+      var subFit = fitQuestionToBudget(subQ.text || "", subMaxTokens);
+      if (subFit.truncated) anyTruncated = true;
+
+      var remBudget = Math.max(0, textBudget - estimateTokens(subFit.text) - estimateTokens(negHint) - 40);
+      var tailParts = [];
+      if (bgClean) {
+        var bgShare = secBlockRaw ? Math.floor(remBudget * 0.55) : remBudget;
+        var bgFit = fitQuestionToBudget(bgClean, Math.min(contextWindow >= 8192 ? 750 : 420, Math.max(0, bgShare)));
+        if (bgFit.truncated) anyTruncated = true;
+        if (bgFit.text) {
+          tailParts.push("【全局背景信息】\n" + bgFit.text);
+          remBudget = Math.max(0, remBudget - estimateTokens(bgFit.text) - 16);
+        }
+      }
+      if (secBlockRaw) {
+        var secFit = fitQuestionToBudget(secBlockRaw, Math.min(contextWindow >= 8192 ? 600 : 350, Math.max(0, remBudget)));
+        if (secFit.truncated) anyTruncated = true;
+        if (secFit.text) {
+          tailParts.push("【本大题补充背景/日志】\n" + secFit.text);
+        }
+      }
+      tailParts.push("【当前作答（第 " + subIndex + "/" + totalSubs + " 问）】\n" + (subQ.label || "") + " " + subFit.text + negHint);
+      tailParts.push("请直接分条给出本小问的完整答案：");
+
       var evText = "（未检索到直接相关原文）";
       if (hasSubEv) {
         var evNoFrom = subEvidence.map(function (ev) {
           return { evidenceId: ev.evidenceId, snippet: ev.snippet };
         });
-        var fittedSub = trimEvidenceToFit(sysText, "【本小问参考证据】\n\n\n" + tailParts.join("\n\n"), evNoFrom, 400);
+        var fittedSub = trimEvidenceToFit(sysText, "【本小问参考证据】\n\n\n" + tailParts.join("\n\n"), evNoFrom, minOutToks);
         if (fittedSub.length) {
           evText = fittedSub.join("\n\n");
         } else {
@@ -768,12 +900,15 @@
         }
       }
 
-      var userParts = ["【本小问参考证据】\n" + evText].concat(tailParts);
+      var truncPrefix = anyTruncated ? "（注：部分输入内容过长，已自动省略中间部分以适配当前上下文窗口）\n" : "";
+      var userParts = [truncPrefix + "【本小问参考证据】\n" + evText].concat(tailParts);
 
-      return [
+      var subMsgs = [
         { role: "system", content: sysText },
         { role: "user", content: userParts.join("\n\n") }
       ];
+      if (anyTruncated) subMsgs._truncated = true;
+      return subMsgs;
     }
 
     function resolveMaxTokens(qType, explicitMax, messages) {
@@ -853,6 +988,31 @@
       }
     }
 
+    function formatServerError(status, rawText) {
+      var detail = String(rawText || "").trim().slice(0, 240);
+      if (typeof console !== "undefined" && console.warn && detail) {
+        console.warn("[LoreBox LLM Error]", status || "SSE", detail);
+      }
+      var msg;
+      if (status === 503 || /loading|busy|unavailable/i.test(detail)) {
+        msg = "本地模型正在加载或繁忙，请稍候几秒重试。";
+      } else if (status === 404) {
+        msg = "本地模型接口不存在（HTTP 404），请确认启动脚本版本匹配。";
+      } else if (/context|token|n_ctx|overflow|too long|exceed/i.test(detail)) {
+        msg = "输入内容超出当前模型上下文长度，请缩短问题后重试。";
+      } else if (status >= 500) {
+        msg = "本地模型服务内部异常（HTTP " + status + "），请查看启动窗口日志或重启服务。";
+      } else if (status > 0) {
+        msg = "模型服务请求失败（HTTP " + status + "），请稍后重试或查看控制台详情。";
+      } else {
+        msg = "模型服务返回异常，请稍后重试或查看启动窗口日志。";
+      }
+      var err = new Error(msg);
+      err.detail = detail;
+      if (status > 0) err.status = status;
+      return err;
+    }
+
     async function streamSolve(params) {
       var outerSignal = params.signal || null;
       var isStale = params.isStale || null;
@@ -873,6 +1033,17 @@
       }
       var myRunId = activeRunId;
       throwIfCancelled(outerSignal, isStale);
+
+      // 本地上下文溢出前置拦截，避免发出必败的超大请求
+      if (Array.isArray(params.messages)) {
+        var estInToks = 0;
+        for (var mi = 0; mi < params.messages.length; mi++) {
+          estInToks += estimateTokens(params.messages[mi] && params.messages[mi].content);
+        }
+        if (estInToks + 64 > contextWindow) {
+          throw makeContextOverflowError(estInToks);
+        }
+      }
 
       var ctrl = new AbortController();
       currentAbort = ctrl;
@@ -964,7 +1135,7 @@
         cleanupOuterSignal();
         if (currentAbort === ctrl) currentAbort = null;
         var errTxt = await resp.text().catch(function () { return ""; });
-        throw new Error("HTTP " + resp.status + " " + errTxt.slice(0, 160));
+        throw formatServerError(resp.status, errTxt);
       }
       if (!resp.body || typeof resp.body.getReader !== "function") {
         cleanupOuterSignal();
@@ -993,7 +1164,7 @@
         }
         if (obj && obj.error) {
           var emsg = (typeof obj.error === "string") ? obj.error : (obj.error.message || JSON.stringify(obj.error));
-          throw new Error("模型服务返回错误：" + String(emsg).slice(0, 200));
+          throw formatServerError(0, emsg);
         }
         if (obj && obj.timings) {
           if (typeof obj.timings.predicted_per_second === "number" && obj.timings.predicted_per_second > 0) {
@@ -1162,6 +1333,8 @@
       var totalTokens = 0;
       var totalGenMs = 0;
       var completedSections = [];
+      var truncatedSubs = [];
+      var anyInputTruncated = false;
 
       for (var i = 0; i < totalSubs; i++) {
         if (myRunId !== activeRunId || (outerSignal && outerSignal.aborted) || (params.isStale && params.isStale())) {
@@ -1174,7 +1347,9 @@
 
         if (params.onSubStart) params.onSubStart(i + 1, totalSubs, sq, completedSections.join("\n\n"));
 
-        var msgs = buildSubQuestionMessages(ragRes.background, sq, subEvs[i] || [], i + 1, totalSubs, params.profile);
+        var subNeg = Array.isArray(ragRes.subNegated) ? !!ragRes.subNegated[i] : false;
+        var msgs = buildSubQuestionMessages(ragRes.background, sq, subEvs[i] || [], i + 1, totalSubs, params.profile, subNeg);
+        if (msgs && msgs._truncated) anyInputTruncated = true;
         var subRes = await streamSolve({
           qType: "essay_sub",
           maxTokens: params.maxTokensPerSub,
@@ -1197,7 +1372,12 @@
         if (firstTtft === null) firstTtft = subRes.ttft || 0;
         totalTokens += subRes.tokens || 0;
         totalGenMs += subRes.genMs || 0;
-        completedSections.push(secHeader + "\n" + (subRes.text || "（本小问未返回内容）").trim());
+        var secBody = (subRes.text || "（本小问未返回内容）").trim();
+        if (subRes.finishReason === "length") {
+          truncatedSubs.push(i + 1);
+          secBody += "\n\n> ⚠️ 本小问输出已达长度上限，内容可能未完整。";
+        }
+        completedSections.push(secHeader + "\n" + secBody);
       }
 
       var avgTps = totalTokens > 0 && totalGenMs > 20 ? totalTokens / (totalGenMs / 1000) : 0;
@@ -1207,12 +1387,34 @@
         totalSec: (performance.now() - tOverallStart) / 1000,
         subCount: totalSubs,
         tokens: totalTokens,
-        tps: avgTps
+        tps: avgTps,
+        finishReason: truncatedSubs.length ? "length" : "stop",
+        truncatedSubs: truncatedSubs,
+        inputTruncated: anyInputTruncated
       };
     }
 
-    // 增强版安全 Markdown 渲染：支持流式未闭合代码块、表格、有序/无序列表、可点击 [证据k]
-    function renderMarkdownSafe(md) {
+    // 增强版安全 Markdown 渲染：支持流式未闭合代码块、表格、有序/无序列表、可点击 [证据k]（带引用编号校验）
+    function renderMarkdownSafe(md, opts) {
+      opts = opts || {};
+      var maxEvNum = (typeof opts.maxEvidenceNum === "number" && isFinite(opts.maxEvidenceNum))
+        ? Math.floor(opts.maxEvidenceNum)
+        : null;
+      var validEvSet = null;
+      if (opts.validEvidenceNums && (opts.validEvidenceNums instanceof Set || Array.isArray(opts.validEvidenceNums))) {
+        validEvSet = Object.create(null);
+        opts.validEvidenceNums.forEach(function (n) {
+          var ni = parseInt(n, 10);
+          if (!isNaN(ni) && ni >= 1) validEvSet[ni] = 1;
+        });
+      }
+      function isCiteValid(numStr) {
+        var n = parseInt(numStr, 10);
+        if (isNaN(n) || n < 1) return false;
+        if (validEvSet) return !!validEvSet[n];
+        if (maxEvNum !== null) return n <= maxEvNum;
+        return true;
+      }
       function esc(s) {
         return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
       }
@@ -1241,7 +1443,12 @@
           return "<strong>" + inner + "</strong>";
         });
         s = s.replace(/`([^`\n]+)`/g, '<code class="ai-inline">$1</code>');
-        s = s.replace(/\[证据(\d+)\]/g, '<button type="button" class="ai-cite" data-ev-num="$1">证据$1</button>');
+        s = s.replace(/\[证据(\d+)\]/g, function (whole, numStr) {
+          if (isCiteValid(numStr)) {
+            return '<button type="button" class="ai-cite" data-ev-num="' + numStr + '">证据' + numStr + '</button>';
+          }
+          return '<span class="ai-cite-invalid" title="未找到对应编号的参考证据">' + whole + '</span>';
+        });
         return s;
       }
 

@@ -5,6 +5,7 @@ cd /d "%~dp0"
 set "ROOT=%~dp0"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 set "HELPER=%ROOT%\tools\lorebox_helper.ps1"
+set "LB_RUN_TAG=%RANDOM%_%RANDOM%"
 
 if exist "%HELPER%" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" banner -Title "知匣 LoreBox RAG  知识库一键导入工具" -Subtitle "支持 .md / .txt / .docx / .pdf / .html  ·  增量编码不重复耗时" 2>nul
@@ -92,7 +93,7 @@ set "TARGET=%~1"
 if defined TARGET goto :check_target
 if exist "%HELPER%" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind step -Text "[2/3] 请选择文档文件夹或单个文档（也可直接拖放到本脚本图标上）..."
-    set "LB_SRC_OUT=%TEMP%\lorebox_import_src.txt"
+    set "LB_SRC_OUT=%TEMP%\lorebox_import_src_!LB_RUN_TAG!.txt"
     if exist "!LB_SRC_OUT!" del "!LB_SRC_OUT!" >nul 2>nul
     powershell -NoProfile -STA -ExecutionPolicy Bypass -File "%HELPER%" pick-source -OutFile "!LB_SRC_OUT!"
     if errorlevel 2 (
@@ -101,7 +102,9 @@ if exist "%HELPER%" (
         exit /b 0
     )
     if exist "!LB_SRC_OUT!" (
+        chcp 65001 >nul
         for /f "usebackq tokens=1* delims==" %%a in ("!LB_SRC_OUT!") do set "%%a=%%b"
+        chcp 936 >nul
         del "!LB_SRC_OUT!" >nul 2>nul
     )
 ) else (
@@ -127,11 +130,13 @@ if not exist "%TARGET%" (
 for %%F in ("%TARGET%") do set "DEFAULT_NAME=%%~nF"
 set "PACK_NAME="
 if exist "%HELPER%" (
-    set "LB_NAME_OUT=%TEMP%\lorebox_import_name.txt"
+    set "LB_NAME_OUT=%TEMP%\lorebox_import_name_!LB_RUN_TAG!.txt"
     if exist "!LB_NAME_OUT!" del "!LB_NAME_OUT!" >nul 2>nul
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" prompt-name -DefaultName "%DEFAULT_NAME%" -SourcePath "%TARGET%" -OutFile "!LB_NAME_OUT!"
     if exist "!LB_NAME_OUT!" (
+        chcp 65001 >nul
         for /f "usebackq tokens=1* delims==" %%a in ("!LB_NAME_OUT!") do set "%%a=%%b"
+        chcp 936 >nul
         del "!LB_NAME_OUT!" >nul 2>nul
     )
 ) else (

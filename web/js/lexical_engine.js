@@ -35,15 +35,22 @@
       for (var si0 = 0; si0 < items.length; si0++) {
         var rawIt = items[si0];
         if (!rawIt || typeof rawIt !== "object") continue;
-        rawIt.id = rawIt.id !== undefined && rawIt.id !== null ? String(rawIt.id) : ("item-" + si0);
-        rawIt.modId = rawIt.modId !== undefined && rawIt.modId !== null ? String(rawIt.modId) : "";
-        rawIt.cat = rawIt.cat !== undefined && rawIt.cat !== null ? String(rawIt.cat) : "";
-        rawIt.stype = rawIt.stype !== undefined && rawIt.stype !== null ? String(rawIt.stype) : "block";
-        rawIt.mod = rawIt.mod !== undefined && rawIt.mod !== null ? String(rawIt.mod) : "";
-        rawIt.sec = rawIt.sec !== undefined && rawIt.sec !== null ? String(rawIt.sec) : "";
-        rawIt.title = rawIt.title !== undefined && rawIt.title !== null ? String(rawIt.title) : "";
-        rawIt.text = rawIt.text !== undefined && rawIt.text !== null ? String(rawIt.text) : "";
-        safeItems.push(rawIt);
+        var normIt = Object.assign({}, rawIt);
+        normIt.id = rawIt.id !== undefined && rawIt.id !== null ? String(rawIt.id) : ("item-" + si0);
+        normIt.modId = rawIt.modId !== undefined && rawIt.modId !== null ? String(rawIt.modId) : "";
+        normIt.cat = rawIt.cat !== undefined && rawIt.cat !== null ? String(rawIt.cat) : "";
+        normIt.stype = rawIt.stype !== undefined && rawIt.stype !== null ? String(rawIt.stype) : "block";
+        normIt.mod = rawIt.mod !== undefined && rawIt.mod !== null ? String(rawIt.mod) : "";
+        normIt.sec = rawIt.sec !== undefined && rawIt.sec !== null ? String(rawIt.sec) : "";
+        normIt.title = rawIt.title !== undefined && rawIt.title !== null ? String(rawIt.title) : "";
+        normIt.text = rawIt.text !== undefined && rawIt.text !== null ? String(rawIt.text) : "";
+        normIt.headers = Array.isArray(rawIt.headers)
+          ? rawIt.headers.map(function (h) { return h !== undefined && h !== null ? String(h) : ""; })
+          : [];
+        normIt.cells = Array.isArray(rawIt.cells)
+          ? rawIt.cells.map(function (c) { return c !== undefined && c !== null ? String(c) : ""; })
+          : [];
+        safeItems.push(normIt);
       }
     }
     items = safeItems;
@@ -88,9 +95,12 @@
 
     for (var idx = 0; idx < items.length; idx++) {
       var it = items[idx];
+      var tableText = (it.headers.length || it.cells.length)
+        ? (it.headers.join(" ") + " " + it.cells.join(" ")).trim()
+        : "";
       it._modLower = it.mod.toLowerCase();
       it._titleLower = it.title.toLowerCase();
-      it._textLower = it.text.toLowerCase();
+      it._textLower = (it.text + (tableText ? (" " + tableText) : "")).toLowerCase();
       it._secLower = it.sec.toLowerCase();
       it._allLower = it._modLower + " " + it._titleLower + " " + it._textLower + " " + it._secLower;
 
@@ -171,9 +181,64 @@
       return 2;
     }
 
+    function hasExactPhraseMatch(haystack, needle) {
+      if (!haystack || !needle || needle.length < 2) return false;
+      if (haystack.indexOf(needle) === -1) return false;
+      var startsAscii = /^[a-z0-9_]/i.test(needle);
+      var endsAscii = /[a-z0-9_]$/i.test(needle);
+      if (startsAscii || endsAscii) {
+        var pat = (startsAscii ? "(^|[^a-z0-9_])" : "") + escapeRe(needle) + (endsAscii ? "([^a-z0-9_]|$)" : "");
+        return new RegExp(pat, "i").test(haystack);
+      }
+      return true;
+    }
+
+    function normalizeOptionKey(ch) {
+      if (!ch) return "";
+      var code = ch.charCodeAt(0);
+      if (code >= 0xff21 && code <= 0xff26) ch = String.fromCharCode(code - 0xfee0);
+      else if (code >= 0xff41 && code <= 0xff46) ch = String.fromCharCode(code - 0xfee0);
+      return ch.toUpperCase();
+    }
+
     function detectNegation(raw) {
-      if (!raw) return false;
-      return /(错误的是|不正确|说法错误|哪项错|以下错|不能|严禁|不具备|除外|下列错误|说法有误|不当的是|最不)/.test(raw);
+      if (!raw || typeof raw !== "string") return false;
+      var target = raw;
+      var parsed = parseQuestionOptions(raw);
+      if (parsed && parsed.stem && parsed.stem.trim().length > 0) {
+        target = parsed.stem;
+      }
+      target = target.trim();
+      if (!target) return false;
+      var clauses = target.split(/[。；;\n]+/).map(function (c) { return c.trim(); }).filter(Boolean);
+      var tailClause = clauses.length ? clauses[clauses.length - 1] : target;
+
+      // 末尾明确正向设问（如「严禁酒驾……下列做法正确的是？」）优先判定为非否定题
+      var explicitPositiveAsk = /(?:说法|叙述|描述|表述|做法|选项|以下|下列|下面|哪一?[项个条些])[^。；;\n]{0,12}(?:正确的是|正确的一项|最正确的是|无误的是|符合要求的是|合理的是|规范的是|恰当的是|成立的是|属于[^。；;\n]{0,8}的是)[？?：:\s（(）)]*$/;
+      var hasExplicitNegInTail = /(?:不正确|非正确|错误|有误|不属于|不符合|不是|不包括|不包含|不具备|不合理|不准确|不适用|不当|除外|并非)/.test(tailClause);
+      if (explicitPositiveAsk.test(tailClause) && !hasExplicitNegInTail) {
+        return false;
+      }
+
+      // 第一级：明确否定设问词组
+      if (/(?:错误的是|不正确的是|说法错误|说法有误|表述错误|表述有误|叙述错误|描述错误|哪一?[项个条]错|以下错|下列错|不当的是|有误的是|最不(?:合理|规范|恰当|合适|适合|准确|符合|可能))/.test(target)) {
+        return true;
+      }
+      if (/(?:哪一?[项个条些]|以下|下列|下面)[^。；;\n]{0,18}(?:错误|有误|不正确|不属于|不符合|不是|不包括|不包含|不具备|不合理|不合适|不准确|不适用|不合法|不成立|不当|不能|严禁|禁止|不得|无关|除外|并非)/.test(target)) {
+        return true;
+      }
+      if (/(?:不属于|不符合|不包括|不包含|不具备|不是|严禁|不得|禁止|不能|并非|除外)[^。；;\n]{0,16}(?:的是|的一项|的选项|的是哪|是哪|为哪|有哪)[？?：:\s（(）)]*$/.test(target)) {
+        return true;
+      }
+      if (/(?:除外|不包括|不包含)[？?。；;\s（(）)]*$/.test(target)) {
+        return true;
+      }
+
+      // 第二级：仅针对末尾设问分句的否定词判断
+      if (hasExplicitNegInTail && /(?:的是|哪一?[项个条些]|吗|？|\?|：|:|（\s*）|\(\s*\))\s*$/.test(tailClause)) {
+        return true;
+      }
+      return false;
     }
 
     function preprocessExampleParens(raw) {
@@ -196,7 +261,7 @@
         .replace(/^\s*\d{1,3}\s*[\.．、\)]\s*/, "")
         .replace(/[\r\n\t]+/g, " ")
         .replace(/[（）()【】\[\]？?！!，,。；;、""''“”‘’·•√×]/g, " ")
-        .replace(/(?:^|\s)[A-F]\s*[\.、．\)）]/g, " ");
+        .replace(/(?:^|\s)[A-Fa-fＡ-Ｆａ-ｆ]\s*(?:[、．）]|[\.\)](?=\s|[^\x00-\x7f]|$))/g, " ");
 
       var tokens = [];
       var seen = Object.create(null);
@@ -386,7 +451,7 @@
       var keepAllCandidates = !!opts.keepAllCandidates;
       var q = (raw || "").trim();
       if (!q || items.length === 0) {
-        return { tokens: [], highlightTerms: [], results: [], totalMatched: 0, modCounts: {}, isNegated: false, anchorGroups: [], hasAnchors: false, actionPols: [] };
+        return { tokens: [], highlightTerms: [], results: [], totalMatched: 0, modCounts: {}, isNegated: false, anchorGroups: [], hasAnchors: false, actionPols: [], corpusSize: items.length, queryGroupCount: 0, topScore: 0 };
       }
 
       var tokens = tokenize(q);
@@ -395,6 +460,7 @@
       var actionPols = detectQueryActionPolarities(qLower);
 
       var anchorGroupSet = Object.create(null);
+      var queryGroupSet = Object.create(null);
       var candSet = new Uint8Array(N);
       var hasCand = false;
 
@@ -404,6 +470,9 @@
         tk.idf = info.idf;
         tk.dfRatio = info.dfRatio;
         tk.df = info.df;
+        if (!tk.isBg && !tk.isFallbackBg && !tk.isSyn) {
+          queryGroupSet[tk.group] = 1;
+        }
         if (!tk.isBg && !tk.isFallbackBg && info.df > 0 && info.dfRatio < 0.12) {
           tk.isAnchor = true;
           anchorGroupSet[tk.group] = 1;
@@ -421,6 +490,7 @@
           for (var ai = 0; ai < N; ai++) candSet[ai] = 1;
         }
       }
+      var queryGroupCount = Object.keys(queryGroupSet).length;
       var anchorGroups = Object.keys(anchorGroupSet);
       var hasAnchors = anchorGroups.length > 0;
       if (!hasCand) {
@@ -443,9 +513,13 @@
         var matchedRawSet = Object.create(null);
         var exactPhraseHit = false;
         var cmdFlagCombo = 0;
+        var matchedLowDfHits = 0;
+        var minMatchedDfRatio = 1.0;
 
-        if (q.length >= 2 && (it._titleLower.indexOf(qLower) !== -1 || it._textLower.indexOf(qLower) !== -1)) {
-          score += (it._titleLower.indexOf(qLower) !== -1 ? 52 : 26);
+        var exactTitleHit = hasExactPhraseMatch(it._titleLower, qLower);
+        var exactTextHit = hasExactPhraseMatch(it._textLower, qLower);
+        if (exactTitleHit || exactTextHit) {
+          score += (exactTitleHit ? 52 : 26);
           exactPhraseHit = true;
         }
 
@@ -500,6 +574,10 @@
           } else if (!tk2.isBg && !tk2.isFallbackBg) {
             matchedGroups[tk2.group] = 1;
           }
+          if (!tk2.isBg && !tk2.isFallbackBg && tk2.df > 0) {
+            if (tk2.dfRatio < minMatchedDfRatio) minMatchedDfRatio = tk2.dfRatio;
+            if (tk2.dfRatio < 0.35) matchedLowDfHits++;
+          }
           if (!tk2.isSyn && !matchedRawSet[tk2.raw]) {
             matchedRawSet[tk2.raw] = 1;
             matchedLabels.push(tk2.raw);
@@ -549,6 +627,10 @@
             semSim: 0,
             distinctHits: distinctHits,
             anchorHits: anchorHits,
+            exactPhraseHit: exactPhraseHit,
+            matchedLowDfHits: matchedLowDfHits,
+            minMatchedDfRatio: minMatchedDfRatio,
+            coverage: queryGroupCount > 0 ? (distinctHits / queryGroupCount) : 0,
             labels: matchedLabels.slice(0, 9),
             item: it
           });
@@ -576,7 +658,10 @@
         isNegated: isNegated,
         anchorGroups: anchorGroups,
         hasAnchors: hasAnchors,
-        actionPols: actionPols
+        actionPols: actionPols,
+        corpusSize: items.length,
+        queryGroupCount: queryGroupCount,
+        topScore: results.length ? results[0].score : 0
       };
     }
 
@@ -658,6 +743,10 @@
           semPct: semPct,
           distinctHits: lr ? lr.distinctHits : 0,
           anchorHits: anchorHits,
+          exactPhraseHit: lr ? !!lr.exactPhraseHit : false,
+          matchedLowDfHits: lr ? (lr.matchedLowDfHits || 0) : 0,
+          minMatchedDfRatio: lr ? (lr.minMatchedDfRatio !== undefined ? lr.minMatchedDfRatio : 1.0) : 1.0,
+          coverage: lr ? (lr.coverage || 0) : 0,
           labels: labels,
           item: it
         });
@@ -678,6 +767,9 @@
         isNegated: lexAllRes.isNegated,
         anchorGroups: lexAllRes.anchorGroups,
         hasAnchors: lexAllRes.hasAnchors,
+        corpusSize: lexAllRes.corpusSize !== undefined ? lexAllRes.corpusSize : items.length,
+        queryGroupCount: lexAllRes.queryGroupCount || 0,
+        topScore: merged.length ? merged[0].score : 0,
         neuralUsed: true
       };
     }
@@ -698,14 +790,15 @@
         return false;
       }
 
-      // 同时支持同行（A. 甲 B. 乙 C. 丙 D. 丁）、多行续行与 A-F 选项
-      var markerRe = /(?:^|[\s\n•·\-（(：:])([A-F])\s*[\.、．\)）]\s*/g;
+      // 同时支持大小写/全角（A-F / a-f / Ａ-Ｆ / ａ-ｆ）、同行与多行续行；防止 a.txt / b.1 误判
+      var markerRe = /(?:^|[\s\n•·\-（(：:])([A-Fa-fＡ-Ｆａ-ｆ])\s*(?:[、．）]|[\.\)](?=\s|[^\x00-\x7f]|$))\s*/g;
       var markers = [];
       var m;
       while ((m = markerRe.exec(norm)) !== null) {
         var whole = m[0];
-        var key = m[1];
-        var leadLen = whole.indexOf(key);
+        var rawKey = m[1];
+        var key = normalizeOptionKey(rawKey);
+        var leadLen = whole.indexOf(rawKey);
         var markerStart = m.index + leadLen;
         if (inFence(markerStart)) continue;
         markers.push({
@@ -716,7 +809,7 @@
       }
       if (markers.length < 2) return null;
 
-      // 按递增唯一字母提取连续选项序列（从 A 开始或首个 A）
+      // 按递增唯一字母提取连续选项序列（从首个 A 开始；遇跳号或断裂立即截断，绝不把后续字母正文并入上一项）
       var startIdx = -1;
       for (var si = 0; si < markers.length; si++) {
         if (markers[si].key === "A") { startIdx = si; break; }
@@ -725,19 +818,23 @@
 
       var seq = [markers[startIdx]];
       var expectedCode = "A".charCodeAt(0) + 1;
+      var seqEndLimit = norm.length;
       for (var j = startIdx + 1; j < markers.length; j++) {
         var code = markers[j].key.charCodeAt(0);
         if (code === expectedCode) {
           seq.push(markers[j]);
           expectedCode++;
           if (expectedCode > "F".charCodeAt(0)) break;
+        } else if (code > expectedCode || (code === "A".charCodeAt(0) && seq.length >= 2)) {
+          seqEndLimit = markers[j].start;
+          break;
         }
       }
       if (seq.length < 2) return null;
 
       var found = [];
       for (var k = 0; k < seq.length; k++) {
-        var endPos = (k + 1 < seq.length) ? seq[k + 1].start : norm.length;
+        var endPos = (k + 1 < seq.length) ? seq[k + 1].start : seqEndLimit;
         var optText = norm.slice(seq[k].contentStart, endPos).replace(/[\s\n]+/g, " ").replace(/[\s•·-]+$/g, "").trim();
         if (optText) {
           found.push({ key: seq[k].key, text: optText });

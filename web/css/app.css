@@ -3,6 +3,7 @@
 
 :root,
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg: #111111;
   --surface: #171717;
   --hover: #1f1f1f;
@@ -33,6 +34,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   --bg: #fafaf9;
   --surface: #ffffff;
   --hover: #f3f3f1;
@@ -318,6 +320,7 @@ kbd {
 
 /* 主工作区 */
 .workspace {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -2259,4 +2262,83 @@ select.cselect-native {
 
 .scroll-bottom-btn[hidden] {
   display: none;
+}
+
+.answer-body .ai-cite-invalid {
+  display: inline-block;
+  margin: 0 2px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3);
+  vertical-align: baseline;
+  cursor: default;
+}
+
+/* v0.4.4 响应式覆盖层（位于文件末尾以覆盖 v0.3 追加样式，修复 721–960px 顶栏裁切与抽屉偏移） */
+@media (max-width: 960px) {
+  .side-drawer {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    width: min(420px, 92vw);
+    box-shadow: var(--menu-shadow);
+  }
+  .topbar {
+    padding: 0 12px;
+    gap: 8px;
+  }
+  .topbar-left,
+  .topbar-right {
+    gap: 8px;
+  }
+  .cselect--pack .cselect-trigger {
+    max-width: 150px;
+  }
+  .pack-stats,
+  .brand-sub {
+    display: none;
+  }
+  .status-item .status-text {
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
+@media (max-width: 820px) {
+  .status-item .status-text {
+    display: none;
+  }
+  .status-item {
+    padding: 0 2px;
+  }
+}
+
+@media (max-width: 720px) {
+  .topbar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 44px;
+    padding: 6px 10px;
+    gap: 6px;
+  }
+  .topbar-left {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .topbar-right {
+    flex: 0 0 auto;
+    gap: 6px;
+  }
+  .cselect--pack .cselect-trigger {
+    max-width: 135px;
+  }
+  .chat-scroll {
+    padding: 20px 14px 16px;
+  }
+  .composer-wrap {
+    padding: 0 14px 12px;
+  }
 }

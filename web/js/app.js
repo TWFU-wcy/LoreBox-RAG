@@ -110,6 +110,10 @@
   var activeRunAbort = null;
   var activeTurnCleanup = null;
   var mountSeq = 0;
+  var hasMountedOnce = false;
+  var registryLoadSeq = 0;
+  var pendingPackId = null;
+  var isMountingPack = false;
   var isGenerating = false;
   var isImeComposing = false;
   var activeTurnMetaEl = null;
@@ -118,24 +122,72 @@
   var activeEvidenceOwner = null;
   var packVectorDegraded = false;
   var latestEvidence = [];
+  var latestEvidencePackId = "";
   var latestHighlightTerms = [];
   var selectedEvidenceIdx = -1;
   var quickSearchTimer = null;
   var quickSearchAbort = null;
+  var quickSearchSeq = 0;
+  var browseFilterTimer = null;
+  var neuralEngineState = "loading";
+  var neuralEngineText = "加载语义引擎";
 
   var solver = createRagSolver({ baseUrl: "", contextWindow: 4096 });
   var neural = createNeuralClient({
     workerUrl: "./js/neural_worker.js",
     onStatusChange: function (cls, text) {
-      var state = cls === "ready" ? "ready" : (cls === "loading" ? "loading" : "warn");
-      setStatusItem(neuralStatus, state, text);
-      if (neuralStatus) {
-        neuralStatus.title = cls === "ready"
-          ? "本地浏览器端 BGE 语义检索就绪"
-          : (cls === "loading" ? "正在加载本地 BGE 语义引擎" : "语义引擎不可用，已自动降级为纯词法检索");
-      }
+      neuralEngineState = cls === "ready" ? "ready" : (cls === "loading" ? "loading" : "fallback");
+      neuralEngineText = text || "";
+      syncRetrievalStatusUi();
     }
   });
+
+  function syncRetrievalStatusUi() {
+    if (neuralStatus) {
+      if (neuralEngineState === "loading") {
+        setStatusItem(neuralStatus, "loading", neuralEngineText || "BGE 语义引擎加载中...");
+        neuralStatus.title = "正在加载本地 BGE 语义引擎";
+      } else if (neuralEngineState === "fallback" || !neural.isModelReady()) {
+        setStatusItem(neuralStatus, "warn", neuralEngineText || "词法兜底模式");
+        neuralStatus.title = "语义引擎不可用，已自动降级为纯词法检索";
+      } else if (!currentPackId) {
+        setStatusItem(neuralStatus, "ready", "BGE 引擎待命");
+        neuralStatus.title = "本地 BGE 语义引擎就绪（当前未挂载知识库）";
+      } else if (packVectorDegraded || !neural.isReady()) {
+        var hasEmb = !!(currentManifest && currentManifest.files && currentManifest.files.embeddings);
+        setStatusItem(neuralStatus, "warn", hasEmb ? "纯词法降级" : "无向量 · 纯词法");
+        neuralStatus.title = hasEmb
+          ? "当前知识库语义向量不可用，已自动降级为纯词法检索"
+          : "当前知识库不含语义向量，使用纯词法检索";
+      } else {
+        setStatusItem(neuralStatus, "ready", "BGE 语义就绪");
+        neuralStatus.title = "本地浏览器端 BGE 语义检索就绪";
+      }
+    }
+    if (retrievalModeBtn) {
+      if (!neuralMode) {
+        retrievalModeBtn.classList.remove("active");
+        retrievalModeBtn.textContent = "纯词法";
+      } else if (neuralEngineState === "loading") {
+        retrievalModeBtn.classList.add("active");
+        retrievalModeBtn.textContent = "混合语义(加载中)";
+      } else if (neuralEngineState === "fallback" || packVectorDegraded || (currentPackId && !neural.isReady())) {
+        retrievalModeBtn.classList.remove("active");
+        retrievalModeBtn.textContent = "混合语义(已降级词法)";
+      } else {
+        retrievalModeBtn.classList.add("active");
+        retrievalModeBtn.textContent = "混合语义";
+      }
+    }
+  }
+
+  function getRetrievalModeDesc(neuralUsed, neuralDegraded) {
+    if (neuralUsed) return "混合语义检索";
+    if (neuralMode && (neuralDegraded || packVectorDegraded || !neural.isReady())) {
+      return "词法检索（语义检索已降级）";
+    }
+    return "词法检索";
+  }
 
   function humanizeError(err) {
     if (!err) return "未知错误，请稍后重试。";
@@ -186,7 +238,22 @@
     activeTurnBodyEl = null;
     isGenerating = false;
     stopBtn.hidden = true;
-    sendBtn.disabled = !disclaimerAccepted;
+    sendBtn.disabled = !disclaimerAccepted || isMountingPack;
+  }
+
+  function cancelQuickSearch(clearInput) {
+    if (quickSearchTimer) {
+      clearTimeout(quickSearchTimer);
+      quickSearchTimer = null;
+    }
+    quickSearchSeq++;
+    if (quickSearchAbort) {
+      try { quickSearchAbort.abort(); } catch (e) {}
+      quickSearchAbort = null;
+    }
+    if (clearInput && quickSearchInput) {
+      quickSearchInput.value = "";
+    }
   }
 
   function esc(s) {
@@ -305,10 +372,14 @@
     }
   }
 
-  // 主题管理（明确双态按钮）
+  // 主题管理（明确双态按钮，垃圾值统一回退为浅色，与 index.html 内联脚本一致）
   function applyTheme(theme) {
-    var next = theme === "light" ? "light" : "dark";
+    var next = theme === "dark" ? "dark" : "light";
     document.documentElement.setAttribute("data-theme", next);
+    if (document.documentElement.style) {
+      document.documentElement.style.colorScheme = next;
+      document.documentElement.style.backgroundColor = "";
+    }
     for (var i = 0; i < themeOptBtns.length; i++) {
       var isAct = themeOptBtns[i].getAttribute("data-theme-set") === next;
       themeOptBtns[i].classList.toggle("active", isAct);
@@ -347,8 +418,8 @@
     retrievalModeBtn.disabled = locked;
     clearChatBtn.disabled = locked;
     promptInput.disabled = locked;
-    sendBtn.disabled = locked || isGenerating;
-    quickSearchInput.disabled = locked;
+    sendBtn.disabled = locked || isGenerating || isMountingPack;
+    quickSearchInput.disabled = locked || isMountingPack;
     browseFilterInput.disabled = locked;
 
     var sendIcoUse = sendBtn.querySelector("use");
@@ -358,9 +429,15 @@
       promptInput.placeholder = "输入关键词直接检索原文（Enter 检索，/ 聚焦到输入框）…";
       modeBanner.hidden = false;
       if (!llmOnline) {
-        modeBannerText.textContent = llmLoading
-          ? "本地模型加载中，暂时只能搜原文。输入关键词直接看原文。"
-          : "本地模型没连上，提问不可用。检索照常工作，输入关键词直接看原文。";
+        if (!lexicalEngine) {
+          modeBannerText.textContent = llmLoading
+            ? "本地模型加载中且未挂载知识库，暂不可提问或检索；可先在顶部选择知识库。"
+            : "本地模型未连接且未挂载知识库：请先在顶部选择知识库「只搜原文」，或启动本地模型服务。";
+        } else {
+          modeBannerText.textContent = llmLoading
+            ? "本地模型加载中，暂时只能搜原文。输入关键词直接看原文。"
+            : "本地模型没连上，提问不可用。检索照常工作，输入关键词直接看原文。";
+        }
         modeBannerAction.hidden = true;
       } else {
         modeBannerText.textContent = "不调用模型，输入关键词直接看原文。";
@@ -536,12 +613,29 @@
     });
   }
 
-  // 快捷键浮层
+  // 快捷键浮层（带背景 inert 锁定与焦点还原，防止弹窗打开时快捷键泄漏至背景）
+  function getModalFocusables(modalEl) {
+    if (!modalEl) return [];
+    var nodes = modalEl.querySelectorAll("button, input, a[href], [tabindex]:not([tabindex='-1'])");
+    var list = [];
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (el.disabled || el.hidden || el.offsetParent === null) continue;
+      list.push(el);
+    }
+    return list;
+  }
+
   function toggleShortcutModal(force) {
     if (!disclaimerAccepted) return;
     var shouldOpen = typeof force === "boolean" ? force : shortcutModal.hidden;
     shortcutModal.hidden = !shouldOpen;
-    if (shouldOpen) shortcutCloseBtn.focus();
+    setBackgroundInert(shouldOpen);
+    if (shouldOpen) {
+      shortcutCloseBtn.focus();
+    } else if (shortcutBtn) {
+      shortcutBtn.focus();
+    }
   }
 
   shortcutBtn.addEventListener("click", function () { toggleShortcutModal(); });
@@ -553,13 +647,12 @@
   // 工具栏开关
   retrievalModeBtn.addEventListener("click", function () {
     neuralMode = !neuralMode;
-    retrievalModeBtn.classList.toggle("active", neuralMode);
-    retrievalModeBtn.textContent = neuralMode ? "混合语义" : "纯词法";
+    syncRetrievalStatusUi();
   });
 
   function clearConversation() {
     cancelActiveRun("");
-    activeEvidenceOwner = null;
+    cancelQuickSearch(false);
     latestEvidence = [];
     latestHighlightTerms = [];
     selectedEvidenceIdx = -1;
@@ -567,7 +660,7 @@
     welcomeView.hidden = false;
     optionBar.classList.remove("show");
     optionBar.innerHTML = "";
-    renderEvidencePanel([], "", []);
+    renderEvidencePanel([], "", [], null);
     updateScrollBottomBtn();
     promptInput.focus();
   }
@@ -597,27 +690,39 @@
     syncWorkModeUi();
   }
 
-  // 加载知识库注册表（优先读取本地运行时索引 knowledges_index.local.json，不存在时回退 knowledges_index.json）
-  async function loadPackRegistry() {
-    try {
-      var resp = await fetch("./knowledges_index.local.json", { cache: "no-store" });
-      if (!resp.ok) {
-        resp = await fetch("./knowledges_index.json", { cache: "no-store" });
-      }
-      if (!resp.ok) throw new Error("index.json " + resp.status);
-      registry = await resp.json();
-    } catch (e) {
-      try {
-        var fbResp = await fetch("./knowledges_index.json", { cache: "no-store" });
-        if (!fbResp.ok) throw new Error("index.json " + fbResp.status);
-        registry = await fbResp.json();
-      } catch (e2) {
-        registry = { defaultPack: "", packs: [] };
-      }
+  function validateRegistry(raw) {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.packs)) {
+      throw new Error("知识库索引格式无效（缺少 packs 数组）");
     }
+    var seen = Object.create(null);
+    var packs = [];
+    for (var i = 0; i < raw.packs.length; i++) {
+      var p = raw.packs[i];
+      if (!p || typeof p !== "object") continue;
+      var pid = (typeof p.id === "string" || typeof p.id === "number") ? String(p.id).trim() : "";
+      if (!pid || seen[pid]) continue;
+      seen[pid] = 1;
+      packs.push({
+        id: pid,
+        name: (typeof p.name === "string" && p.name.trim()) ? p.name.trim() : pid,
+        subtitle: typeof p.subtitle === "string" ? p.subtitle : "",
+        icon: typeof p.icon === "string" ? p.icon : "",
+        mode: typeof p.mode === "string" ? p.mode : "qa",
+        path: (typeof p.path === "string" && p.path.trim()) ? p.path.trim() : pid,
+        modules: (typeof p.modules === "number" && isFinite(p.modules)) ? p.modules : 0,
+        items: (typeof p.items === "number" && isFinite(p.items)) ? p.items : 0
+      });
+    }
+    var defPack = typeof raw.defaultPack === "string" ? raw.defaultPack : "";
+    return {
+      schemaVersion: raw.schemaVersion || 2,
+      defaultPack: defPack,
+      packs: packs
+    };
+  }
 
+  function populatePackSelect(packs) {
     packSelect.innerHTML = "";
-    var packs = registry.packs || [];
     for (var i = 0; i < packs.length; i++) {
       var p = packs[i];
       var opt = document.createElement("option");
@@ -629,157 +734,272 @@
     pureOpt.value = "";
     pureOpt.textContent = "无知识库 · 纯模型对话";
     packSelect.appendChild(pureOpt);
-
-    var savedPack = null;
-    try { savedPack = localStorage.getItem("lorebox_active_pack"); } catch (e) {}
-    var initialId = (savedPack !== null && (savedPack === "" || packs.some(function (x) { return x.id === savedPack; })))
-      ? savedPack
-      : (registry.defaultPack || (packs[0] ? packs[0].id : ""));
-
-    packSelect.value = initialId;
-    await mountPack(initialId);
   }
 
-  // 热切换知识库（带竞态防护、失败不持久化、向量缺失自动降级纯词法）
-  async function mountPack(packId) {
-    cancelActiveRun("已切换知识库，停止当前生成");
-    var myMount = ++mountSeq;
-    var targetId = packId || "";
-
-    if (!targetId) {
-      currentPackId = "";
-      packVectorDegraded = false;
-      try { localStorage.setItem("lorebox_active_pack", ""); } catch (e) {}
-      currentManifest = null;
-      currentProfile = null;
-      currentAnchors = null;
-      currentModules = [];
-      currentItems = [];
-      itemById = Object.create(null);
-      lexicalEngine = null;
-      activeEvidenceOwner = null;
-      packStats.textContent = "纯对话";
-      kbCountBadge.textContent = "0";
+  async function loadVectorsForCurrentPack(expectedMountSeq) {
+    if (expectedMountSeq !== mountSeq || !currentPackId || !currentManifest) return "";
+    var files = (currentManifest.files && typeof currentManifest.files === "object") ? currentManifest.files : {};
+    if (!files.embeddings) {
       await neural.clearVectors();
-      if (myMount !== mountSeq) return;
+      if (expectedMountSeq !== mountSeq) return "";
+      packVectorDegraded = true;
+      syncRetrievalStatusUi();
+      return "当前知识库不含语义向量，已使用纯词法检索。";
+    }
+    if (!neural.isModelReady()) {
+      await neural.clearVectors();
+      if (expectedMountSeq !== mountSeq) return "";
+      if (typeof neural.isInitializing === "function" && neural.isInitializing()) {
+        syncRetrievalStatusUi();
+        return "";
+      }
+      packVectorDegraded = true;
+      syncRetrievalStatusUi();
+      return "语义引擎暂不可用，已使用纯词法检索。";
+    }
+    var packMeta = (registry && registry.packs || []).find(function (x) { return x.id === currentPackId; });
+    var packFolder = (packMeta && packMeta.path) ? packMeta.path : currentPackId;
+    var degradedNote = "";
+    try {
+      var embCfg = currentManifest.embedding || {};
+      var vecUrl = "../knowledges/" + encodeURIComponent(packFolder) + "/" + files.embeddings;
+      var vecRes = await neural.loadPackVectors(currentPackId, vecUrl, embCfg.dim || 512, embCfg.queryPrefix);
+      if (expectedMountSeq !== mountSeq) return "";
+      if (!vecRes || vecRes.stale) return "";
+      if (vecRes.docCount !== currentItems.length) {
+        await neural.clearVectors();
+        if (expectedMountSeq !== mountSeq) return "";
+        packVectorDegraded = true;
+        degradedNote = "语义向量行数与条目不一致，已自动降级为纯词法检索。";
+      } else {
+        packVectorDegraded = false;
+      }
+    } catch (vecErr) {
+      if (expectedMountSeq !== mountSeq) return "";
+      await neural.clearVectors();
+      if (expectedMountSeq !== mountSeq) return "";
+      packVectorDegraded = true;
+      degradedNote = "向量文件缺失或加载失败，已自动降级为纯词法检索（检索功能照常可用）。";
+      if (typeof console !== "undefined" && console.warn) {
+        console.warn("[LoreBox] 向量加载失败，降级纯词法:", vecErr);
+      }
+    }
+    syncRetrievalStatusUi();
+    return degradedNote;
+  }
+
+  // 加载知识库注册表（区分「索引加载失败」与「用户选择纯对话」，失败绝不覆盖已保存选择）
+  async function loadPackRegistry(opts) {
+    opts = opts || {};
+    var myRegSeq = ++registryLoadSeq;
+    var startMountSeq = mountSeq;
+    var loadedReg = null;
+    var loadErr = null;
+
+    try {
+      var resp = await fetch("./knowledges_index.local.json", { cache: "no-store" });
+      if (!resp.ok) {
+        resp = await fetch("./knowledges_index.json", { cache: "no-store" });
+      }
+      if (!resp.ok) throw new Error("index.json " + resp.status);
+      loadedReg = validateRegistry(await resp.json());
+    } catch (e) {
+      try {
+        var fbResp = await fetch("./knowledges_index.json", { cache: "no-store" });
+        if (!fbResp.ok) throw new Error("index.json " + fbResp.status);
+        loadedReg = validateRegistry(await fbResp.json());
+      } catch (e2) {
+        loadErr = e2 || e;
+      }
+    }
+
+    if (myRegSeq !== registryLoadSeq) return;
+
+    if (!loadedReg) {
+      // 索引拉取或校验失败：绝不抹除 localStorage 中的已保存选择，也绝不静默切换为纯对话
+      var errMsg = humanizeError(loadErr);
+      if (hasMountedOnce) {
+        renderEvidencePanel([], "刷新知识库列表失败：" + errMsg + "（已保留当前知识库）", [], null);
+        setDrawerOpen(true);
+        return;
+      }
+      if (!registry) registry = { defaultPack: "", packs: [] };
+      populatePackSelect(registry.packs || []);
+      packSelect.value = "";
+      packStats.textContent = "索引加载失败";
+      kbCountBadge.textContent = "0";
       renderWelcome();
       renderBrowseControls();
-      renderEvidencePanel([], "", []);
+      renderEvidencePanel([], "知识库索引加载失败：" + errMsg + "（已保留上次选择，请确认本地服务正常后点击刷新）", [], null);
+      setDrawerOpen(true);
       return;
     }
 
-    var prevPackId = currentPackId;
-    var prevStatsText = packStats.textContent;
-    packStats.textContent = "加载中…";
-    var packMeta = (registry && registry.packs || []).find(function (x) { return x.id === targetId; });
-    var packFolder = (packMeta && packMeta.path) ? packMeta.path : targetId;
-    var base = "./knowledges/" + encodeURIComponent(packFolder);
-    try {
-      var manifest = await fetch(base + "/manifest.json", { cache: "no-store" }).then(function (r) {
-        if (!r.ok) throw new Error("manifest " + r.status);
-        return r.json();
-      });
-      if (myMount !== mountSeq) return;
-      if (!manifest || typeof manifest !== "object") throw new Error("manifest 格式无效");
+    registry = loadedReg;
+    var packs = registry.packs;
+    populatePackSelect(packs);
 
-      var files = (manifest.files && typeof manifest.files === "object") ? manifest.files : {};
-      var kbPromise = fetch(base + "/" + (files.kb || "kb.json"), { cache: "no-store" }).then(function (r) {
-        if (!r.ok) throw new Error("kb.json " + r.status);
-        return r.json();
-      });
-      var profilePromise = files.profile
-        ? fetch(base + "/" + files.profile, { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
-        : Promise.resolve(null);
-      var anchorsPromise = files.anchors
-        ? fetch(base + "/" + files.anchors, { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
-        : Promise.resolve(null);
-
-      var loaded = await Promise.all([kbPromise, profilePromise, anchorsPromise]);
-      if (myMount !== mountSeq) return;
-
-      var kbData = loaded[0];
-      if (!kbData || !Array.isArray(kbData.items)) throw new Error("kb.json 缺少 items 数组");
-
-      // 核心数据校验通过后才切换当前包并持久化选择
-      currentPackId = targetId;
-      try { localStorage.setItem("lorebox_active_pack", currentPackId); } catch (e) {}
-      currentManifest = manifest;
-      currentProfile = loaded[1];
-      currentAnchors = loaded[2];
-      currentModules = Array.isArray(kbData.modules) ? kbData.modules : [];
-      currentItems = kbData.items.filter(function (x) { return x && typeof x === "object"; });
-      itemById = Object.create(null);
-      for (var i = 0; i < currentItems.length; i++) {
-        if (currentItems[i].id === undefined || currentItems[i].id === null) {
-          currentItems[i].id = "item-" + i;
-        }
-        itemById[currentItems[i].id] = currentItems[i];
+    // 刷新请求飞行期间用户主动切过包：保留用户的最新选择，绝不覆盖
+    if (mountSeq !== startMountSeq) {
+      var desiredActive = pendingPackId !== null ? pendingPackId : currentPackId;
+      if (desiredActive === "" || packs.some(function (x) { return x.id === desiredActive; })) {
+        packSelect.value = desiredActive;
       }
+      return;
+    }
 
-      lexicalEngine = createLexicalEngine(currentItems, currentAnchors);
-      packVectorDegraded = false;
-      var degradedNote = "";
+    var savedPack = null;
+    try { savedPack = localStorage.getItem("lorebox_active_pack"); } catch (e) {}
 
-      if (files.embeddings && neural.isModelReady()) {
-        try {
-          var embCfg = manifest.embedding || {};
-          var vecUrl = "../knowledges/" + encodeURIComponent(packFolder) + "/" + files.embeddings;
-          var vecRes = await neural.loadPackVectors(currentPackId, vecUrl, embCfg.dim || 512, embCfg.queryPrefix);
-          if (myMount !== mountSeq) return;
-          if (!vecRes || vecRes.stale) return;
-          if (vecRes.docCount !== currentItems.length) {
-            await neural.clearVectors();
-            if (myMount !== mountSeq) return;
-            packVectorDegraded = true;
-            degradedNote = "语义向量行数与条目不一致，已自动降级为纯词法检索。";
-            setStatusItem(neuralStatus, "warn", "纯词法降级");
-          } else {
-            setStatusItem(neuralStatus, "ready", "BGE 语义就绪");
-          }
-        } catch (vecErr) {
-          if (myMount !== mountSeq) return;
-          await neural.clearVectors();
-          if (myMount !== mountSeq) return;
-          packVectorDegraded = true;
-          degradedNote = "向量文件缺失或加载失败，已自动降级为纯词法检索（检索功能照常可用）。";
-          setStatusItem(neuralStatus, "warn", "纯词法降级");
-          if (typeof console !== "undefined" && console.warn) {
-            console.warn("[LoreBox] 向量加载失败，降级纯词法:", vecErr);
-          }
+    var initialId = "";
+    if (hasMountedOnce && (currentPackId === "" || packs.some(function (x) { return x.id === currentPackId; }))) {
+      initialId = currentPackId;
+    } else if (savedPack !== null && (savedPack === "" || packs.some(function (x) { return x.id === savedPack; }))) {
+      initialId = savedPack;
+    } else {
+      initialId = (registry.defaultPack && packs.some(function (x) { return x.id === registry.defaultPack; }))
+        ? registry.defaultPack
+        : (packs[0] ? packs[0].id : "");
+    }
+
+    packSelect.value = initialId;
+    await mountPack(initialId, { persist: opts.persist !== false });
+  }
+
+  // 热切换知识库（带竞态防护、挂载期间锁定发送/直搜、失败不持久化、向量缺失自动降级纯词法）
+  async function mountPack(packId, opts) {
+    opts = opts || {};
+    var shouldPersist = opts.persist !== false;
+    cancelActiveRun("已切换知识库，停止当前生成");
+    cancelQuickSearch(true);
+    var myMount = ++mountSeq;
+    var targetId = packId || "";
+
+    pendingPackId = targetId;
+    isMountingPack = true;
+    syncWorkModeUi();
+
+    try {
+      if (!targetId) {
+        currentPackId = "";
+        hasMountedOnce = true;
+        packVectorDegraded = false;
+        if (shouldPersist) {
+          try { localStorage.setItem("lorebox_active_pack", ""); } catch (e) {}
         }
-      } else {
+        currentManifest = null;
+        currentProfile = null;
+        currentAnchors = null;
+        currentModules = [];
+        currentItems = [];
+        itemById = Object.create(null);
+        lexicalEngine = null;
+        packStats.textContent = "纯对话";
+        kbCountBadge.textContent = "0";
         await neural.clearVectors();
         if (myMount !== mountSeq) return;
-        if (!files.embeddings) {
-          packVectorDegraded = true;
-          degradedNote = "当前知识库不含语义向量，已使用纯词法检索。";
-        }
+        renderWelcome();
+        renderBrowseControls();
+        renderEvidencePanel([], "", [], null);
+        syncRetrievalStatusUi();
+        syncWorkModeUi();
+        return;
       }
 
-      activeEvidenceOwner = null;
-      packStats.textContent = currentModules.length + " 模块 · " + currentItems.length + " 条";
-      kbCountBadge.textContent = String(currentItems.length);
-      renderWelcome();
-      renderBrowseControls();
-      renderEvidencePanel([], degradedNote, []);
-    } catch (err) {
-      if (myMount !== mountSeq) return;
-      // 失败时不覆盖 localStorage，将下拉框回滚到上一个有效知识库
-      packSelect.value = prevPackId;
-      packStats.textContent = prevPackId ? prevStatsText : "加载失败";
-      renderEvidencePanel([], "知识库加载失败：" + humanizeError(err), []);
-      setDrawerOpen(true);
+      var prevPackId = currentPackId;
+      var prevStatsText = packStats.textContent;
+      packStats.textContent = "加载中…";
+      var packMeta = (registry && registry.packs || []).find(function (x) { return x.id === targetId; });
+      var packFolder = (packMeta && packMeta.path) ? packMeta.path : targetId;
+      var base = "./knowledges/" + encodeURIComponent(packFolder);
+      try {
+        var manifest = await fetch(base + "/manifest.json", { cache: "no-store" }).then(function (r) {
+          if (!r.ok) throw new Error("manifest " + r.status);
+          return r.json();
+        });
+        if (myMount !== mountSeq) return;
+        if (!manifest || typeof manifest !== "object") throw new Error("manifest 格式无效");
+
+        var files = (manifest.files && typeof manifest.files === "object") ? manifest.files : {};
+        var kbPromise = fetch(base + "/" + (files.kb || "kb.json"), { cache: "no-store" }).then(function (r) {
+          if (!r.ok) throw new Error("kb.json " + r.status);
+          return r.json();
+        });
+        var profilePromise = files.profile
+          ? fetch(base + "/" + files.profile, { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+          : Promise.resolve(null);
+        var anchorsPromise = files.anchors
+          ? fetch(base + "/" + files.anchors, { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+          : Promise.resolve(null);
+
+        var loaded = await Promise.all([kbPromise, profilePromise, anchorsPromise]);
+        if (myMount !== mountSeq) return;
+
+        var kbData = loaded[0];
+        if (!kbData || !Array.isArray(kbData.items)) throw new Error("kb.json 缺少 items 数组");
+
+        // 核心数据校验通过后才切换当前包并持久化选择
+        currentPackId = targetId;
+        hasMountedOnce = true;
+        if (shouldPersist) {
+          try { localStorage.setItem("lorebox_active_pack", currentPackId); } catch (e) {}
+        }
+        currentManifest = manifest;
+        currentProfile = loaded[1];
+        currentAnchors = loaded[2];
+        currentModules = Array.isArray(kbData.modules) ? kbData.modules : [];
+        currentItems = [];
+        itemById = Object.create(null);
+        for (var i = 0; i < kbData.items.length; i++) {
+          var rawItem = kbData.items[i];
+          if (!rawItem || typeof rawItem !== "object") continue;
+          var normItem = (rawItem.id === undefined || rawItem.id === null)
+            ? Object.assign({}, rawItem, { id: "item-" + i })
+            : rawItem;
+          currentItems.push(normItem);
+          itemById[normItem.id] = normItem;
+        }
+
+        lexicalEngine = createLexicalEngine(currentItems, currentAnchors);
+        packVectorDegraded = false;
+        var degradedNote = await loadVectorsForCurrentPack(myMount);
+        if (myMount !== mountSeq) return;
+
+        packStats.textContent = currentModules.length + " 模块 · " + currentItems.length + " 条";
+        kbCountBadge.textContent = String(currentItems.length);
+        renderWelcome();
+        renderBrowseControls();
+        renderEvidencePanel([], degradedNote, [], null);
+        syncRetrievalStatusUi();
+        syncWorkModeUi();
+      } catch (err) {
+        if (myMount !== mountSeq) return;
+        // 失败时不覆盖 localStorage，将下拉框回滚到上一个有效知识库
+        packSelect.value = prevPackId;
+        packStats.textContent = prevPackId ? prevStatsText : "加载失败";
+        renderEvidencePanel([], "知识库加载失败：" + humanizeError(err), [], null);
+        setDrawerOpen(true);
+      }
+    } finally {
+      if (myMount === mountSeq) {
+        isMountingPack = false;
+        pendingPackId = null;
+        syncWorkModeUi();
+      }
     }
   }
 
   packSelect.addEventListener("change", function () {
-    mountPack(this.value);
+    mountPack(this.value, { persist: true });
   });
 
   refreshPacksBtn.addEventListener("click", async function () {
     refreshPacksBtn.disabled = true;
-    await loadPackRegistry();
-    refreshPacksBtn.disabled = false;
+    try {
+      await loadPackRegistry({ isRefresh: true });
+    } finally {
+      refreshPacksBtn.disabled = false;
+    }
   });
 
   function renderWelcome() {
@@ -876,10 +1096,12 @@
     }
   }
 
-  // 渲染右侧证据栏
-  function renderEvidencePanel(evidenceList, metaText, terms) {
+  // 渲染右侧证据栏（统一维护 activeEvidenceOwner 与快照所属知识库 ID）
+  function renderEvidencePanel(evidenceList, metaText, terms, owner) {
     latestEvidence = evidenceList || [];
     latestHighlightTerms = terms || [];
+    latestEvidencePackId = currentPackId;
+    activeEvidenceOwner = (owner !== undefined) ? owner : null;
     selectedEvidenceIdx = latestEvidence.length ? 0 : -1;
     evCountBadge.textContent = String(latestEvidence.length);
 
@@ -974,13 +1196,26 @@
     }
     var cp = e.target.closest("[data-copy-id]");
     if (cp) {
-      var it = itemById[cp.getAttribute("data-copy-id")];
+      var cpId = cp.getAttribute("data-copy-id");
+      var cpCard = cp.closest(".ev-card");
+      var it = null;
+      if (cpCard) {
+        var cpIdx = parseInt(cpCard.getAttribute("data-ev-idx"), 10);
+        if (!isNaN(cpIdx) && latestEvidence[cpIdx]) {
+          it = latestEvidence[cpIdx].item || latestEvidence[cpIdx];
+        }
+      }
+      if (!it && latestEvidencePackId === currentPackId) {
+        it = itemById[cpId];
+      }
       if (it) doCopy(it.text || it.title || "", cp);
       return;
     }
     var jp = e.target.closest("[data-jump-mod]");
     if (jp) {
-      jumpToModuleItem(jp.getAttribute("data-jump-mod"), jp.getAttribute("data-jump-id"));
+      if (latestEvidencePackId === currentPackId) {
+        jumpToModuleItem(jp.getAttribute("data-jump-mod"), jp.getAttribute("data-jump-id"));
+      }
       return;
     }
     var card = e.target.closest(".ev-card");
@@ -992,6 +1227,7 @@
 
   // 目录浏览面板
   function renderBrowseControls() {
+    clearTimeout(browseFilterTimer);
     catPills.innerHTML = "";
     moduleSelect.innerHTML = "";
     browseFilterInput.value = "";
@@ -1042,7 +1278,17 @@
     var terms = kw ? extractHighlightTerms(kw) : [];
     var matched = currentItems.filter(function (it) {
       if (modId && it.modId !== modId) return false;
-      if (kw && it._allLower.indexOf(kw) === -1) return false;
+      if (kw) {
+        var hay = it._allLower || (
+          String(it.mod || "") + " " +
+          String(it.title || "") + " " +
+          String(it.text || "") + " " +
+          String(it.sec || "") + " " +
+          (Array.isArray(it.headers) ? it.headers.join(" ") : "") + " " +
+          (Array.isArray(it.cells) ? it.cells.join(" ") : "")
+        ).toLowerCase();
+        if (hay.indexOf(kw) === -1) return false;
+      }
       return true;
     });
     var limit = 80;
@@ -1082,6 +1328,7 @@
   }
 
   function jumpToModuleItem(modId, itemId) {
+    clearTimeout(browseFilterTimer);
     switchDrawerTab("browse");
     activeCat = "all";
     var allPills = catPills.querySelectorAll(".cat-pill");
@@ -1093,7 +1340,10 @@
   }
 
   moduleSelect.addEventListener("change", function () { renderBrowseItems(); });
-  browseFilterInput.addEventListener("input", function () { renderBrowseItems(); });
+  browseFilterInput.addEventListener("input", function () {
+    clearTimeout(browseFilterTimer);
+    browseFilterTimer = setTimeout(function () { renderBrowseItems(); }, 150);
+  });
   browseList.addEventListener("click", function (e) {
     var expBtn = e.target.closest(".ev-expand-btn");
     if (expBtn) {
@@ -1107,13 +1357,16 @@
     }
   });
 
-  // 右侧直搜原文（不触发 LLM，支持新输入自动取消旧检索）
+  // 右侧直搜原文（不触发 LLM，支持新输入与切包自动取消旧检索）
   async function runQuickSearch(q) {
-    if (!disclaimerAccepted) return;
+    if (!disclaimerAccepted || isMountingPack) return;
     if (quickSearchAbort) {
       try { quickSearchAbort.abort(); } catch (e) {}
       quickSearchAbort = null;
     }
+    var myMount = mountSeq;
+    var myPack = currentPackId;
+    var myQSeq = ++quickSearchSeq;
     var trimmed = (q || "").trim();
     if (!lexicalEngine || !trimmed) return;
     var terms = extractHighlightTerms(trimmed);
@@ -1121,7 +1374,9 @@
     var list = lex.results.map(function (r, idx) {
       return { evidenceId: idx + 1, from: "词法", score: r.score, item: r.item };
     });
-    renderEvidencePanel(list, "原文直搜 · 命中 " + list.length + " 条", terms);
+    if (myMount !== mountSeq || myPack !== currentPackId || myQSeq !== quickSearchSeq) return;
+    var quickDegradeLabel = (neuralMode && (packVectorDegraded || !neural.isReady())) ? "（语义检索已降级）" : "";
+    renderEvidencePanel(list, "原文直搜 · 词法检索" + quickDegradeLabel + " · 命中 " + list.length + " 条", terms, null);
     setDrawerOpen(true);
 
     if (neuralMode && neural.isReady()) {
@@ -1129,18 +1384,19 @@
       quickSearchAbort = qCtrl;
       try {
         var cos = await neural.encodeQueryAndScore(trimmed, { signal: qCtrl.signal });
+        if (myMount !== mountSeq || myPack !== currentPackId || myQSeq !== quickSearchSeq) return;
         if (qCtrl.signal.aborted || !cos || quickSearchInput.value.trim() !== trimmed) return;
         var lexAll = lexicalEngine.search(trimmed, { maxResults: currentItems.length });
         var fused = lexicalEngine.fuseWithNeural(trimmed, lexAll, cos, { maxResults: 15 });
         var fList = fused.results.map(function (r, idx) {
           return { evidenceId: idx + 1, from: "混合", score: r.score, semPct: r.semPct, item: r.item };
         });
-        activeEvidenceOwner = null;
-        renderEvidencePanel(fList, "原文直搜（混合语义重排）· 命中 " + fList.length + " 条", terms);
+        renderEvidencePanel(fList, "原文直搜 · 混合语义检索 · 命中 " + fList.length + " 条", terms, null);
       } catch (nErr) {
         if ((nErr && nErr.name === "AbortError") || qCtrl.signal.aborted) return;
+        if (myMount !== mountSeq || myPack !== currentPackId || myQSeq !== quickSearchSeq) return;
         if (quickSearchInput.value.trim() !== trimmed) return;
-        renderEvidencePanel(list, "原文直搜（词法检索，语义重排暂不可用）· 命中 " + list.length + " 条", terms);
+        renderEvidencePanel(list, "原文直搜 · 词法检索（语义重排暂不可用）· 命中 " + list.length + " 条", terms, null);
       } finally {
         if (quickSearchAbort === qCtrl) quickSearchAbort = null;
       }
@@ -1203,10 +1459,13 @@
       var loc = modShort + (secShort ? (" · " + secShort.slice(0, 32)) : "");
       var semTxt = ev.semPct ? ('<span class="hit-score">语义 ' + ev.semPct + '%</span>') : "";
       if (compact) {
-        // 问模型时：主区只列紧凑来源行，原文全文在右侧证据栏，点击定位
+        // 问模型时：主区只列紧凑来源行，原文全文在右侧证据栏，点击定位（仅 1–9 标注 Alt+数字）
         var rowTitle = (it.title || it.sec || it.text || "").replace(/\s+/g, " ").slice(0, 46);
+        var tipText = (num >= 1 && num <= 9)
+          ? ("定位到第 " + num + " 条命中原文 (Alt+" + num + ")")
+          : ("定位到第 " + num + " 条命中原文");
         cards.push(
-          '<button type="button" class="src-row" data-ev-num="' + num + '" title="定位到第 ' + num + ' 条命中原文 (Alt+' + num + ')">' +
+          '<button type="button" class="src-row" data-ev-num="' + num + '" title="' + esc(tipText) + '">' +
             '<span class="src-num">' + num + '</span>' +
             '<span class="src-title">' + esc(rowTitle) + '</span>' +
             '<span class="src-loc">' + esc(modShort) + '</span>' +
@@ -1290,6 +1549,8 @@
   async function runDirectSearchTurn(raw, mySeq) {
     var turnEl = document.createElement("article");
     turnEl.className = "turn-block";
+    turnEl._packId = currentPackId;
+    var turnPackId = currentPackId;
     turnEl.innerHTML =
       '<h2 class="turn-question">' + esc(raw) + '</h2>' +
       '<section class="turn-hits"></section>';
@@ -1301,6 +1562,8 @@
 
     if (!lexicalEngine) {
       hitsEl.innerHTML = '<div class="error-tip">当前未挂载知识库，请先在顶部选择一个知识库后再检索原文。</div>';
+      turnEl._evidenceSnapshot = { packId: turnPackId, evidence: [], meta: "当前未挂载知识库", terms: [] };
+      renderEvidencePanel([], "当前未挂载知识库", [], turnEl);
       return;
     }
 
@@ -1312,12 +1575,16 @@
 
     if (!list.length) {
       hitsEl.innerHTML = '<div class="thinking-tip">未在当前知识库中命中相关原文，可尝试换个关键词。</div>';
-      renderEvidencePanel([], "未命中相关原文", terms);
+      turnEl._evidenceSnapshot = { packId: turnPackId, evidence: [], meta: "未命中相关原文", terms: terms };
+      renderEvidencePanel([], "未命中相关原文", terms, turnEl);
       return;
     }
 
-    renderInlineHits(hitsEl, list, terms, 6, "只搜原文 · 命中 " + list.length + " 条");
-    renderEvidencePanel(list, "只搜原文 · 命中 " + list.length + " 条", terms);
+    var directModeDesc = getRetrievalModeDesc(false, false);
+    var baseMeta = "只搜原文 · " + directModeDesc + " · 命中 " + list.length + " 条";
+    turnEl._evidenceSnapshot = { packId: turnPackId, evidence: list, meta: baseMeta, terms: terms };
+    renderInlineHits(hitsEl, list, terms, 6, baseMeta);
+    renderEvidencePanel(list, baseMeta, terms, turnEl);
     setDrawerOpen(true);
 
     if (neuralMode && neural.isReady()) {
@@ -1327,52 +1594,50 @@
       stopBtn.hidden = false;
       sendBtn.disabled = true;
       activeTurnCleanup = function (statusLabel) {
-        var metaText = statusLabel ? ("只搜原文（" + statusLabel + "）· 命中 " + list.length + " 条") : ("只搜原文 · 命中 " + list.length + " 条");
-        turnEl._evidenceSnapshot = { evidence: list, meta: metaText, terms: terms };
-        activeEvidenceOwner = turnEl;
+        var metaText = statusLabel ? ("只搜原文（" + statusLabel + "）· 命中 " + list.length + " 条") : baseMeta;
+        turnEl._evidenceSnapshot = { packId: turnPackId, evidence: list, meta: metaText, terms: terms };
         renderInlineHits(hitsEl, list, terms, 6, metaText);
-        renderEvidencePanel(list, metaText, terms);
+        if (currentPackId === turnPackId) {
+          renderEvidencePanel(list, metaText, terms, turnEl);
+        }
       };
       try {
         var cos = await neural.encodeQueryAndScore(raw, { signal: searchCtrl.signal });
-        if (mySeq !== activeRunSeq || searchCtrl.signal.aborted || !cos) return;
+        if (mySeq !== activeRunSeq || searchCtrl.signal.aborted || !cos || currentPackId !== turnPackId) return;
         var lexAll = lexicalEngine.search(raw, { maxResults: currentItems.length });
         var fused = lexicalEngine.fuseWithNeural(raw, lexAll, cos, { maxResults: 15 });
         var fList = fused.results.map(function (r, idx) {
           return { evidenceId: idx + 1, from: "混合", score: r.score, semPct: r.semPct, item: r.item };
         });
-        var fMeta = "只搜原文（混合语义重排）· 命中 " + fList.length + " 条";
-        turnEl._evidenceSnapshot = { evidence: fList, meta: fMeta, terms: terms };
-        activeEvidenceOwner = turnEl;
+        var fMeta = "只搜原文 · " + getRetrievalModeDesc(true, false) + " · 命中 " + fList.length + " 条";
+        turnEl._evidenceSnapshot = { packId: turnPackId, evidence: fList, meta: fMeta, terms: terms };
         renderInlineHits(hitsEl, fList, terms, 6, fMeta);
-        renderEvidencePanel(fList, fMeta, terms);
+        renderEvidencePanel(fList, fMeta, terms, turnEl);
       } catch (nErr) {
-        if (mySeq !== activeRunSeq) return;
+        if (mySeq !== activeRunSeq || currentPackId !== turnPackId) return;
         var isAborted = (nErr && nErr.name === "AbortError") || searchCtrl.signal.aborted;
         var fbMeta = isAborted
           ? ("只搜原文（已取消语义重排）· 命中 " + list.length + " 条")
-          : ("只搜原文（词法检索，语义重排暂不可用）· 命中 " + list.length + " 条");
-        turnEl._evidenceSnapshot = { evidence: list, meta: fbMeta, terms: terms };
-        activeEvidenceOwner = turnEl;
+          : ("只搜原文 · " + getRetrievalModeDesc(false, true) + " · 命中 " + list.length + " 条");
+        turnEl._evidenceSnapshot = { packId: turnPackId, evidence: list, meta: fbMeta, terms: terms };
         renderInlineHits(hitsEl, list, terms, 6, fbMeta);
-        renderEvidencePanel(list, fbMeta, terms);
+        renderEvidencePanel(list, fbMeta, terms, turnEl);
       } finally {
         if (mySeq === activeRunSeq) {
           activeRunAbort = null;
           activeTurnCleanup = null;
           isGenerating = false;
           stopBtn.hidden = true;
-          sendBtn.disabled = !disclaimerAccepted;
+          sendBtn.disabled = !disclaimerAccepted || isMountingPack;
         }
       }
-    } else {
-      turnEl._evidenceSnapshot = { evidence: list, meta: "只搜原文 · 命中 " + list.length + " 条", terms: terms };
-      activeEvidenceOwner = turnEl;
     }
   }
 
-  // 主区卡片点击事件委托（复制代码、复制原文、展开全文、点击角标定位所属回合证据）
+  // 主区卡片点击事件委托（复制代码、复制原文、展开全文、点击角标定位所属回合证据并防止跨包串台）
   function handleTurnClick(e) {
+    var ownerTurn = e.currentTarget;
+    var snap = ownerTurn && ownerTurn._evidenceSnapshot;
     var expBtn = e.target.closest(".ev-expand-btn");
     if (expBtn) {
       toggleExpandTextBtn(expBtn);
@@ -1387,38 +1652,77 @@
     }
     var itemCp = e.target.closest("[data-copy-id]");
     if (itemCp) {
-      var it = itemById[itemCp.getAttribute("data-copy-id")];
+      var targetId = itemCp.getAttribute("data-copy-id");
+      var it = null;
+      if (snap && Array.isArray(snap.evidence)) {
+        for (var si = 0; si < snap.evidence.length; si++) {
+          var sev = snap.evidence[si];
+          var sit = sev && (sev.item || sev);
+          if (sit && String(sit.id) === String(targetId)) {
+            it = sit;
+            break;
+          }
+        }
+      }
+      if (!it && ownerTurn && ownerTurn._packId === currentPackId) {
+        it = itemById[targetId];
+      }
       if (it) doCopy(it.text || it.title || "", itemCp);
       return;
     }
     var cite = e.target.closest("[data-ev-num]");
     if (cite) {
-      var ownerTurn = e.currentTarget;
-      if (ownerTurn && ownerTurn._evidenceSnapshot && activeEvidenceOwner !== ownerTurn) {
-        var snap = ownerTurn._evidenceSnapshot;
-        renderEvidencePanel(snap.evidence, snap.meta, snap.terms);
-        activeEvidenceOwner = ownerTurn;
+      if (!snap || snap.packId !== currentPackId) {
+        renderEvidencePanel([], "该引用来自其他知识库（当前已切换知识库，切回原知识库后可查看原文）。", [], null);
+        switchDrawerTab("evidence");
+        return;
+      }
+      if (activeEvidenceOwner !== ownerTurn) {
+        renderEvidencePanel(snap.evidence, snap.meta, snap.terms, ownerTurn);
       }
       locateEvidenceCard(parseInt(cite.getAttribute("data-ev-num"), 10));
       return;
     }
     var openBtn = e.target.closest(".act-open-drawer");
     if (openBtn) {
-      var oTurn = e.currentTarget;
-      if (oTurn && oTurn._evidenceSnapshot && activeEvidenceOwner !== oTurn) {
-        var snap2 = oTurn._evidenceSnapshot;
-        renderEvidencePanel(snap2.evidence, snap2.meta, snap2.terms);
-        activeEvidenceOwner = oTurn;
+      if (!snap || snap.packId !== currentPackId) {
+        renderEvidencePanel([], "该引用来自其他知识库（当前已切换知识库，切回原知识库后可查看原文）。", [], null);
+        switchDrawerTab("evidence");
+        return;
+      }
+      if (activeEvidenceOwner !== ownerTurn) {
+        renderEvidencePanel(snap.evidence, snap.meta, snap.terms, ownerTurn);
       }
       switchDrawerTab("evidence");
     }
   }
 
   // 核心发送与流式作答
-  async function sendMessage(overrideText) {
-    if (!disclaimerAccepted) return;
+  async function sendMessage(overrideText, optsSend) {
+    optsSend = optsSend || {};
+    if (!disclaimerAccepted || isMountingPack) return;
+    if (isGenerating && !optsSend.allowCancel) {
+      var busyMsg = "正在生成当前回答，请等待完成或先按 Esc / 点击「停止」后再发送。";
+      if (activeTurnMetaEl && activeTurnMetaEl.textContent.indexOf("请等待完成") === -1) {
+        activeTurnMetaEl.textContent += " · " + busyMsg;
+      } else {
+        modeBannerText.textContent = busyMsg;
+        modeBanner.hidden = false;
+      }
+      return;
+    }
     var raw = (typeof overrideText === "string" ? overrideText : promptInput.value).trim();
     if (!raw) return;
+
+    // 只搜原文模式下若未挂载知识库，保留用户输入并给出明确提示，不创建无意义错误回合
+    if (isSearchOnlyMode() && !lexicalEngine) {
+      var noKbMsg = "本地模型未连接且未挂载知识库：请先在顶部选择知识库「只搜原文」，或启动本地模型服务。";
+      modeBannerText.textContent = noKbMsg;
+      modeBanner.hidden = false;
+      renderEvidencePanel([], noKbMsg, [], null);
+      setDrawerOpen(true);
+      return;
+    }
 
     if (typeof overrideText !== "string") {
       promptInput.value = "";
@@ -1439,6 +1743,8 @@
     // 创建完整问答回合容器：问题标题 -> 命中原文前置区 -> 模型回答区
     var turnEl = document.createElement("article");
     turnEl.className = "turn-block";
+    var turnPackId = currentPackId;
+    turnEl._packId = turnPackId;
     turnEl.innerHTML =
       '<h2 class="turn-question">' + esc(raw) + '</h2>' +
       '<section class="turn-hits" hidden></section>' +
@@ -1469,17 +1775,22 @@
     var retryBtn = turnEl.querySelector(".act-retry");
     var switchSearchBtn = turnEl.querySelector(".act-switch-search");
     var finalText = "";
+    var turnMaxEvNum = 0;
     var terms = extractHighlightTerms(raw);
     var slowTimer = null;
 
     turnEl.addEventListener("click", handleTurnClick);
     copyBtn.addEventListener("click", function () { if (finalText) doCopy(finalText, copyBtn); });
-    retryBtn.addEventListener("click", function () { sendMessage(raw); });
+    retryBtn.addEventListener("click", function () { sendMessage(raw, { allowCancel: true }); });
     switchSearchBtn.addEventListener("click", function () {
       cancelActiveRun("已切换为只搜原文");
       manualSearchOnly = true;
       syncWorkModeUi();
       slowTipEl.hidden = true;
+      if (lexicalEngine) {
+        var nextSeq = ++activeRunSeq;
+        runDirectSearchTurn(raw, nextSeq);
+      }
     });
 
     var runCtrl = new AbortController();
@@ -1512,7 +1823,7 @@
 
     function renderNow(mdText, streaming) {
       var shouldStick = isNearBottom(120);
-      bodyEl.innerHTML = solver.renderMarkdownSafe(mdText);
+      bodyEl.innerHTML = solver.renderMarkdownSafe(mdText, { maxEvidenceNum: turnMaxEvNum });
       enhanceRenderedBody(bodyEl, streaming);
       if (shouldStick) {
         chatScroll.scrollTop = chatScroll.scrollHeight;
@@ -1614,7 +1925,10 @@
         if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
         isGenerating = false;
         scheduleRender(donePure.text || "（未返回内容）", true);
-        metaEl.textContent = "完成（纯本地对话）" + fmtTps(donePure.tps) + " · 首字 " + donePure.ttft.toFixed(1) + "s · 总计 " + donePure.totalSec.toFixed(1) + "s";
+        var pureTags = "";
+        if (msgsPure && msgsPure._truncated) pureTags += "（问题过长已压缩）";
+        if (donePure.finishReason === "length") pureTags += "（已达长度上限，内容可能未完）";
+        metaEl.textContent = "完成（纯本地对话）" + pureTags + fmtTps(donePure.tps) + " · 首字 " + donePure.ttft.toFixed(1) + "s · 总计 " + donePure.totalSec.toFixed(1) + "s";
         return;
       }
 
@@ -1638,10 +1952,10 @@
         // 检索完成立刻呈现原文，不等模型首字，并绑定该回合独立快照
         var subDegradeNote = (neuralMode && (subRag.neuralDegraded || packVectorDegraded || !neural.isReady())) ? "（语义已降级词法）" : "";
         var subMeta = "按小问拆路" + subDegradeNote + " · " + subN + " 问 / " + subRag.evidence.length + " 条原文";
-        turnEl._evidenceSnapshot = { evidence: subRag.evidence, meta: subMeta, terms: terms };
-        activeEvidenceOwner = turnEl;
+        turnMaxEvNum = subRag.evidence.length;
+        turnEl._evidenceSnapshot = { packId: turnPackId, evidence: subRag.evidence, meta: subMeta, terms: terms };
         renderInlineHits(hitsEl, subRag.evidence, terms, 5, subMeta, true);
-        renderEvidencePanel(subRag.evidence, subMeta, terms);
+        renderEvidencePanel(subRag.evidence, subMeta, terms, turnEl);
         if (subRag.evidence.length) setDrawerOpen(true);
 
         armSlowWatcher();
@@ -1663,7 +1977,12 @@
         if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
         isGenerating = false;
         scheduleRender(doneSub.text || "（未返回内容）", true);
-        metaEl.textContent = "完成（" + doneSub.subCount + " 小问分步）" + fmtTps(doneSub.tps) + " · 首字 " + doneSub.ttft.toFixed(1) + "s · 总计 " + doneSub.totalSec.toFixed(1) + "s";
+        var subTags = "";
+        if (doneSub.inputTruncated) subTags += "（部分输入过长已压缩）";
+        if (doneSub.finishReason === "length" && doneSub.truncatedSubs && doneSub.truncatedSubs.length) {
+          subTags += "（第 " + doneSub.truncatedSubs.join("、") + " 问已达长度上限，内容可能未完）";
+        }
+        metaEl.textContent = "完成（" + doneSub.subCount + " 小问分步）" + subTags + fmtTps(doneSub.tps) + " · 首字 " + doneSub.ttft.toFixed(1) + "s · 总计 " + doneSub.totalSec.toFixed(1) + "s";
         return;
       }
 
@@ -1679,18 +1998,15 @@
       if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
       negEl.hidden = !ragRes.isNegated;
 
-      var baseModeLabel = ragRes.neuralUsed ? "混合语义检索" : "词法检索";
-      var degradedSuffix = (neuralMode && !ragRes.neuralUsed && (ragRes.neuralDegraded || packVectorDegraded || !neural.isReady()))
-        ? "（语义检索已降级）"
-        : "";
+      var baseModeLabel = getRetrievalModeDesc(ragRes.neuralUsed, ragRes.neuralDegraded);
       var pathDesc = ragRes.isOptionMultiPath
-        ? ("选项多路[" + ragRes.queriesUsed.join("+") + "] · " + baseModeLabel + degradedSuffix)
-        : (baseModeLabel + degradedSuffix);
+        ? ("选项多路[" + ragRes.queriesUsed.join("+") + "] · " + baseModeLabel)
+        : baseModeLabel;
       var evMetaText = pathDesc + " · 命中 " + ragRes.evidence.length + " 条";
-      turnEl._evidenceSnapshot = { evidence: ragRes.evidence, meta: evMetaText, terms: terms };
-      activeEvidenceOwner = turnEl;
+      turnMaxEvNum = ragRes.evidence.length;
+      turnEl._evidenceSnapshot = { packId: turnPackId, evidence: ragRes.evidence, meta: evMetaText, terms: terms };
       renderInlineHits(hitsEl, ragRes.evidence, terms, 5, evMetaText, true);
-      renderEvidencePanel(ragRes.evidence, evMetaText, terms);
+      renderEvidencePanel(ragRes.evidence, evMetaText, terms, turnEl);
       if (ragRes.evidence.length) setDrawerOpen(true);
 
       metaEl.textContent = pathDesc + " · 模型生成中…";
@@ -1711,8 +2027,10 @@
       if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
       isGenerating = false;
       scheduleRender(done.text || "（未返回内容）", true);
-      var lenTag = done.finishReason === "length" ? "（已达长度上限，内容可能未完）" : "";
-      metaEl.textContent = "完成 · " + pathDesc + lenTag + fmtTps(done.tps) + " · 首字 " + done.ttft.toFixed(1) + "s · 总计 " + done.totalSec.toFixed(1) + "s";
+      var ragTags = "";
+      if (msgs && msgs._truncated) ragTags += "（问题过长已压缩）";
+      if (done.finishReason === "length") ragTags += "（已达长度上限，内容可能未完）";
+      metaEl.textContent = "完成 · " + pathDesc + ragTags + fmtTps(done.tps) + " · 首字 " + done.ttft.toFixed(1) + "s · 总计 " + done.totalSec.toFixed(1) + "s";
     } catch (err) {
       if (mySeq !== activeRunSeq) return;
       clearPendingRenders();
@@ -1740,7 +2058,7 @@
         isGenerating = false;
         slowTipEl.hidden = true;
         stopBtn.hidden = true;
-        sendBtn.disabled = !disclaimerAccepted;
+        sendBtn.disabled = !disclaimerAccepted || isMountingPack;
       }
     }
   }
@@ -1801,7 +2119,44 @@
       }
       if (key === "Escape") {
         e.preventDefault();
-        if (!disclaimerMandatory) closeDisclaimerModal();
+        if (!disclaimerMandatory) {
+          closeDisclaimerModal();
+        } else if (isGenerating) {
+          cancelActiveRun("已停止生成");
+        }
+        return;
+      }
+      return;
+    }
+
+    // 快捷键弹窗打开时：锁定 Tab 焦点、Esc 关闭，阻止全部快捷键泄漏到背景
+    if (shortcutModal && !shortcutModal.hidden) {
+      if (key === "Tab") {
+        var sFocus = getModalFocusables(shortcutModal);
+        if (!sFocus.length) {
+          e.preventDefault();
+          return;
+        }
+        var sFirst = sFocus[0];
+        var sLast = sFocus[sFocus.length - 1];
+        var sCur = document.activeElement;
+        if (!shortcutModal.contains(sCur)) {
+          e.preventDefault();
+          sFirst.focus();
+          return;
+        }
+        if (e.shiftKey && sCur === sFirst) {
+          e.preventDefault();
+          sLast.focus();
+        } else if (!e.shiftKey && sCur === sLast) {
+          e.preventDefault();
+          sFirst.focus();
+        }
+        return;
+      }
+      if (key === "Escape") {
+        e.preventDefault();
+        toggleShortcutModal(false);
         return;
       }
       return;
@@ -2227,7 +2582,7 @@
   enhanceSelect(modeSelect, { variant: "mini", placement: "up" });
   enhanceSelect(moduleSelect, { variant: "browse", placement: "down" });
 
-  // 启动引导
+  // 启动引导：知识库索引加载与 BGE 语义引擎初始化并行，互不阻塞
   (async function boot() {
     disclaimerAccepted = readAcceptedDisclaimerVersion() === DISCLAIMER_VERSION;
     setDrawerOpen(window.innerWidth > 960);
@@ -2237,7 +2592,16 @@
     }
     refreshLlmHealth();
     setInterval(refreshLlmHealth, 15000);
-    await neural.init();
-    await loadPackRegistry();
+    var neuralPromise = neural.init();
+    var regPromise = loadPackRegistry();
+    await regPromise;
+    var neuralOk = await neuralPromise;
+    if (neuralOk && currentPackId && currentManifest && !neural.isReady()) {
+      var bootMount = mountSeq;
+      var note = await loadVectorsForCurrentPack(bootMount);
+      if (bootMount === mountSeq && note && !latestEvidence.length) {
+        renderEvidencePanel([], note, [], null);
+      }
+    }
   })();
 })();

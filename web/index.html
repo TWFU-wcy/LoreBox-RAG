@@ -3,8 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="color-scheme" content="light dark">
 <title>知匣 LoreBox RAG · 本地离线知识库工作台</title>
-<script>(function(){try{var t=localStorage.getItem("lorebox_theme");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+<script>(function(){var next="light";try{var t=localStorage.getItem("lorebox_theme");if(t==="dark")next="dark";}catch(e){}document.documentElement.setAttribute("data-theme",next);document.documentElement.style.colorScheme=next;document.documentElement.style.backgroundColor=next==="dark"?"#111111":"#fafaf9";})();</script>
 <link rel="stylesheet" href="./css/app.css?v=8">
 </head>
 <body>

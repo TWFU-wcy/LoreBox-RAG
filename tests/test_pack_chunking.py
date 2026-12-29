@@ -285,6 +285,136 @@ def test_e2e_embedding_compatibility():
     print(f"[OK] 8. E2E BGE embedding consistency (chunks={len(chunks)}, sim0={sim0:.4f})")
 
 
+def test_gbk_encoding_and_atomic_pack_recovery():
+    import numpy as np
+
+    tmp = tempfile.mkdtemp(prefix="lb_pack_fix_")
+    try:
+        # 1. GBK / GB18030 TXT、MD、HTML 无丢字读取 + UTF-8 BOM / UTF-16 BOM
+        cn_sample = "第一章 部署指南\n中文编码测试：区块链联盟链节点准入与密钥管理，禁止静默丢字。"
+        gbk_txt = os.path.join(tmp, "gbk.txt")
+        with open(gbk_txt, "wb") as f:
+            f.write(cn_sample.encode("gbk"))
+        got_txt, _ = lp.read_document_text(gbk_txt)
+        assert_true("中文编码测试：区块链联盟链节点准入与密钥管理" in got_txt, f"GBK txt lost chars: {got_txt!r}")
+
+        gbk_md = os.path.join(tmp, "gbk.md")
+        with open(gbk_md, "wb") as f:
+            f.write(("# 标题\n" + cn_sample).encode("gb18030"))
+        got_md, _ = lp.read_document_text(gbk_md)
+        assert_true("禁止静默丢字" in got_md, "GB18030 md lost chars")
+
+        gbk_html = os.path.join(tmp, "gbk.html")
+        with open(gbk_html, "wb") as f:
+            f.write(("<html><body><p>中文网页正文不丢字</p></body></html>").encode("gbk"))
+        got_html, _ = lp.read_document_text(gbk_html)
+        assert_true("中文网页正文不丢字" in got_html, "GBK html lost chars")
+
+        bom_txt = os.path.join(tmp, "utf8bom.txt")
+        with open(bom_txt, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + "UTF8带BOM测试".encode("utf-8"))
+        assert_true(lp.read_text_with_encoding_fallback(bom_txt) == "UTF8带BOM测试", "UTF-8 BOM failed")
+
+        u16_txt = os.path.join(tmp, "utf16.txt")
+        with open(u16_txt, "wb") as f:
+            f.write("UTF16测试".encode("utf-16"))
+        assert_true(lp.read_text_with_encoding_fallback(u16_txt) == "UTF16测试", "UTF-16 BOM failed")
+
+        # 2. staging 原子替换：旧库存在时写入中途抛错 -> 旧 kb.json 与旧向量保持成对完好，无 staging 残留
+        packs_dir = os.path.join(tmp, "knowledges")
+        old_vecs = np.full((1, lp.DIM), 7, dtype=np.int8)
+        items_v1 = [{"id": "kb-0", "modId": "mod-1", "cat": "docs", "mod": "M", "sec": "S", "stype": "block", "title": "V1", "text": "旧版本正文"}]
+        mods_v1 = [{"id": "mod-1", "code": "1", "name": "D", "itemCount": 1}]
+        lp.write_pack_atomic(packs_dir, "demo", "demo", "演示库", mods_v1, items_v1, old_vecs, "")
+        old_kb_bytes = open(os.path.join(packs_dir, "demo", "kb.json"), "rb").read()
+        old_vec_bytes = open(os.path.join(packs_dir, "demo", "embeddings.int8.bin"), "rb").read()
+
+        # 模拟写 kb.json 失败
+        real_open = open
+        def failing_open(path, mode="r", *a, **kw):
+            if "staging_demo" in str(path) and str(path).endswith("kb.json") and "w" in mode:
+                raise OSError("simulated disk error")
+            return real_open(path, mode, *a, **kw)
+
+        import builtins
+        orig_builtin_open = builtins.open
+        builtins.open = failing_open
+        try:
+            failed = False
+            try:
+                new_vecs = np.full((2, lp.DIM), 9, dtype=np.int8)
+                items_v2 = items_v1 + [{"id": "kb-1", "modId": "mod-1", "cat": "docs", "mod": "M", "sec": "S2", "stype": "block", "title": "V2", "text": "新版本正文"}]
+                lp.write_pack_atomic(packs_dir, "demo", "demo", "演示库", mods_v1, items_v2, new_vecs, "")
+            except OSError:
+                failed = True
+        finally:
+            builtins.open = orig_builtin_open
+        assert_true(failed, "simulated write failure should raise")
+        assert_true(open(os.path.join(packs_dir, "demo", "kb.json"), "rb").read() == old_kb_bytes, "old kb.json preserved")
+        assert_true(open(os.path.join(packs_dir, "demo", "embeddings.int8.bin"), "rb").read() == old_vec_bytes, "old embeddings preserved")
+        assert_true(not any(x.startswith(".staging_") for x in os.listdir(packs_dir)), "no staging leftover")
+
+        # 3. 崩溃恢复：目标目录缺失仅剩死 PID .backup_demo_999999 -> 自动恢复
+        os.rename(os.path.join(packs_dir, "demo"), os.path.join(packs_dir, ".backup_demo_999999"))
+        os.makedirs(os.path.join(packs_dir, ".staging_demo_999999"), exist_ok=True)
+        lp.recover_interrupted_pack(packs_dir)
+        assert_true(os.path.isdir(os.path.join(packs_dir, "demo")), "dead backup should be restored")
+        assert_true(not os.path.exists(os.path.join(packs_dir, ".staging_demo_999999")), "dead staging should be cleaned")
+
+        # 4. 目标锁互斥
+        lock_p = os.path.join(packs_dir, ".demo.lock")
+        lk = lp.acquire_file_lock(lock_p, timeout_s=0.0)
+        assert_true(lk is not None, "first lock should succeed")
+        try:
+            lk2 = lp.acquire_file_lock(lock_p, timeout_s=0.0)
+            assert_true(lk2 is None, "second concurrent lock must fail immediately")
+        finally:
+            lp.release_file_lock(lk)
+
+        # 5. sync_knowledge_index 跳过 stats.modules="abc" 与隐藏目录，且原子写出
+        bad_dir = os.path.join(packs_dir, "bad_stats")
+        os.makedirs(bad_dir, exist_ok=True)
+        with open(os.path.join(bad_dir, "kb.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        with open(os.path.join(bad_dir, "manifest.json"), "w", encoding="utf-8") as f:
+            f.write('{"id":"bad","name":"Bad","stats":{"modules":"abc","items":1}}')
+        os.makedirs(os.path.join(packs_dir, ".hidden_tmp"), exist_ok=True)
+        orig_packs, orig_local = lp.PACKS_DIR, lp.LOCAL_INDEX_PATH
+        lp.PACKS_DIR = packs_dir
+        lp.LOCAL_INDEX_PATH = os.path.join(tmp, "knowledges_index.local.json")
+        try:
+            reg = lp.sync_knowledge_index()
+        finally:
+            lp.PACKS_DIR, lp.LOCAL_INDEX_PATH = orig_packs, orig_local
+        assert_true([p["id"] for p in reg["packs"]] == ["demo"], f"bad_stats and hidden dirs must be skipped: {reg}")
+        # 6. sync_knowledge_index 对无 manifest 目录、损坏旧索引、损坏 kb.json 输出告警并跳过
+        os.makedirs(os.path.join(packs_dir, "no_manifest_dir"), exist_ok=True)
+        bad_kb_dir = os.path.join(packs_dir, "bad_kb")
+        os.makedirs(bad_kb_dir, exist_ok=True)
+        with open(os.path.join(bad_kb_dir, "manifest.json"), "w", encoding="utf-8") as f:
+            f.write('{"id":"bkb","name":"BadKB","stats":{"modules":1,"items":1}}')
+        with open(os.path.join(bad_kb_dir, "kb.json"), "w", encoding="utf-8") as f:
+            f.write("{broken-json")
+        bad_idx_path = os.path.join(tmp, "knowledges_index.local.json")
+        with open(bad_idx_path, "w", encoding="utf-8") as f:
+            f.write("{broken-index")
+        import io, contextlib
+        buf = io.StringIO()
+        lp.PACKS_DIR = packs_dir
+        lp.LOCAL_INDEX_PATH = bad_idx_path
+        try:
+            with contextlib.redirect_stdout(buf):
+                reg2 = lp.sync_knowledge_index()
+        finally:
+            lp.PACKS_DIR, lp.LOCAL_INDEX_PATH = orig_packs, orig_local
+        out_txt = buf.getvalue()
+        assert_true([p["id"] for p in reg2["packs"]] == ["demo"], f"bad_kb & no_manifest_dir skipped: {reg2}")
+        assert_true("原索引文件已损坏" in out_txt and "缺少 manifest.json" in out_txt and "bad_kb" in out_txt and "汇总" in out_txt, f"expected consolidated warnings, got:\n{out_txt}")
+        print("[OK] 9. GBK/BOM decoding, atomic staging/recovery, lock & strict sync index")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     test_heading_hierarchy_and_prefix()
     test_overlap_within_section_and_no_cross_section()
@@ -294,7 +424,8 @@ def main():
     test_size_bounds_on_long_document()
     test_html_docx_pdf_parsers()
     test_e2e_embedding_compatibility()
-    print("[ALL 8 CHUNKING TESTS PASSED]")
+    test_gbk_encoding_and_atomic_pack_recovery()
+    print("[ALL 9 CHUNKING/PACK TESTS PASSED]")
 
 
 if __name__ == "__main__":

@@ -56,7 +56,8 @@ if exist "%HELPER%" (
     echo [2/4] 检查本地大模型...
 )
 set "MODEL="
-set "LB_MODEL_OUT=%TEMP%\lorebox_model_cfg.txt"
+set "LB_RUN_TAG=%RANDOM%_%RANDOM%"
+set "LB_MODEL_OUT=%TEMP%\lorebox_model_cfg_%LB_RUN_TAG%.txt"
 if exist "%LB_MODEL_OUT%" del "%LB_MODEL_OUT%" >nul 2>nul
 if exist "%HELPER%" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" select-or-download-model -Root "%ROOT%" -Bin "%ROOT%\%BIN%" -OutFile "%LB_MODEL_OUT%"
@@ -65,8 +66,11 @@ if exist "%HELPER%" (
         pause
         exit /b 1
     )
+    if exist "%TEMP%\lorebox_model_cfg.txt" del "%TEMP%\lorebox_model_cfg.txt" >nul 2>nul
     if exist "%LB_MODEL_OUT%" (
+        chcp 65001 >nul
         for /f "usebackq tokens=1* delims==" %%a in ("%LB_MODEL_OUT%") do set "%%a=%%b"
+        chcp 936 >nul
         del "%LB_MODEL_OUT%" >nul 2>nul
     )
 ) else (
@@ -115,12 +119,15 @@ set "MODEL_LAYERS="
 set "EST_MODE="
 set "EST_REASON="
 set "GPU_DESC=纯 CPU 兜底模式"
-set "LB_HW_OUT=%TEMP%\lorebox_hw_cfg.txt"
+set "LB_HW_OUT=%TEMP%\lorebox_hw_cfg_%LB_RUN_TAG%.txt"
 if exist "%LB_HW_OUT%" del "%LB_HW_OUT%" >nul 2>nul
 if exist "%HELPER%" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" detect-hw -Root "%ROOT%" -Bin "%ROOT%\%BIN%" -ModelPath "%MODEL%" -OutFile "%LB_HW_OUT%"
+    if exist "%TEMP%\lorebox_hw_cfg.txt" del "%TEMP%\lorebox_hw_cfg.txt" >nul 2>nul
     if exist "%LB_HW_OUT%" (
+        chcp 65001 >nul
         for /f "usebackq tokens=1* delims==" %%a in ("%LB_HW_OUT%") do set "%%a=%%b"
+        chcp 936 >nul
         del "%LB_HW_OUT%" >nul 2>nul
     )
 )
@@ -130,6 +137,8 @@ if "!EST_MODE!"=="auto" (
     if "!EST_REASON!"=="auto_full_4k" set "GPU_DESC=GPU 全层加速 [空闲显存偏紧，自动降上下文至 4096]"
     if "!EST_REASON!"=="auto_partial" set "GPU_DESC=GPU+CPU 混合加速 [估算卸载 !NGL!/!MODEL_LAYERS! 层]"
     if "!EST_REASON!"=="auto_cpu" set "GPU_DESC=纯 CPU 兜底模式 [空闲显存不足]"
+    if "!EST_REASON!"=="auto_igpu_partial" set "GPU_DESC=核显+CPU 混合加速 [共享内存保守卸载 !NGL!/!MODEL_LAYERS! 层]"
+    if "!EST_REASON!"=="auto_igpu_cpu" set "GPU_DESC=纯 CPU 兜底模式 [核显共享内存保守回退]"
 ) else (
     if "!NGL!"=="99" set "GPU_DESC=GPU 全层加速 [旧版显存分级]"
     if "!NGL!"=="18" set "GPU_DESC=GPU+CPU 混合加速 [旧版显存分级]"

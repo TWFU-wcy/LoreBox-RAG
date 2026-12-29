@@ -13,6 +13,9 @@ var docCount = 0;
 var dim = 512;
 var queryPrefix = "为这个句子生成表示以用于检索相关文章：";
 var cancelledIds = new Set();
+var currentGeneration = 0;
+var activeVectorAbort = null;
+var encodeChain = Promise.resolve();
 
 function buildWordPieceTokenizer(vocabText) {
   var vocab = Object.create(null);
@@ -123,19 +126,59 @@ async function initModel(payload) {
 }
 
 async function loadVectors(payload) {
-  if (!payload || !payload.vectorsUrl) {
-    docVecsI8 = null;
-    docCount = 0;
-    return { docCount: 0, dim: dim };
+  var gen = (payload && typeof payload.generation === "number")
+    ? payload.generation
+    : (currentGeneration + 1);
+  if (gen < currentGeneration) {
+    return { docCount: 0, dim: dim, stale: true, generation: gen };
   }
-  dim = payload.dim || 512;
-  queryPrefix = typeof payload.queryPrefix === "string" ? payload.queryPrefix : "为这个句子生成表示以用于检索相关文章：";
-  var resp = await fetch(payload.vectorsUrl);
-  if (!resp.ok) throw new Error("vectors " + resp.status);
-  var buf = await resp.arrayBuffer();
-  docVecsI8 = new Int8Array(buf);
-  docCount = Math.floor(docVecsI8.length / dim);
-  return { docCount: docCount, dim: dim };
+  currentGeneration = gen;
+  docVecsI8 = null;
+  docCount = 0;
+  if (activeVectorAbort) {
+    try { activeVectorAbort.abort(); } catch (e) {}
+    activeVectorAbort = null;
+  }
+  if (!payload || !payload.vectorsUrl) {
+    return { docCount: 0, dim: dim, generation: gen };
+  }
+  var nextDim = payload.dim !== undefined ? Number(payload.dim) : 512;
+  if (!isFinite(nextDim) || Math.floor(nextDim) !== nextDim || nextDim < 16 || nextDim > 4096) {
+    throw new Error("无效的向量维度：" + String(payload.dim));
+  }
+  var nextPrefix = typeof payload.queryPrefix === "string" ? payload.queryPrefix : "为这个句子生成表示以用于检索相关文章：";
+  var ctrl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+  activeVectorAbort = ctrl;
+  try {
+    var fetchOpts = ctrl ? { signal: ctrl.signal } : undefined;
+    var resp = await fetch(payload.vectorsUrl, fetchOpts);
+    if (!resp.ok) throw new Error("vectors " + resp.status);
+    var buf = await resp.arrayBuffer();
+    if (gen !== currentGeneration) {
+      return { docCount: 0, dim: nextDim, stale: true, generation: gen };
+    }
+    if (buf.byteLength <= 0 || buf.byteLength % nextDim !== 0) {
+      throw new Error("向量文件字节数（" + buf.byteLength + "）与维度（" + nextDim + "）不匹配");
+    }
+    dim = nextDim;
+    queryPrefix = nextPrefix;
+    docVecsI8 = new Int8Array(buf);
+    docCount = Math.floor(docVecsI8.length / dim);
+    return { docCount: docCount, dim: dim, generation: gen };
+  } catch (err) {
+    if (gen !== currentGeneration || (err && err.name === "AbortError")) {
+      return { docCount: 0, dim: nextDim, stale: true, generation: gen };
+    }
+    throw err;
+  } finally {
+    if (activeVectorAbort === ctrl) activeVectorAbort = null;
+  }
+}
+
+function enqueueEncode(fn) {
+  var next = encodeChain.then(fn, fn);
+  encodeChain = next.then(function () {}, function () {});
+  return next;
 }
 
 async function encodeAndScore(queryText) {
@@ -159,6 +202,9 @@ async function encodeAndScore(queryText) {
   }
   var outputs = await session.run(feeds);
   var data = outputs[session.outputNames[0]].data;
+  if (!data || data.length < dim) {
+    throw new Error("模型输出维度（" + (data ? data.length : 0) + "）小于向量维度（" + dim + "）");
+  }
   var qVec = new Float32Array(dim);
   var normSq = 0;
   for (var d = 0; d < dim; d++) {
@@ -202,9 +248,20 @@ self.onmessage = async function (ev) {
         cancelledIds.delete(id);
         return;
       }
-      var sc = await encodeAndScore(msg.payload.query);
+      var expectedGenOne = (msg.payload && typeof msg.payload.expectedGeneration === "number")
+        ? msg.payload.expectedGeneration
+        : null;
+      var sc = await enqueueEncode(function () {
+        if (cancelledIds.has(id)) return null;
+        if (expectedGenOne !== null && expectedGenOne !== currentGeneration) return null;
+        return encodeAndScore(msg.payload.query);
+      });
       if (cancelledIds.has(id)) {
         cancelledIds.delete(id);
+        return;
+      }
+      if (expectedGenOne !== null && expectedGenOne !== currentGeneration) {
+        self.postMessage({ id: id, ok: true, result: null });
         return;
       }
       if (sc) {
@@ -214,22 +271,32 @@ self.onmessage = async function (ev) {
       }
     } else if (msg.type === "ENCODE_BATCH") {
       var qs = msg.payload.queries || [];
-      var out = [];
-      var transfers = [];
-      for (var i = 0; i < qs.length; i++) {
-        if (cancelledIds.has(id)) {
-          cancelledIds.delete(id);
-          return;
+      var expectedGenBatch = (msg.payload && typeof msg.payload.expectedGeneration === "number")
+        ? msg.payload.expectedGeneration
+        : null;
+      var batchRes = await enqueueEncode(async function () {
+        var out = [];
+        var transfers = [];
+        for (var i = 0; i < qs.length; i++) {
+          if (cancelledIds.has(id)) return { cancelled: true };
+          if (expectedGenBatch !== null && expectedGenBatch !== currentGeneration) return { stale: true };
+          var s = await encodeAndScore(qs[i]);
+          if (cancelledIds.has(id)) return { cancelled: true };
+          if (expectedGenBatch !== null && expectedGenBatch !== currentGeneration) return { stale: true };
+          out.push(s);
+          if (s) transfers.push(s.buffer);
         }
-        var s = await encodeAndScore(qs[i]);
-        if (cancelledIds.has(id)) {
-          cancelledIds.delete(id);
-          return;
-        }
-        out.push(s);
-        if (s) transfers.push(s.buffer);
+        return { out: out, transfers: transfers };
+      });
+      if (cancelledIds.has(id) || (batchRes && batchRes.cancelled)) {
+        cancelledIds.delete(id);
+        return;
       }
-      self.postMessage({ id: id, ok: true, result: out }, transfers);
+      if (!batchRes || batchRes.stale || (expectedGenBatch !== null && expectedGenBatch !== currentGeneration)) {
+        self.postMessage({ id: id, ok: true, result: null });
+        return;
+      }
+      self.postMessage({ id: id, ok: true, result: batchRes.out }, batchRes.transfers);
     } else {
       self.postMessage({ id: id, ok: false, error: "Unknown worker command: " + msg.type });
     }

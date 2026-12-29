@@ -7,14 +7,20 @@
     opts = opts || {};
     var workerUrl = opts.workerUrl || "./js/neural_worker.js";
     var onStatusChange = opts.onStatusChange || function () {};
+    var initTimeoutMs = (typeof opts.initTimeoutMs === "number" && opts.initTimeoutMs > 0) ? opts.initTimeoutMs : 20000;
 
     var worker = null;
     var modelReady = false;
     var vectorsReady = false;
+    var initializing = false;
     var activePackKey = "";
     var msgSeq = 0;
     var loadSeq = 0;
     var pending = Object.create(null);
+    var lastPackArgs = null;
+    var crashRestartCount = 0;
+    var MAX_CRASH_RESTARTS = 1;
+    var restarting = false;
 
     // LRU 缓存：同一知识库下的重复查询（如列表重排 + AI 求解）直接命中 0ms 返回
     var scoreCache = new Map();
@@ -108,6 +114,7 @@
     }
 
     async function init() {
+      initializing = true;
       try {
         onStatusChange("loading", "BGE 语义引擎加载中...");
         if (typeof Worker === "undefined" || typeof WebAssembly === "undefined") {
@@ -125,56 +132,96 @@
           else slot.reject(new Error(d.error || "语义引擎执行失败"));
         };
         worker.onerror = function (err) {
+          var wasReady = modelReady;
           modelReady = false;
           vectorsReady = false;
+          var deadWorker = worker;
+          worker = null;
+          if (deadWorker) {
+            try { if (typeof deadWorker.terminate === "function") deadWorker.terminate(); } catch (e) {}
+          }
           rejectAllPending(new Error("语义引擎异常退出，已降级为词法检索"));
-          onStatusChange("fallback", "词法兜底模式");
           if (typeof console !== "undefined" && console.warn) {
             console.warn("[NeuralWorker Error]", err);
           }
+          if (wasReady && !restarting && crashRestartCount < MAX_CRASH_RESTARTS) {
+            crashRestartCount++;
+            restarting = true;
+            var savedArgs = lastPackArgs ? Object.assign({}, lastPackArgs) : null;
+            var expectedGen = loadSeq;
+            onStatusChange("loading", "语义引擎异常，正在尝试重启...");
+            init().then(function (ok) {
+              restarting = false;
+              if (ok && savedArgs && savedArgs.vectorsUrl && loadSeq === expectedGen) {
+                loadPackVectors(savedArgs.packId, savedArgs.vectorsUrl, savedArgs.dim, savedArgs.queryPrefix).catch(function () {});
+              }
+            }).catch(function () {
+              restarting = false;
+              onStatusChange("fallback", "词法兜底模式");
+            });
+            return;
+          }
+          onStatusChange("fallback", "词法兜底模式");
         };
-        await callWorker("INIT", { assetsBase: "../assets" });
+        await callWorker("INIT", { assetsBase: "../assets" }, initTimeoutMs);
         modelReady = true;
         onStatusChange("ready", "BGE 语义就绪");
         return true;
       } catch (err) {
         modelReady = false;
         vectorsReady = false;
+        if (worker) {
+          try { if (typeof worker.terminate === "function") worker.terminate(); } catch (e) {}
+          worker = null;
+        }
+        rejectAllPending(err || new Error("语义引擎初始化失败，已降级为词法检索"));
         onStatusChange("fallback", "词法兜底模式");
         if (typeof console !== "undefined" && console.warn) {
           console.warn("[NeuralClient Fallback]", err);
         }
         return false;
+      } finally {
+        initializing = false;
       }
     }
 
     async function clearVectors() {
+      var mySeq = ++loadSeq;
       scoreCache.clear();
       vectorsReady = false;
       activePackKey = "";
-      if (modelReady) {
-        try { await callWorker("LOAD_VECTORS", { vectorsUrl: null }, 5000); } catch (e) {}
+      lastPackArgs = null;
+      if (modelReady && worker) {
+        try { await callWorker("LOAD_VECTORS", { vectorsUrl: null, generation: mySeq }, 5000); } catch (e) {}
       }
     }
 
     async function loadPackVectors(packId, vectorsUrl, dim, queryPrefix) {
       var mySeq = ++loadSeq;
+      vectorsReady = false;
       scoreCache.clear();
       activePackKey = packId || "";
-      if (!vectorsUrl || !modelReady) {
-        vectorsReady = false;
-        if (modelReady) {
-          try { await callWorker("LOAD_VECTORS", { vectorsUrl: null }, 5000); } catch (e) {}
-        }
-        return { docCount: 0, dim: dim || 512, stale: mySeq !== loadSeq };
+      var validDim = dim !== undefined ? Number(dim) : 512;
+      if (!isFinite(validDim) || Math.floor(validDim) !== validDim || validDim < 16 || validDim > 4096) {
+        lastPackArgs = null;
+        throw new Error("无效的向量维度：" + String(dim));
       }
+      if (!vectorsUrl || !modelReady || !worker) {
+        lastPackArgs = null;
+        if (modelReady && worker) {
+          try { await callWorker("LOAD_VECTORS", { vectorsUrl: null, generation: mySeq }, 5000); } catch (e) {}
+        }
+        return { docCount: 0, dim: validDim, stale: mySeq !== loadSeq };
+      }
+      lastPackArgs = { packId: packId, vectorsUrl: vectorsUrl, dim: validDim, queryPrefix: queryPrefix };
       var res = await callWorker("LOAD_VECTORS", {
         vectorsUrl: vectorsUrl,
-        dim: dim || 512,
-        queryPrefix: queryPrefix
+        dim: validDim,
+        queryPrefix: queryPrefix,
+        generation: mySeq
       }, 20000);
-      if (mySeq !== loadSeq) {
-        return { docCount: 0, dim: dim || 512, stale: true };
+      if (mySeq !== loadSeq || !res || res.stale) {
+        return { docCount: 0, dim: validDim, stale: true };
       }
       vectorsReady = !!(res && res.docCount > 0);
       return res;
@@ -184,11 +231,14 @@
       var signal = (optsArg && optsArg.signal) || null;
       if (signal && signal.aborted) throw makeAbortError();
       if (!modelReady || !vectorsReady || !queryText) return null;
-      var k = activePackKey + "::" + queryText.trim();
+      var mySeq = loadSeq;
+      var myKey = activePackKey;
+      var k = myKey + "::" + queryText.trim();
       var cached = cacheGet(k);
       if (cached) return cached;
-      var scores = await callWorker("ENCODE_ONE", { query: queryText }, 15000, signal);
+      var scores = await callWorker("ENCODE_ONE", { query: queryText, expectedGeneration: mySeq }, 15000, signal);
       if (signal && signal.aborted) throw makeAbortError();
+      if (mySeq !== loadSeq) return null;
       if (scores) cacheSet(k, scores);
       return scores;
     }
@@ -197,11 +247,13 @@
       var signal = (optsArg && optsArg.signal) || null;
       if (signal && signal.aborted) throw makeAbortError();
       if (!modelReady || !vectorsReady || !queries || !queries.length) return null;
+      var mySeq = loadSeq;
+      var myKey = activePackKey;
       var result = new Array(queries.length);
       var missIndices = [];
       var missQueries = [];
       for (var i = 0; i < queries.length; i++) {
-        var k = activePackKey + "::" + String(queries[i] || "").trim();
+        var k = myKey + "::" + String(queries[i] || "").trim();
         var hit = cacheGet(k);
         if (hit) {
           result[i] = hit;
@@ -211,13 +263,14 @@
         }
       }
       if (missQueries.length > 0) {
-        var computed = await callWorker("ENCODE_BATCH", { queries: missQueries }, 20000, signal);
+        var computed = await callWorker("ENCODE_BATCH", { queries: missQueries, expectedGeneration: mySeq }, 20000, signal);
         if (signal && signal.aborted) throw makeAbortError();
+        if (mySeq !== loadSeq || !computed) return null;
         for (var j = 0; j < missIndices.length; j++) {
           var idx = missIndices[j];
           var sc = computed ? computed[j] : null;
           result[idx] = sc;
-          if (sc) cacheSet(activePackKey + "::" + String(queries[idx] || "").trim(), sc);
+          if (sc) cacheSet(myKey + "::" + String(queries[idx] || "").trim(), sc);
         }
       }
       return result;
@@ -225,8 +278,11 @@
 
     return {
       init: init,
+      restart: init,
       loadPackVectors: loadPackVectors,
       clearVectors: clearVectors,
+      isInitializing: function () { return initializing; },
+      getGeneration: function () { return loadSeq; },
       isModelReady: function () { return modelReady; },
       isReady: function () { return modelReady && vectorsReady; },
       encodeQueryAndScore: encodeQueryAndScore,

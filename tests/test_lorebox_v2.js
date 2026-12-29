@@ -310,13 +310,15 @@ console.log("[ALL 12 LOREBOX TESTS PASSED]");
     assert(rOk.text === "你好世界", `last SSE line without newline must not be dropped, got ${JSON.stringify(rOk.text)}`);
     assert(rOk.finishReason === "length", `finishReason should be preserved, got ${rOk.finishReason}`);
 
-    // 18b. SSE error 字段必须抛错
+    // 18b. SSE error 字段必须抛错（中文提示，原始英文放 err.detail）
     global.fetch = async () => makeSseStream([
       'data: {"error":{"message":"context overflow"}}\n'
     ]);
     let threwErr = false;
-    try { await longSolver.streamSolve({ qType: "qa", messages: [{ role: "user", content: "hi" }] }); } catch (e) { threwErr = e.message.includes("context overflow"); }
-    assert(threwErr, "SSE error payload must throw");
+    try { await longSolver.streamSolve({ qType: "qa", messages: [{ role: "user", content: "hi" }] }); } catch (e) {
+      threwErr = /[\u4e00-\u9fa5]/.test(e.message) && e.detail && e.detail.includes("context overflow");
+    }
+    assert(threwErr, "SSE error payload must throw Chinese error with raw detail attached");
 
     // 18c. 空回答必须抛错而非当成功
     global.fetch = async () => makeSseStream(['data: [DONE]\n']);
@@ -517,6 +519,680 @@ console.log("[ALL 12 LOREBOX TESTS PASSED]");
   }
 
   console.log("[ALL 21 LOREBOX TESTS PASSED]");
+
+  // --- v0.4.4 全面审核回归测试（冻结对象、小写/全角/断号选项、否定题、弱命中、四选项配额、长问题双旁路、分小问截断、Worker/Client 竞态与超时、app.js 状态机与跨包证据隔离） ---
+
+  // 22. frozen items in createLexicalEngine must not throw or mutate input
+  {
+    const frozenItems = Object.freeze([
+      Object.freeze({ id: "f1", modId: "m1", cat: "ops", mod: "模块", sec: "节", stype: "block", title: "冻结标题", text: "这里测试冻结对象 docker network ls 命令" })
+    ]);
+    const frozenLex = createLexicalEngine(frozenItems, null);
+    const rf = frozenLex.search("docker network", { maxResults: 3 });
+    assert(rf.results.length === 1 && rf.results[0].id === "f1", "frozen items search should succeed");
+    assert(!Object.prototype.hasOwnProperty.call(frozenItems[0], "_allLower"), "frozen item must not be mutated");
+    console.log("[OK] 22. frozen items shallow-copied safely");
+  }
+
+  // 23. lowercase & fullwidth options + missing C must not merge D into B + a.txt not misparsed
+  {
+    const lcOpts = dirtyLex.parseQuestionOptions("请选择：a. 甲方案 b. 乙方案 c. 丙方案 d. 丁方案");
+    assert(lcOpts && lcOpts.options.length === 4, `lowercase options expected 4, got ${lcOpts ? lcOpts.options.length : 0}`);
+    assert(lcOpts.options[0].key === "A" && lcOpts.options[3].key === "D" && lcOpts.options[3].text === "丁方案", "lowercase option keys normalized");
+    assert(solver.detectQuestionType("请选择：a. 甲方案 b. 乙方案", "auto", profile) === "choice", "solver detects lowercase options as choice");
+
+    const fwOpts = dirtyLex.parseQuestionOptions("请选择：\nＡ．全角一\nＢ．全角二\nＣ．全角三");
+    assert(fwOpts && fwOpts.options.length === 3 && fwOpts.options[0].key === "A" && fwOpts.options[2].text === "全角三", "fullwidth options parsed");
+    assert(solver.detectQuestionType("请选择：Ａ．全角一 Ｂ．全角二", "auto", profile) === "choice", "solver detects fullwidth options as choice");
+
+    const gapOpts = dirtyLex.parseQuestionOptions("下列哪项：\nA. 甲内容\nB. 乙内容\nD. 丁内容不应并入B");
+    assert(gapOpts && gapOpts.options.length === 2, `gap C should stop at B, got ${gapOpts ? gapOpts.options.length : 0}`);
+    assert(!gapOpts.options[1].text.includes("丁内容"), `D text must not merge into B: ${gapOpts.options[1].text}`);
+
+    assert(dirtyLex.parseQuestionOptions("请检查文件 a.txt 和配置 b.1 是否存在") === null, "filenames a.txt / b.1 must not parse as options");
+    console.log("[OK] 23. lowercase/fullwidth options & sequence-break isolation");
+  }
+
+  // 24. negation detection expansion + position guard + sub-question negation hint
+  {
+    assert(dirtyLex.detectNegation("下列哪项不属于区块链核心特性？") === true, "'不属于' must detect as negated");
+    assert(dirtyLex.detectNegation("以下不符合安全规范的做法是？") === true, "'不符合' must detect as negated");
+    assert(dirtyLex.detectNegation("以下哪项不是对称加密算法？") === true, "'不是' must detect as negated");
+    assert(dirtyLex.detectNegation("严禁酒驾是交通铁律，下列做法正确的是？") === false, "'严禁...正确的是' must NOT false-positive");
+    assert(dirtyLex.detectNegation("内网机器不能访问外网，以下更新方式正确的是？") === false, "'不能...正确的是' must NOT false-positive");
+
+    const subNegMsg = solver.buildSubQuestionMessages("全局背景", { label: "1.", text: "指出以下哪些操作不符合安全要求？" }, [], 1, 2, profile, true);
+    assert(subNegMsg[1].content.includes("否定/反向问法"), "sub-question prompt must include negation hint");
+    console.log("[OK] 24. negation detection & sub-question negation hint");
+  }
+
+  // 25. weak common-word bigram hits filtered (lexical + weak-sem neural RRF inflation)
+  {
+    const commonCorpus = Array.from({ length: 10 }, (_, i) => ({
+      id: "c" + i,
+      modId: "m1",
+      cat: "docs",
+      mod: "通用手册",
+      sec: "章节" + i,
+      stype: "block",
+      title: "系统运行管理" + i,
+      text: "在系统运行过程中需要管理常规配置与日志记录，保持稳定可靠。"
+    }));
+    commonCorpus.push({
+      id: "target-k",
+      modId: "m2",
+      cat: "docs",
+      mod: "专项手册",
+      sec: "独有术语",
+      stype: "block",
+      title: "Kubernetes Pod 探针",
+      text: "使用 livenessProbe 和 readinessProbe 检测容器健康状态。"
+    });
+    const weakLex = createLexicalEngine(commonCorpus, null);
+    const weakRes = await solver.collectRagEvidence("请问系统运行管理过程中红烧土豆怎么炒", weakLex, null, commonCorpus);
+    assert(weakRes.evidence.length === 0, `common-word bigram noise must be filtered out, got ${weakRes.evidence.length}`);
+
+    const weakNeural = {
+      isReady: () => true,
+      encodeBatchAndScore: async () => new Float32Array(commonCorpus.length).fill(0.32)
+    };
+    const weakNeuralRes = await solver.collectRagEvidence("请问系统运行管理过程中红烧土豆怎么炒", weakLex, weakNeural, commonCorpus);
+    assert(weakNeuralRes.evidence.length === 0, `weak-sem RRF inflation must be filtered out, got ${weakNeuralRes.evidence.length}`);
+    console.log("[OK] 25. weak-hit lexical & neural RRF filtering");
+  }
+
+  // 26. 4-option choice guarantees option D receives evidence even under 4096 contextWindow
+  {
+    const optDocs = [
+      { id: "o-stem", modId: "m1", cat: "ops", mod: "手册", sec: "总览", stype: "block", title: "分布式共识算法概览", text: "分布式共识算法用于确保多节点状态一致，包含多种典型协议对比。" + "详细背景说明。".repeat(30) },
+      { id: "o-stem2", modId: "m1", cat: "ops", mod: "手册", sec: "总览2", stype: "block", title: "分布式共识算法演进", text: "分布式共识算法在工程实践中需要权衡吞吐与容错。" + "补充背景说明。".repeat(30) },
+      { id: "o-a", modId: "m1", cat: "ops", mod: "手册", sec: "AlphaProto", stype: "block", title: "AlphaProto 协议", text: "AlphaProto 是一种面向低延迟网络的协调机制。" + "说明。".repeat(40) },
+      { id: "o-b", modId: "m1", cat: "ops", mod: "手册", sec: "BetaLedger", stype: "block", title: "BetaLedger 协议", text: "BetaLedger 专注于跨区域数据同步。" + "说明。".repeat(40) },
+      { id: "o-c", modId: "m1", cat: "ops", mod: "手册", sec: "GammaRing", stype: "block", title: "GammaRing 协议", text: "GammaRing 采用环形拓扑传播消息。" + "说明。".repeat(40) },
+      { id: "o-d", modId: "m1", cat: "ops", mod: "手册", sec: "DeltaQuorum", stype: "block", title: "DeltaQuorum 协议", text: "DeltaQuorum 通过法定人数确认提交。" + "说明。".repeat(40) }
+    ];
+    const optLex = createLexicalEngine(optDocs, null);
+    const optSolver = createRagSolver({ baseUrl: "", contextWindow: 4096 });
+    const q4 = "关于分布式共识算法，下列说法正确的是？\nA. AlphaProto 协调机制\nB. BetaLedger 跨区域同步\nC. GammaRing 环形拓扑\nD. DeltaQuorum 法定人数";
+    const rag4 = await optSolver.collectRagEvidence(q4, optLex, null, optDocs);
+    const froms = rag4.evidence.map((e) => e.from).join("|");
+    for (const lbl of ["选项A", "选项B", "选项C", "选项D"]) {
+      assert(froms.includes(lbl), `4-option RAG must guarantee evidence for ${lbl}, got froms=${froms}`);
+    }
+    console.log("[OK] 26. 4-option evidence quota guarantees option D");
+  }
+
+  // 27. 20000-char query compressed on pure chat & sub-question paths + streamSolve local overflow error
+  {
+    const s4k = createRagSolver({ baseUrl: "", contextWindow: 4096 });
+    const q20k = "超长问题正文内容".repeat(2500);
+    const pureMsgs20k = s4k.buildMessages(q20k, "qa", null, null);
+    assert(pureMsgs20k._truncated === true, "pure chat 20k query must be marked truncated");
+    assert(pureMsgs20k[1].content.includes("自动省略"), "pure chat prompt must tell user input was compressed");
+    assert(pureMsgs20k[1].content.length < 6000, `pure chat prompt must fit budget, got len=${pureMsgs20k[1].content.length}`);
+
+    const subMsgs20k = s4k.buildSubQuestionMessages("全局背景", { label: "1.", text: q20k }, [], 1, 2, profile, false);
+    assert(subMsgs20k._truncated === true, "sub-question 20k body must be marked truncated");
+    assert(subMsgs20k[1].content.length < 6000, `sub-question prompt must fit budget, got len=${subMsgs20k[1].content.length}`);
+
+    const origFetchOv = global.fetch;
+    let fetchCalled = false;
+    global.fetch = async () => { fetchCalled = true; throw new Error("should not call fetch"); };
+    try {
+      let gotOverflow = false;
+      try {
+        await s4k.streamSolve({ qType: "qa", messages: [{ role: "user", content: q20k }] });
+      } catch (e) {
+        gotOverflow = e && e.name === "ContextOverflowError";
+      }
+      assert(gotOverflow && !fetchCalled, "oversized raw messages must throw ContextOverflowError locally without calling fetch");
+    } finally {
+      global.fetch = origFetchOv;
+    }
+    console.log("[OK] 27. 20k-char compression (pure chat & sub-question) + local ContextOverflowError");
+  }
+
+  // 28. solveEssayStepByStep aggregates finishReason='length' & marks truncated section
+  {
+    const origFetchLen = global.fetch;
+    let callN = 0;
+    global.fetch = async () => {
+      callN++;
+      const fr = callN === 1 ? "length" : "stop";
+      return makeSseStream([
+        `data: {"choices":[{"delta":{"content":"回答${callN}"},"finish_reason":"${fr}"}]}\n`,
+        "data: [DONE]\n"
+      ]);
+    };
+    try {
+      const lenSolver = createRagSolver({ baseUrl: "", contextWindow: 4096 });
+      const resLen = await lenSolver.solveEssayStepByStep({
+        ragResult: {
+          background: "",
+          subQuestions: [{ label: "1.", text: "第一问" }, { label: "2.", text: "第二问" }],
+          subEvidenceLists: [[], []],
+          subNegated: [false, false]
+        },
+        profile
+      });
+      assert(resLen.finishReason === "length", `expected aggregated finishReason='length', got ${resLen.finishReason}`);
+      assert(Array.isArray(resLen.truncatedSubs) && resLen.truncatedSubs.length === 1 && resLen.truncatedSubs[0] === 1, `expected truncatedSubs=[1], got ${JSON.stringify(resLen.truncatedSubs)}`);
+      assert(resLen.text.includes("本小问输出已达长度上限"), "truncated sub-question must append warning notice");
+    } finally {
+      global.fetch = origFetchLen;
+    }
+    console.log("[OK] 28. solveEssayStepByStep aggregates length truncation");
+  }
+
+  // 29. neural_client init timeout terminates worker & vector hot-switch race drops stale Pack A
+  {
+    const { createNeuralClient } = require("../web/js/neural_client.js");
+    const origWorker = global.Worker;
+    const origWasm = global.WebAssembly;
+    let terminated = false;
+    global.WebAssembly = {};
+    global.Worker = function HangingWorker() {
+      this.onmessage = null;
+      this.onerror = null;
+      this.postMessage = () => {};
+      this.terminate = () => { terminated = true; };
+    };
+    try {
+      const ncTimeout = createNeuralClient({ workerUrl: "hang.js", initTimeoutMs: 40 });
+      const ok = await ncTimeout.init();
+      assert(ok === false && terminated === true && ncTimeout.isModelReady() === false, "init timeout must terminate worker and degrade cleanly");
+    } finally {
+      global.Worker = origWorker;
+      global.WebAssembly = origWasm;
+    }
+
+    // Vector hot-switch race: Pack A resolves AFTER Pack B
+    let pendingA = null;
+    let pendingB = null;
+    let workerRef = null;
+    global.WebAssembly = {};
+    global.Worker = function RaceWorker() {
+      workerRef = this;
+      this.onmessage = null;
+      this.onerror = null;
+      this.terminate = () => {};
+      this.postMessage = (msg) => {
+        if (msg.type === "INIT") {
+          setImmediate(() => this.onmessage({ data: { id: msg.id, ok: true, result: { ok: true } } }));
+        } else if (msg.type === "LOAD_VECTORS") {
+          if (msg.payload.vectorsUrl === "packA.bin") pendingA = msg;
+          else if (msg.payload.vectorsUrl === "packB.bin") pendingB = msg;
+          else setImmediate(() => this.onmessage({ data: { id: msg.id, ok: true, result: { docCount: 0, dim: 512, generation: msg.payload.generation } } }));
+        }
+      };
+    };
+    try {
+      const ncRace = createNeuralClient({ workerUrl: "race.js" });
+      await ncRace.init();
+      const pA = ncRace.loadPackVectors("packA", "packA.bin", 512, "");
+      assert(ncRace.isReady() === false, "isReady must immediately become false when loadPackVectors starts");
+      const pB = ncRace.loadPackVectors("packB", "packB.bin", 512, "");
+      assert(pendingA && pendingB && pendingB.payload.generation > pendingA.payload.generation, "loadPackVectors must bump generation");
+      // Pack B finishes first
+      workerRef.onmessage({ data: { id: pendingB.id, ok: true, result: { docCount: 5, dim: 512, generation: pendingB.payload.generation } } });
+      const resB = await pB;
+      assert(resB.docCount === 5 && ncRace.isReady() === true, "Pack B should become ready");
+      // Late Pack A finishes second
+      workerRef.onmessage({ data: { id: pendingA.id, ok: true, result: { docCount: 99, dim: 512, generation: pendingA.payload.generation } } });
+      const resA = await pA;
+      assert(resA.stale === true && ncRace.isReady() === true, "late Pack A must be discarded as stale");
+      // clearVectors bumps generation & clears ready immediately
+      const genBefore = ncRace.getGeneration();
+      const pClr = ncRace.clearVectors();
+      assert(ncRace.getGeneration() > genBefore && ncRace.isReady() === false, "clearVectors must bump generation and clear readiness");
+      await pClr;
+    } finally {
+      global.Worker = origWorker;
+      global.WebAssembly = origWasm;
+    }
+    console.log("[OK] 29. neural_client init timeout & vector hot-switch generation race");
+  }
+
+  // 30. app.js VM harness: index fail preserves localStorage, refresh try/finally & no overwrite, mount lock, owner unification & cross-pack snapshot invalidation, parallel boot
+  {
+    const vm = require("vm");
+    const appCode = fs.readFileSync(path.join(BASE, "web", "js", "app.js"), "utf8");
+
+    function makeEl(tag) {
+      const attrs = {};
+      const listeners = {};
+      const classes = new Set();
+      return {
+        tagName: (tag || "DIV").toUpperCase(),
+        style: {},
+        dataset: {},
+        children: [],
+        options: [],
+        selectedIndex: 0,
+        _value: "",
+        get value() { return this._value; },
+        set value(v) { this._value = String(v); },
+        textContent: "",
+        innerHTML: "",
+        disabled: false,
+        hidden: false,
+        checked: false,
+        scrollTop: 0,
+        scrollHeight: 0,
+        clientHeight: 100,
+        offsetWidth: 120,
+        offsetParent: {},
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, f) => {
+            if (typeof f === "boolean") { f ? classes.add(c) : classes.delete(c); return f; }
+            if (classes.has(c)) { classes.delete(c); return false; }
+            classes.add(c); return true;
+          },
+          contains: (c) => classes.has(c)
+        },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        dispatchEvent: (ev) => { (listeners[ev.type] || []).forEach((fn) => fn.call(this, ev)); },
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => attrs[k] || null,
+        removeAttribute: (k) => { delete attrs[k]; },
+        appendChild(ch) {
+          this.children.push(ch);
+          if (this.tagName === "SELECT" && ch.tagName === "OPTION") this.options.push(ch);
+          return ch;
+        },
+        insertAdjacentHTML() {},
+        insertBefore(n) { return n; },
+        querySelector() { return makeEl("span"); },
+        querySelectorAll() { return []; },
+        closest() { return null; },
+        focus() {},
+        blur() {},
+        select() {},
+        scrollIntoView() {},
+        scrollTo() {},
+        remove() {},
+        getBoundingClientRect: () => ({ left: 0, right: 120, top: 0, bottom: 32, width: 120, height: 32 }),
+        parentNode: { insertBefore(n) { return n; } }
+      };
+    }
+
+    async function bootAppWithMocks({ fetchImpl, savedPack, neuralInitPromise }) {
+      const storage = {};
+      if (savedPack !== undefined) storage.lorebox_active_pack = savedPack;
+      storage.lorebox_disclaimer_version = "1.0";
+      const els = {};
+      const getEl = (id) => (els[id] = els[id] || makeEl(id === "packSelect" || id === "modeSelect" || id === "moduleSelect" ? "select" : "div"));
+      const neuralCalls = { loadPackVectors: 0 };
+      const sandbox = {
+        console,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 0,
+        requestAnimationFrame: (fn) => { fn(Date.now()); return 1; },
+        cancelAnimationFrame() {},
+        performance: { now: () => Date.now() },
+        URL,
+        AbortController,
+        Event: class { constructor(t) { this.type = t; } },
+        MutationObserver: class { observe() {} disconnect() {} },
+        HTMLSelectElement: { prototype: {} },
+        window: { innerWidth: 1280, innerHeight: 800, addEventListener() {} },
+        localStorage: {
+          getItem: (k) => (k in storage ? storage[k] : null),
+          setItem: (k, v) => { storage[k] = String(v); }
+        },
+        navigator: {},
+        document: {
+          body: makeEl("body"),
+          documentElement: makeEl("html"),
+          activeElement: null,
+          getElementById: getEl,
+          querySelector: () => makeEl("div"),
+          querySelectorAll: () => [],
+          createElement: (tag) => makeEl(tag),
+          addEventListener() {}
+        },
+        fetch: fetchImpl,
+        createLexicalEngine,
+        createRagSolver: () => ({
+          checkHealth: async () => ({ ok: false, loading: false, model: "", contextWindow: 4096 }),
+          abort() {},
+          renderMarkdownSafe: (s) => s
+        }),
+        createNeuralClient: () => {
+          let mReady = false;
+          let vReady = false;
+          let initing = true;
+          return {
+            init: async () => {
+              const ok = neuralInitPromise ? await neuralInitPromise : false;
+              initing = false;
+              mReady = !!ok;
+              return !!ok;
+            },
+            loadPackVectors: async () => {
+              neuralCalls.loadPackVectors++;
+              vReady = true;
+              return { docCount: 1, dim: 512 };
+            },
+            clearVectors: async () => { vReady = false; },
+            isInitializing: () => initing,
+            isModelReady: () => mReady,
+            isReady: () => mReady && vReady,
+            encodeQueryAndScore: async () => null,
+            encodeBatchAndScore: async () => null
+          };
+        }
+      };
+      vm.runInNewContext(appCode, sandbox, { filename: "app.js" });
+      await new Promise((r) => setTimeout(r, 30));
+      return { els, storage, neuralCalls };
+    }
+
+    // 30a. index fetch failure preserves saved localStorage & shows explicit error
+    const failBoot = await bootAppWithMocks({
+      savedPack: "my-saved-pack",
+      fetchImpl: async () => ({ ok: false, status: 500, json: async () => ({}) })
+    });
+    assert(failBoot.storage.lorebox_active_pack === "my-saved-pack", `index failure must preserve localStorage, got ${failBoot.storage.lorebox_active_pack}`);
+    assert(failBoot.els.evList.innerHTML.includes("索引加载失败"), `index failure must show explicit error, got ${failBoot.els.evList.innerHTML}`);
+
+    // 30b. parallel boot: KB mounts while neural.init() is still pending, then hot-loads vectors once init completes
+    let resolveNeuralInit;
+    const deferredNeural = new Promise((r) => { resolveNeuralInit = r; });
+    const parBoot = await bootAppWithMocks({
+      savedPack: "pack-a",
+      neuralInitPromise: deferredNeural,
+      fetchImpl: async (url) => {
+        if (url.includes("knowledges_index")) {
+          return { ok: true, status: 200, json: async () => ({ schemaVersion: 2, defaultPack: "pack-a", packs: [{ id: "pack-a", name: "Pack A", path: "pack-a" }] }) };
+        }
+        if (url.includes("manifest.json")) {
+          return { ok: true, status: 200, json: async () => ({ id: "pack-a", name: "Pack A", files: { kb: "kb.json", embeddings: "embeddings.int8.bin" }, embedding: { dim: 512 } }) };
+        }
+        if (url.includes("kb.json")) {
+          return { ok: true, status: 200, json: async () => ({ modules: [{ id: "m1", code: "1", name: "M1", itemCount: 1 }], items: [{ id: "same-1", modId: "m1", text: "A包条目" }] }) };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+    });
+    assert(parBoot.els.kbCountBadge.textContent === "1", `KB must mount even while neural.init() is still pending (got badge=${parBoot.els.kbCountBadge.textContent})`);
+    assert(parBoot.neuralCalls.loadPackVectors === 0, "vectors should not load before neural.init() resolves");
+    resolveNeuralInit(true);
+    await new Promise((r) => setTimeout(r, 30));
+    assert(parBoot.neuralCalls.loadPackVectors === 1, `vectors must hot-load after deferred neural.init() completes (got ${parBoot.neuralCalls.loadPackVectors})`);
+    console.log("[OK] 30. app.js index-fail preservation & parallel boot deferred vector load");
+  }
+
+  console.log("[ALL 30 LOREBOX TESTS PASSED]");
+
+  // --- Batch 2 回归测试（表格索引、短词边界、引用校验、Worker dim 校验/崩溃重启、app.js 状态/主题/弹窗隔离/并发拦截） ---
+
+  // 31. table headers/cells normalized & searchable
+  {
+    const tblLex = createLexicalEngine([
+      { id: "t0", modId: "m1", cat: "ops", mod: "表", sec: "端口速查", stype: "table", title: "服务端口表", text: "", headers: ["服务名称", "默认端口"], cells: ["LoreBoxGateway", "18787"] },
+      { id: "t1", modId: "m1", cat: "ops", mod: "表", sec: "损坏表格", stype: "table", title: "非数组", text: "普通内容", headers: "bad", cells: 123 }
+    ], null);
+    const rt = tblLex.search("LoreBoxGateway 18787", { maxResults: 3 });
+    assert(rt.results.length >= 1 && rt.results[0].id === "t0", "table headers/cells must be indexed and searchable");
+    console.log("[OK] 31. table headers/cells normalized & indexed");
+  }
+
+  // 32. exact-phrase ASCII word boundary: 'go' must rank 'Go 语言' above 'Golang'
+  {
+    const goLex = createLexicalEngine([
+      { id: "g-golang", modId: "m1", cat: "docs", mod: "开发", sec: "概述", stype: "block", title: "Golang 基础教程", text: "Golang 适合构建高并发网络服务。" },
+      { id: "g-go", modId: "m1", cat: "docs", mod: "开发", sec: "概述", stype: "block", title: "Go 语言并发模型", text: "使用 go 关键字启动 goroutine。" }
+    ], null);
+    const rg = goLex.search("go", { maxResults: 5 });
+    assert(rg.results.length >= 1 && rg.results[0].id === "g-go", `word-boundary exact phrase must rank 'Go' above 'Golang' (got ${rg.results[0] && rg.results[0].id})`);
+    console.log("[OK] 32. exact-phrase ASCII word boundary ('go' vs 'Golang')");
+  }
+
+  // 33. renderMarkdownSafe validates citation numbers against maxEvidenceNum
+  {
+    const citeHtml = solver.renderMarkdownSafe("有效[证据1]，越界[证据99]，零号[证据0]。", { maxEvidenceNum: 2 });
+    assert(citeHtml.includes('data-ev-num="1"'), "valid [证据1] must render clickable button");
+    assert(!citeHtml.includes('data-ev-num="99"') && citeHtml.includes("ai-cite-invalid"), "hallucinated [证据99] must not be clickable");
+    assert(!citeHtml.includes('data-ev-num="0"'), "[证据0] must not be clickable");
+    console.log("[OK] 33. citation number validation in renderMarkdownSafe");
+  }
+
+  // 34. neural_client validates dim & restarts once on worker crash
+  {
+    const { createNeuralClient } = require("../web/js/neural_client.js");
+    const origWorker = global.Worker;
+    const origWasm = global.WebAssembly;
+    global.WebAssembly = {};
+    let workerSpawnCount = 0;
+    const workers = [];
+    global.Worker = function CrashWorker() {
+      workerSpawnCount++;
+      workers.push(this);
+      this.onmessage = null;
+      this.onerror = null;
+      this.terminate = () => {};
+      this.postMessage = (msg) => {
+        if (msg.type === "INIT") {
+          setImmediate(() => this.onmessage && this.onmessage({ data: { id: msg.id, ok: true, result: { ok: true } } }));
+        } else if (msg.type === "LOAD_VECTORS") {
+          setImmediate(() => this.onmessage && this.onmessage({ data: { id: msg.id, ok: true, result: { docCount: 2, dim: 512, generation: msg.payload.generation } } }));
+        }
+      };
+    };
+    try {
+      const nc = createNeuralClient({ workerUrl: "crash.js" });
+      await nc.init();
+      let dimFailed = false;
+      try { await nc.loadPackVectors("p1", "vec.bin", 3, ""); } catch (e) { dimFailed = true; }
+      assert(dimFailed, "invalid dim=3 must be rejected");
+      await nc.loadPackVectors("p1", "vec.bin", 512, "");
+      assert(nc.isReady() === true && workerSpawnCount === 1, "initial worker ready");
+      // 模拟一次异常崩溃 -> 自动重启一次并重载向量
+      workers[0].onerror(new Error("boom"));
+      await new Promise((r) => setTimeout(r, 40));
+      assert(workerSpawnCount === 2 && nc.isReady() === true, `expected 1 auto-restart and recovery (spawns=${workerSpawnCount}, ready=${nc.isReady()})`);
+      // 第二次崩溃不再无限重启
+      workers[1].onerror(new Error("boom2"));
+      await new Promise((r) => setTimeout(r, 40));
+      assert(workerSpawnCount === 2 && nc.isReady() === false, "second crash must degrade without infinite restart");
+    } finally {
+      global.Worker = origWorker;
+      global.WebAssembly = origWasm;
+    }
+    console.log("[OK] 34. neural_client dim validation & bounded crash restart");
+  }
+
+  // 35. neural_worker validates dim & byteLength divisibility
+  {
+    const vm = require("vm");
+    const workerCode = fs.readFileSync(path.join(BASE, "web", "js", "neural_worker.js"), "utf8");
+    const posted = [];
+    const wSandbox = {
+      console,
+      importScripts() {},
+      Set,
+      Promise,
+      Float32Array,
+      Int8Array,
+      BigInt64Array,
+      BigInt,
+      AbortController,
+      fetch: async () => ({ ok: true, status: 200, arrayBuffer: async () => new ArrayBuffer(100) }),
+      self: {
+        postMessage: (m) => posted.push(m)
+      }
+    };
+    vm.runInNewContext(workerCode, wSandbox, { filename: "neural_worker.js" });
+    await wSandbox.self.onmessage({ data: { id: 1, type: "LOAD_VECTORS", payload: { vectorsUrl: "bad.bin", dim: 512, generation: 1 } } });
+    assert(posted[0] && posted[0].ok === false && posted[0].error.includes("不匹配"), `worker must reject mismatched vector byteLength: ${JSON.stringify(posted[0])}`);
+    console.log("[OK] 35. neural_worker dim & byteLength validation");
+  }
+
+  // 36. app.js Batch 2: theme garbage -> light, no-vector neuralStatus warning, shortcutModal blocks Alt+N, generating blocks sendMessage, offline pure-chat keeps input
+  {
+    const vm = require("vm");
+    const appCode = fs.readFileSync(path.join(BASE, "web", "js", "app.js"), "utf8");
+
+    function makeRichEl(tag) {
+      const attrs = {};
+      const listeners = {};
+      const classes = new Set();
+      const el = {
+        tagName: (tag || "DIV").toUpperCase(),
+        style: {},
+        dataset: {},
+        children: [],
+        options: [],
+        selectedIndex: 0,
+        _value: "",
+        get value() { return this._value; },
+        set value(v) { this._value = String(v); },
+        textContent: "",
+        innerHTML: "",
+        disabled: false,
+        hidden: false,
+        checked: false,
+        scrollTop: 0,
+        scrollHeight: 0,
+        clientHeight: 100,
+        offsetWidth: 120,
+        offsetParent: {},
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, f) => {
+            if (typeof f === "boolean") { f ? classes.add(c) : classes.delete(c); return f; }
+            if (classes.has(c)) { classes.delete(c); return false; }
+            classes.add(c); return true;
+          },
+          contains: (c) => classes.has(c)
+        },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        dispatchEvent: (ev) => { (listeners[ev.type] || []).forEach((fn) => fn.call(el, ev)); },
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => attrs[k] || null,
+        removeAttribute: (k) => { delete attrs[k]; },
+        appendChild(ch) {
+          this.children.push(ch);
+          if (this.tagName === "SELECT" && ch.tagName === "OPTION") this.options.push(ch);
+          return ch;
+        },
+        insertAdjacentHTML() {},
+        insertBefore(n) { return n; },
+        querySelector(sel) {
+          if (sel === ".status-text") {
+            return (this._statusText = this._statusText || makeRichEl("span"));
+          }
+          return makeRichEl("span");
+        },
+        querySelectorAll() { return []; },
+        closest() { return null; },
+        contains() { return false; },
+        focus() {},
+        blur() {},
+        select() {},
+        scrollIntoView() {},
+        scrollTo() {},
+        remove() {},
+        getBoundingClientRect: () => ({ left: 0, right: 120, top: 0, bottom: 32, width: 120, height: 32 }),
+        parentNode: { insertBefore(n) { return n; } }
+      };
+      return el;
+    }
+
+    const storage = { lorebox_disclaimer_version: "1.0", lorebox_theme: "garbage-theme", lorebox_active_pack: "" };
+    const els = {};
+    const docListeners = {};
+    const getEl = (id) => (els[id] = els[id] || makeRichEl(id === "packSelect" || id === "modeSelect" || id === "moduleSelect" ? "select" : "div"));
+    const docEl = makeRichEl("html");
+    const sandbox = {
+      console,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      requestAnimationFrame: (fn) => { fn(Date.now()); return 1; },
+      cancelAnimationFrame() {},
+      performance: { now: () => Date.now() },
+      URL,
+      AbortController,
+      Event: class { constructor(t) { this.type = t; } },
+      MutationObserver: class { observe() {} disconnect() {} },
+      HTMLSelectElement: { prototype: {} },
+      window: { innerWidth: 1280, innerHeight: 800, addEventListener() {} },
+      localStorage: {
+        getItem: (k) => (k in storage ? storage[k] : null),
+        setItem: (k, v) => { storage[k] = String(v); }
+      },
+      navigator: {},
+      document: {
+        body: makeRichEl("body"),
+        documentElement: docEl,
+        activeElement: null,
+        getElementById: getEl,
+        querySelector: () => makeRichEl("div"),
+        querySelectorAll: () => [],
+        createElement: (tag) => makeRichEl(tag),
+        addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); }
+      },
+      fetch: async (url) => {
+        if (url.includes("knowledges_index")) {
+          return { ok: true, status: 200, json: async () => ({ schemaVersion: 2, defaultPack: "no-vec", packs: [{ id: "no-vec", name: "NoVec", path: "no-vec" }] }) };
+        }
+        if (url.includes("manifest.json")) {
+          return { ok: true, status: 200, json: async () => ({ id: "no-vec", name: "NoVec", files: { kb: "kb.json" } }) };
+        }
+        if (url.includes("kb.json")) {
+          return { ok: true, status: 200, json: async () => ({ modules: [], items: [] }) };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      },
+      createLexicalEngine,
+      createRagSolver: () => ({
+        checkHealth: async () => ({ ok: false, loading: false, model: "", contextWindow: 4096 }),
+        abort() {},
+        renderMarkdownSafe: (s) => s
+      }),
+      createNeuralClient: (opts) => ({
+        init: async () => { opts.onStatusChange && opts.onStatusChange("ready", "BGE 语义就绪"); return true; },
+        loadPackVectors: async () => ({ docCount: 0, dim: 512 }),
+        clearVectors: async () => {},
+        isInitializing: () => false,
+        isModelReady: () => true,
+        isReady: () => false,
+        encodeQueryAndScore: async () => null,
+        encodeBatchAndScore: async () => null
+      })
+    };
+    vm.runInNewContext(appCode, sandbox, { filename: "app.js" });
+    await new Promise((r) => setTimeout(r, 30));
+
+    // Garbage theme normalized to light
+    assert(docEl.getAttribute("data-theme") === "light", `garbage theme must normalize to light, got ${docEl.getAttribute("data-theme")}`);
+    // Offline pure-chat send preserves input and doesn't append error turn
+    els.promptInput.value = "保留这段话";
+    els.sendBtn.dispatchEvent({ type: "click" });
+    await new Promise((r) => setTimeout(r, 15));
+    assert(els.promptInput.value === "保留这段话", "offline pure-chat send must preserve promptInput text");
+    assert(els.messageList.children.length === 0, "offline pure-chat send must not create error turn");
+    // shortcutModal blocks Alt+N
+    els.messageList.innerHTML = "keep-conversation";
+    els.shortcutModal.hidden = false;
+    (docListeners.keydown || []).forEach((fn) => fn({ key: "n", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() {} }));
+    assert(els.messageList.innerHTML === "keep-conversation", "shortcutModal open must block Alt+N from clearing chat");
+    // No-vector pack must NOT show 'BGE 语义就绪' when mounting no-vec pack
+    els.packSelect.value = "no-vec";
+    els.packSelect.dispatchEvent({ type: "change" });
+    await new Promise((r) => setTimeout(r, 30));
+    assert(els.neuralStatus.getAttribute("data-state") === "warn" && els.neuralStatus._statusText.textContent.includes("纯词法"), `no-vector pack must show warn/pure-lexical status (got ${els.neuralStatus.getAttribute("data-state")} / ${els.neuralStatus._statusText.textContent})`);
+    assert(els.retrievalModeBtn.textContent.includes("降级"), `retrievalModeBtn must reflect degraded state (got ${els.retrievalModeBtn.textContent})`);
+    console.log("[OK] 36. app.js Batch 2 (theme norm, offline guard, shortcutModal trap, no-vector degraded status)");
+  }
+
+  console.log("[ALL 36 LOREBOX TESTS PASSED]");
 })().catch((err) => {
   console.error("[FAIL]", err);
   process.exit(1);

@@ -47,6 +47,8 @@ Get-FileHash -Algorithm SHA256 "C:\下载目录\llama-b13559-bin-win-vulkan-x64.
 Get-FileHash -Algorithm SHA256 "bin\llama-server-impl.dll"
 Get-FileHash -Algorithm SHA256 "web\assets\bge_model_quantized.onnx"
 Get-FileHash -Algorithm SHA256 "web\assets\ort-wasm-simd.wasm"
+Get-FileHash -Algorithm SHA256 "models\qwen2.5-7b-instruct-q4_k_m-00001-of-00002.gguf"
+Get-FileHash -Algorithm SHA256 "models\qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf"
 Get-FileHash -Algorithm SHA256 "models\qwen2.5-3b-instruct-q4_k_m.gguf"
 Get-FileHash -Algorithm SHA256 "models\qwen2.5-1.5b-instruct-q4_k_m.gguf"
 ```
