@@ -59,6 +59,7 @@
   var modeBannerText = document.getElementById("modeBannerText");
   var modeBannerAction = document.getElementById("modeBannerAction");
   var optionBar = document.getElementById("optionBar");
+  var composerNotice = document.getElementById("composerNotice");
   var promptInput = document.getElementById("promptInput");
   var workModeQaBtn = document.getElementById("workModeQaBtn");
   var workModeSearchBtn = document.getElementById("workModeSearchBtn");
@@ -96,6 +97,23 @@
   var DISCLAIMER_VERSION = "1.0";
   var disclaimerAccepted = false;
   var disclaimerMandatory = false;
+
+  var PROMPT_HISTORY_KEY = "lorebox_prompt_history";
+  var MAX_PROMPT_HISTORY = 30;
+  var promptHistory = (function loadPromptHistory() {
+    try {
+      var raw = localStorage.getItem(PROMPT_HISTORY_KEY);
+      if (!raw) return [];
+      var arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr.filter(function (x) { return typeof x === "string" && x.trim(); }).slice(-MAX_PROMPT_HISTORY) : [];
+    } catch (e) {
+      return [];
+    }
+  })();
+  var historyIdx = -1;
+  var historyDraft = "";
+  var browsingHistory = false;
+  var composerNoticeTimer = null;
 
   var llmOnline = false;
   var llmLoading = true;
@@ -270,6 +288,67 @@
   function autoResize() {
     promptInput.style.height = "auto";
     promptInput.style.height = Math.max(44, Math.min(promptInput.scrollHeight, 200)) + "px";
+  }
+
+  function showComposerNotice(msg, durationMs) {
+    if (!composerNotice) return;
+    if (composerNoticeTimer) {
+      clearTimeout(composerNoticeTimer);
+      composerNoticeTimer = null;
+    }
+    composerNotice.textContent = msg;
+    composerNotice.hidden = false;
+    composerNoticeTimer = setTimeout(function () {
+      composerNoticeTimer = null;
+      composerNotice.hidden = true;
+    }, typeof durationMs === "number" ? durationMs : 2500);
+  }
+
+  function pushPromptHistory(text) {
+    var clean = String(text || "").trim();
+    if (!clean) return;
+    if (!promptHistory.length || promptHistory[promptHistory.length - 1] !== clean) {
+      promptHistory.push(clean);
+      if (promptHistory.length > MAX_PROMPT_HISTORY) {
+        promptHistory = promptHistory.slice(-MAX_PROMPT_HISTORY);
+      }
+      try { localStorage.setItem(PROMPT_HISTORY_KEY, JSON.stringify(promptHistory)); } catch (e) {}
+    }
+    historyIdx = -1;
+    historyDraft = "";
+    browsingHistory = false;
+  }
+
+  function focusPromptInput(moveToEnd) {
+    if (!disclaimerAccepted || !promptInput || promptInput.disabled) return;
+    if (disclaimerModal && !disclaimerModal.hidden) return;
+    var active = document.activeElement;
+    if (active && (active === quickSearchInput || active === browseFilterInput)) return;
+    try {
+      if (typeof window !== "undefined" && typeof window.getSelection === "function") {
+        var sel = String(window.getSelection() || "").trim();
+        if (sel) return;
+      }
+    } catch (e) {}
+    try { promptInput.focus(); } catch (e) {}
+    if (moveToEnd && typeof promptInput.setSelectionRange === "function") {
+      try {
+        var len = (promptInput.value || "").length;
+        promptInput.setSelectionRange(len, len);
+      } catch (e) {}
+    }
+  }
+
+  function getItemCopyText(it) {
+    if (!it) return "";
+    if (it.stype === "table" && Array.isArray(it.headers) && Array.isArray(it.cells) && it.headers.length && it.cells.length) {
+      var rows = [];
+      for (var i = 0; i < it.cells.length; i++) {
+        rows.push((it.headers[i] || ("列" + (i + 1))) + "：" + String(it.cells[i] || ""));
+      }
+      return rows.join("\n");
+    }
+    return it.text || it.title || "";
   }
 
   // 复制并给出 1.2s 轻量视觉反馈
@@ -451,20 +530,20 @@
     if (!llmOnline) return;
     manualSearchOnly = false;
     syncWorkModeUi();
-    promptInput.focus();
+    focusPromptInput(false);
   });
 
   workModeSearchBtn.addEventListener("click", function () {
     manualSearchOnly = true;
     syncWorkModeUi();
-    promptInput.focus();
+    focusPromptInput(false);
   });
 
   modeBannerAction.addEventListener("click", function () {
     if (!llmOnline) return;
     manualSearchOnly = false;
     syncWorkModeUi();
-    promptInput.focus();
+    focusPromptInput(false);
   });
 
   // 右侧证据栏展开/收起
@@ -581,7 +660,7 @@
     disclaimerModal.hidden = true;
     setBackgroundInert(false);
     syncWorkModeUi();
-    promptInput.focus();
+    focusPromptInput(false);
   });
 
   disclaimerCloseBtn.addEventListener("click", function () {
@@ -640,7 +719,7 @@
     optionBar.innerHTML = "";
     renderEvidencePanel([], "", [], null);
     updateScrollBottomBtn();
-    promptInput.focus();
+    focusPromptInput(false);
   }
 
   clearChatBtn.addEventListener("click", clearConversation);
@@ -950,6 +1029,7 @@
         renderEvidencePanel([], degradedNote, [], null);
         syncRetrievalStatusUi();
         syncWorkModeUi();
+        focusPromptInput(false);
       } catch (err) {
         if (myMount !== mountSeq) return;
         // 失败时不覆盖 localStorage，将下拉框回滚到上一个有效知识库
@@ -1172,6 +1252,13 @@
       toggleExpandTextBtn(expBtn);
       return;
     }
+    var codeCp = e.target.closest(".ev-code-wrap .code-copy-btn");
+    if (codeCp) {
+      var cWrap = codeCp.closest(".ev-code-wrap");
+      var cEl = cWrap && cWrap.querySelector("pre code");
+      if (cEl) doCopy(cEl.textContent || "", codeCp);
+      return;
+    }
     var cp = e.target.closest("[data-copy-id]");
     if (cp) {
       var cpId = cp.getAttribute("data-copy-id");
@@ -1186,7 +1273,7 @@
       if (!it && latestEvidencePackId === currentPackId) {
         it = itemById[cpId];
       }
-      if (it) doCopy(it.text || it.title || "", cp);
+      if (it) doCopy(getItemCopyText(it), cp);
       return;
     }
     var jp = e.target.closest("[data-jump-mod]");
@@ -1328,10 +1415,17 @@
       toggleExpandTextBtn(expBtn);
       return;
     }
+    var codeCp = e.target.closest(".ev-code-wrap .code-copy-btn");
+    if (codeCp) {
+      var cWrap = codeCp.closest(".ev-code-wrap");
+      var cEl = cWrap && cWrap.querySelector("pre code");
+      if (cEl) doCopy(cEl.textContent || "", codeCp);
+      return;
+    }
     var cp = e.target.closest("[data-copy-id]");
     if (cp) {
       var it = itemById[cp.getAttribute("data-copy-id")];
-      if (it) doCopy(it.text || it.title || "", cp);
+      if (it) doCopy(getItemCopyText(it), cp);
     }
   });
 
@@ -1626,6 +1720,13 @@
       if (codeEl) doCopy(codeEl.textContent || "", codeCp);
       return;
     }
+    var evCodeCp = e.target.closest(".ev-code-wrap .code-copy-btn");
+    if (evCodeCp) {
+      var evWrap = evCodeCp.closest(".ev-code-wrap");
+      var evCodeEl = evWrap && evWrap.querySelector("pre code");
+      if (evCodeEl) doCopy(evCodeEl.textContent || "", evCodeCp);
+      return;
+    }
     var itemCp = e.target.closest("[data-copy-id]");
     if (itemCp) {
       var targetId = itemCp.getAttribute("data-copy-id");
@@ -1643,7 +1744,7 @@
       if (!it && ownerTurn && ownerTurn._packId === currentPackId) {
         it = itemById[targetId];
       }
-      if (it) doCopy(it.text || it.title || "", itemCp);
+      if (it) doCopy(getItemCopyText(it), itemCp);
       return;
     }
     var cite = e.target.closest("[data-ev-num]");
@@ -1678,13 +1779,7 @@
     optsSend = optsSend || {};
     if (!disclaimerAccepted || isMountingPack) return;
     if (isGenerating && !optsSend.allowCancel) {
-      var busyMsg = "正在生成当前回答，请等待完成或先点击「停止」后再发送。";
-      if (activeTurnMetaEl && activeTurnMetaEl.textContent.indexOf("请等待完成") === -1) {
-        activeTurnMetaEl.textContent += " · " + busyMsg;
-      } else {
-        modeBannerText.textContent = busyMsg;
-        modeBanner.hidden = false;
-      }
+      showComposerNotice("正在生成上一题，已保留当前输入，完成后即可发送或先点击「停止」");
       return;
     }
     var raw = (typeof overrideText === "string" ? overrideText : promptInput.value).trim();
@@ -1700,6 +1795,7 @@
       return;
     }
 
+    pushPromptHistory(raw);
     if (typeof overrideText !== "string") {
       promptInput.value = "";
       autoResize();
@@ -1713,6 +1809,7 @@
     // 分支 0：「只搜原文」模式（模型未连接或用户主动切换）
     if (isSearchOnlyMode()) {
       await runDirectSearchTurn(raw, mySeq);
+      focusPromptInput(true);
       return;
     }
 
@@ -2035,15 +2132,17 @@
         slowTipEl.hidden = true;
         stopBtn.hidden = true;
         sendBtn.disabled = !disclaimerAccepted || isMountingPack;
+        focusPromptInput(true);
       }
     }
   }
 
-  // 输入与发送事件（兼容中文输入法组词 Enter 防误发送）
+  // 输入与发送事件（兼容中文输入法组词 Enter 防误发送；上箭头调出上一题，下箭头回到草稿）
   sendBtn.addEventListener("click", function () { sendMessage(); });
   promptInput.addEventListener("compositionstart", function () { isImeComposing = true; });
   promptInput.addEventListener("compositionend", function () { isImeComposing = false; });
   promptInput.addEventListener("input", function () {
+    browsingHistory = false;
     autoResize();
     updateOptionChips(this.value);
   });
@@ -2052,6 +2151,50 @@
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       sendMessage();
+      return;
+    }
+    if (e.key === "ArrowUp" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (!promptHistory.length) return;
+      var valUp = promptInput.value || "";
+      var atStart = valUp === "" || browsingHistory || (promptInput.selectionStart === 0 && promptInput.selectionEnd === 0);
+      if (!atStart) return;
+      e.preventDefault();
+      if (!browsingHistory) {
+        historyDraft = valUp;
+        historyIdx = promptHistory.length - 1;
+        browsingHistory = true;
+      } else if (historyIdx > 0) {
+        historyIdx--;
+      }
+      promptInput.value = promptHistory[historyIdx];
+      autoResize();
+      updateOptionChips(promptInput.value);
+      if (typeof promptInput.setSelectionRange === "function") {
+        try {
+          var endPos = promptInput.value.length;
+          promptInput.setSelectionRange(endPos, endPos);
+        } catch (err) {}
+      }
+      return;
+    }
+    if (e.key === "ArrowDown" && browsingHistory && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      if (historyIdx < promptHistory.length - 1) {
+        historyIdx++;
+        promptInput.value = promptHistory[historyIdx];
+      } else {
+        browsingHistory = false;
+        historyIdx = -1;
+        promptInput.value = historyDraft;
+      }
+      autoResize();
+      updateOptionChips(promptInput.value);
+      if (typeof promptInput.setSelectionRange === "function") {
+        try {
+          var endPos2 = promptInput.value.length;
+          promptInput.setSelectionRange(endPos2, endPos2);
+        } catch (err) {}
+      }
     }
   });
 
@@ -2431,6 +2574,7 @@
     var neuralPromise = neural.init();
     var regPromise = loadPackRegistry();
     await regPromise;
+    focusPromptInput(false);
     var neuralOk = await neuralPromise;
     if (neuralOk && currentPackId && currentManifest && !neural.isReady()) {
       var bootMount = mountSeq;

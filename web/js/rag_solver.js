@@ -1421,15 +1421,15 @@
       var src = String(md || "").replace(/\r\n/g, "\n");
       var codeBlocks = [];
 
-      // 已闭合代码块
-      src = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, function (_, lang, code) {
+      // 已闭合代码块（容忍语言标识后的尾随空格/制表符）
+      src = src.replace(/```([a-zA-Z0-9_-]*)[ \t]*\n([\s\S]*?)```/g, function (_, lang, code) {
         var idx = codeBlocks.length;
         var langTag = lang ? ('<span class="md-code-lang">' + esc(lang) + '</span>') : "";
         codeBlocks.push('<div class="md-code-wrap">' + langTag + '<pre class="ai-code"><code>' + esc(code.replace(/\n$/, "")) + '</code></pre></div>');
         return "\n\u0000CODE" + idx + "\u0000\n";
       });
       // 流式输出中的未闭合代码块（防止半截 ``` 闪烁）
-      src = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*)$/, function (_, lang, code) {
+      src = src.replace(/```([a-zA-Z0-9_-]*)[ \t]*\n([\s\S]*)$/, function (_, lang, code) {
         var idx = codeBlocks.length;
         var langTag = lang ? ('<span class="md-code-lang">' + esc(lang) + '</span>') : "";
         codeBlocks.push('<div class="md-code-wrap streaming">' + langTag + '<pre class="ai-code"><code>' + esc(code) + '</code></pre></div>');
