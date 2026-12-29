@@ -30,6 +30,9 @@
     [string]$SourcePath = "",
     [string]$CurrentVersion = "",
     [string]$MockTag = "",
+    [string]$Port = "",
+    [string]$RunMode = "",
+    [string]$LogFile = "",
     [switch]$DryRun
 )
 
@@ -2115,6 +2118,48 @@ function Invoke-CheckUpdate {
     exit 0
 }
 
+function Invoke-ShowReady {
+    param(
+        [string]$BaseRoot,
+        [string]$ModelArg,
+        [string]$ModeArg,
+        [string]$PortArg,
+        [string]$UrlArg
+    )
+    if (-not $BaseRoot) { $BaseRoot = (Get-Location).Path }
+
+    # 组件状态
+    $miss = 0
+    if (-not (Test-Path -LiteralPath (Join-Path $BaseRoot "bin\llama-server.exe"))) { $miss++ }
+    if (-not (Test-Path -LiteralPath (Join-Path $BaseRoot "web\assets\bge_model_quantized.onnx"))) { $miss++ }
+    if (-not (Test-Path -LiteralPath (Join-Path $BaseRoot "web\assets\ort-wasm-simd.wasm"))) { $miss++ }
+    $compTxt = if ($miss -eq 0) { "完整" } else { "缺 $miss 项" }
+
+    # 模型状态
+    $modelName = if ($ModelArg) { [System.IO.Path]::GetFileName($ModelArg) } else { "未指定" }
+    $modelTxt = if ($ModeArg) { "$modelName ($ModeArg)" } else { $modelName }
+
+    # 知识库状态
+    $kbCount = 0
+    $idxLocal = Join-Path $BaseRoot "web\knowledges_index.local.json"
+    $idxTrack = Join-Path $BaseRoot "web\knowledges_index.json"
+    $idxPath = if (Test-Path -LiteralPath $idxLocal) { $idxLocal } elseif (Test-Path -LiteralPath $idxTrack) { $idxTrack } else { "" }
+    if ($idxPath) {
+        try {
+            $idxObj = [System.IO.File]::ReadAllText($idxPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+            if ($idxObj -and $idxObj.packs) {
+                $kbCount = @($idxObj.packs).Count
+            }
+        } catch {}
+    }
+    $kbTxt = if ($kbCount -gt 0) { "$kbCount 个" } else { "0 个(纯对话)" }
+
+    # 端口状态
+    $portTxt = if ($PortArg -and $UrlArg) { "$PortArg ($UrlArg)" } elseif ($UrlArg) { $UrlArg } else { $PortArg }
+
+    Write-Line ("[就绪] 组件: " + $compTxt + " | 模型: " + $modelTxt + " | 知识库: " + $kbTxt + " | 端口: " + $portTxt) "Green"
+}
+
 switch ($Action.ToLower()) {
     "banner" { Write-Banner -BannerTitle $Title -BannerSub $Subtitle }
     "msg" { Write-Msg -MsgKind $Kind -MsgText $Text }
@@ -2123,6 +2168,7 @@ switch ($Action.ToLower()) {
     "detect-hw" { Invoke-DetectHw -BaseRoot $Root -BinPath $Bin -MPath $ModelPath -OutCfg $OutFile }
     "select-or-download-model" { Invoke-SelectOrDownloadModel -BaseRoot $Root -BinPath $Bin -OutCfg $OutFile -IsDryRun:$DryRun }
     "show-summary" { Invoke-ShowSummary }
+    "show-ready" { Invoke-ShowReady -BaseRoot $Root -ModelArg $Model -ModeArg $RunMode -PortArg $Port -UrlArg $Url }
     "check-update" { Invoke-CheckUpdate -LocalVer $CurrentVersion -OverrideTag $MockTag }
     "confirm" {
         $ok = Invoke-TuiConfirm -Prompt $Title -YesText $YesLabel -NoText $NoLabel -DefaultToNo:$DefaultNo

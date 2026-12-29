@@ -10,6 +10,8 @@ set "WEB=web"
 set "CTX=4096"
 set "NGL=0"
 set "PID_FILE=%TEMP%\lorebox_server.pid"
+set "LOG_FILE=%TEMP%\lorebox_server.log"
+set "LOG_CPU_FILE=%TEMP%\lorebox_server_cpu.log"
 
 if exist "%HELPER%" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" banner -Title "知匣 LoreBox RAG  本地离线知识库工作台" -Subtitle "纯离线本机运行  ·  数据不出电脑  ·  缺失组件自动引导" 2>nul
@@ -154,9 +156,20 @@ set "LB_CTX=%CTX%"
 set "LB_NGL=%NGL%"
 set "LB_DEV=%DEV_NAME%"
 set "LB_PID_FILE=%PID_FILE%"
-powershell -NoProfile -Command "$q = [char]34; $a = '-m ' + $q + $env:LB_MODEL + $q + ' --path ' + $q + $env:LB_WEB + $q + ' --host 127.0.0.1 --port ' + $env:LB_PORT + ' -c ' + $env:LB_CTX + ' -np 1 -ctk q8_0 -ctv q8_0 -ngl ' + $env:LB_NGL + ' -fa auto'; if ($env:LB_DEV) { $a = $a + ' --device ' + $env:LB_DEV }; $p = Start-Process -FilePath $env:LB_BIN -ArgumentList $a -WindowStyle Minimized -PassThru; Set-Content -Path $env:LB_PID_FILE -Value $p.Id" 2>nul
+set "LB_LOG_FILE=%LOG_FILE%"
+set "LB_RUN_MODE=CPU"
+if defined DEV_NAME (
+    if "!NGL!"=="99" (
+        set "LB_RUN_MODE=GPU"
+    ) else if not "!NGL!"=="0" (
+        set "LB_RUN_MODE=GPU+CPU"
+    )
+)
+if exist "%LOG_FILE%" del "%LOG_FILE%" >nul 2>nul
+if exist "%LOG_CPU_FILE%" del "%LOG_CPU_FILE%" >nul 2>nul
+powershell -NoProfile -Command "$q = [char]34; $a = '-m ' + $q + $env:LB_MODEL + $q + ' --path ' + $q + $env:LB_WEB + $q + ' --host 127.0.0.1 --port ' + $env:LB_PORT + ' -c ' + $env:LB_CTX + ' -np 1 -ctk q8_0 -ctv q8_0 -ngl ' + $env:LB_NGL + ' -fa auto --log-file ' + $q + $env:LB_LOG_FILE + $q; if ($env:LB_DEV) { $a = $a + ' --device ' + $env:LB_DEV }; $p = Start-Process -FilePath $env:LB_BIN -ArgumentList $a -WindowStyle Minimized -PassThru; Set-Content -Path $env:LB_PID_FILE -Value $p.Id" 2>nul
 if not exist "%PID_FILE%" (
-    start "LoreBox_LlamaServer" /MIN "%BIN%" -m "%MODEL%" --path "%WEB%" --host 127.0.0.1 --port %PORT% -c %CTX% -np 1 -ctk q8_0 -ctv q8_0 -ngl %NGL% %DEV_ARG% -fa auto
+    start "LoreBox_LlamaServer" /MIN "%BIN%" -m "%MODEL%" --path "%WEB%" --host 127.0.0.1 --port %PORT% -c %CTX% -np 1 -ctk q8_0 -ctv q8_0 -ngl %NGL% %DEV_ARG% -fa auto --log-file "%LOG_FILE%"
 )
 
 for /l %%i in (1,1,60) do (
@@ -164,6 +177,7 @@ for /l %%i in (1,1,60) do (
     if !errorlevel!==0 (
         echo.
         if exist "%HELPER%" (
+            powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" show-ready -Root "%ROOT%" -Model "!MODEL!" -RunMode "!LB_RUN_MODE!" -Port "!PORT!" -Url "!URL!"
             powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind ok -Text "LoreBox RAG 已就绪，正在打开浏览器：!URL!"
             powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "关闭方式：双击「LoreBox_停止.bat」，或直接关掉任务栏最小化的黑色模型窗口（仅关浏览器标签页不会停止模型）。"
         ) else (
@@ -190,12 +204,14 @@ if exist "%PID_FILE%" (
     if defined OLD_PID taskkill /F /PID !OLD_PID! >nul 2>nul
     del "%PID_FILE%" >nul 2>nul
 )
-powershell -NoProfile -Command "$q = [char]34; $a = '-m ' + $q + $env:LB_MODEL + $q + ' --path ' + $q + $env:LB_WEB + $q + ' --host 127.0.0.1 --port ' + $env:LB_PORT + ' -c 4096 -np 1 -ngl 0'; $p = Start-Process -FilePath $env:LB_BIN -ArgumentList $a -WindowStyle Minimized -PassThru; Set-Content -Path $env:LB_PID_FILE -Value $p.Id" 2>nul
+set "LB_LOG_CPU_FILE=%LOG_CPU_FILE%"
+powershell -NoProfile -Command "$q = [char]34; $a = '-m ' + $q + $env:LB_MODEL + $q + ' --path ' + $q + $env:LB_WEB + $q + ' --host 127.0.0.1 --port ' + $env:LB_PORT + ' -c 4096 -np 1 -ngl 0 --log-file ' + $q + $env:LB_LOG_CPU_FILE + $q; $p = Start-Process -FilePath $env:LB_BIN -ArgumentList $a -WindowStyle Minimized -PassThru; Set-Content -Path $env:LB_PID_FILE -Value $p.Id" 2>nul
 for /l %%i in (1,1,60) do (
     curl.exe -sf "%URL%/health" >nul 2>nul
     if !errorlevel!==0 (
         echo.
         if exist "%HELPER%" (
+            powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" show-ready -Root "%ROOT%" -Model "!MODEL!" -RunMode "CPU" -Port "!PORT!" -Url "!URL!"
             powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind ok -Text "已以纯 CPU 模式启动：!URL!（速度较慢，属正常现象）"
             powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "关闭方式：双击「LoreBox_停止.bat」，或直接关掉任务栏最小化的黑色模型窗口。"
         ) else (
@@ -215,8 +231,13 @@ if exist "%HELPER%" (
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "1. 确认 models\ 里的 .gguf 模型下载完整（分卷模型两个都要在）；"
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "2. 关闭占内存的大程序后再试（7B 模型建议 16GB 内存，低配可改用 1.5B）；"
     powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "3. 确认杀毒软件没有拦截 bin\llama-server.exe。"
+    if exist "%LOG_FILE%" powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "排查日志 [GPU]：%LOG_FILE%"
+    if exist "%LOG_CPU_FILE%" powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "排查日志 [CPU]：%LOG_CPU_FILE%"
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" msg -Kind hint -Text "如需反馈问题，可将上述日志文件一并发给作者排查。"
 ) else (
     echo [错误] 启动失败，请检查模型文件是否完整、内存是否足够、杀毒软件是否拦截 bin\llama-server.exe。
+    if exist "%LOG_FILE%" echo        排查日志 [GPU]：%LOG_FILE%
+    if exist "%LOG_CPU_FILE%" echo        排查日志 [CPU]：%LOG_CPU_FILE%
 )
 pause
 exit /b 1
