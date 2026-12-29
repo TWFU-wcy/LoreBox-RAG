@@ -28,10 +28,16 @@
     [switch]$DefaultNo,
     [string]$DefaultName = "",
     [string]$SourcePath = "",
+    [string]$CurrentVersion = "",
+    [string]$MockTag = "",
     [switch]$DryRun
 )
 
 $ErrorActionPreference = "Stop"
+
+$LOREBOX_VERSION      = "0.4.3"
+$LOREBOX_REPO         = "TWFU-wcy/LoreBox-RAG"
+$LOREBOX_RELEASES_URL = "https://github.com/$LOREBOX_REPO/releases/latest"
 
 # ============================================================
 # 官方上游组件配置区（升级上游版本时请同步更新 docs/CHECKSUMS.md）
@@ -2061,6 +2067,54 @@ function Invoke-ShowSummary {
     Write-Line $sep "Cyan"
 }
 
+function Compare-SemVer {
+    param([string]$RemoteVer, [string]$LocalVer)
+    if (-not $RemoteVer -or -not $LocalVer) { return $false }
+    $rClean = ($RemoteVer.Trim() -replace '^[vV]', '') -replace '-.*$', ''
+    $lClean = ($LocalVer.Trim() -replace '^[vV]', '') -replace '-.*$', ''
+    if (-not ($rClean -match '^\d+(\.\d+){0,2}$') -or -not ($lClean -match '^\d+(\.\d+){0,2}$')) {
+        return $false
+    }
+    $rParts = @($rClean.Split('.') | ForEach-Object { [int]$_ })
+    $lParts = @($lClean.Split('.') | ForEach-Object { [int]$_ })
+    while ($rParts.Count -lt 3) { $rParts += 0 }
+    while ($lParts.Count -lt 3) { $lParts += 0 }
+    for ($i = 0; $i -lt 3; $i++) {
+        if ($rParts[$i] -gt $lParts[$i]) { return $true }
+        if ($rParts[$i] -lt $lParts[$i]) { return $false }
+    }
+    return $false
+}
+
+function Invoke-CheckUpdate {
+    param([string]$LocalVer = "", [string]$OverrideTag = "")
+    if (-not $LocalVer) { $LocalVer = $LOREBOX_VERSION }
+    try {
+        $tag = ""
+        if ($OverrideTag) {
+            $tag = $OverrideTag.Trim()
+        } else {
+            $apiUrl = "https://api.github.com/repos/$LOREBOX_REPO/releases/latest"
+            $raw = & curl.exe -fsSL --connect-timeout 2 --max-time 3 -H "Accept: application/vnd.github+json" -H "User-Agent: LoreBox-RAG" $apiUrl 2>$null
+            if ($LASTEXITCODE -ne 0 -or -not $raw) {
+                exit 0
+            }
+            $jsonStr = if ($raw -is [array]) { $raw -join "`n" } else { [string]$raw }
+            $obj = $jsonStr | ConvertFrom-Json
+            if ($obj -and $obj.tag_name) {
+                $tag = [string]$obj.tag_name
+            }
+        }
+        if ($tag -and (Compare-SemVer -RemoteVer $tag -LocalVer $LocalVer)) {
+            $displayTag = if ($tag -match '^[vV]') { $tag } else { "v" + $tag }
+            Write-Msg "warn" ("有新版本 " + $displayTag + "，可前往 GitHub 下载：" + $LOREBOX_RELEASES_URL)
+        }
+    } catch {
+        # 断网、超时、限流或解析失败一律静默跳过，绝不阻塞或报错
+    }
+    exit 0
+}
+
 switch ($Action.ToLower()) {
     "banner" { Write-Banner -BannerTitle $Title -BannerSub $Subtitle }
     "msg" { Write-Msg -MsgKind $Kind -MsgText $Text }
@@ -2069,6 +2123,7 @@ switch ($Action.ToLower()) {
     "detect-hw" { Invoke-DetectHw -BaseRoot $Root -BinPath $Bin -MPath $ModelPath -OutCfg $OutFile }
     "select-or-download-model" { Invoke-SelectOrDownloadModel -BaseRoot $Root -BinPath $Bin -OutCfg $OutFile -IsDryRun:$DryRun }
     "show-summary" { Invoke-ShowSummary }
+    "check-update" { Invoke-CheckUpdate -LocalVer $CurrentVersion -OverrideTag $MockTag }
     "confirm" {
         $ok = Invoke-TuiConfirm -Prompt $Title -YesText $YesLabel -NoText $NoLabel -DefaultToNo:$DefaultNo
         if ($ok) { exit 0 } else { exit 1 }

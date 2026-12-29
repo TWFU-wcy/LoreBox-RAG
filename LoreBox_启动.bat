@@ -171,6 +171,7 @@ for /l %%i in (1,1,60) do (
             echo        关闭方式：双击「LoreBox_停止.bat」或关掉任务栏最小化的黑色模型窗口。
         )
         start "" "%URL%"
+        if exist "%HELPER%" powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" check-update 2>nul
         timeout /t 3 >nul
         exit /b 0
     )
@@ -201,6 +202,7 @@ for /l %%i in (1,1,60) do (
             echo [完成] 已以纯 CPU 模式启动：!URL!
         )
         start "" "%URL%"
+        if exist "%HELPER%" powershell -NoProfile -ExecutionPolicy Bypass -File "%HELPER%" check-update 2>nul
         timeout /t 3 >nul
         exit /b 0
     )
