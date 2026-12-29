@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>知匣 LoreBox RAG · 本地离线知识库工作台</title>
 <script>(function(){var pref="system",fs="normal";try{var t=localStorage.getItem("lorebox_theme");if(t==="dark"||t==="light"||t==="system")pref=t;var f=localStorage.getItem("lorebox_font_size");if(f==="large")fs="large";}catch(e){}var sysDark=false;try{sysDark=!!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);}catch(e){}var next=pref==="system"?(sysDark?"dark":"light"):pref;var meta=document.querySelector('meta[name="color-scheme"]');if(meta)meta.content=pref==="system"?"light dark":pref;document.documentElement.setAttribute("data-theme",next);document.documentElement.setAttribute("data-font-size",fs);document.documentElement.style.colorScheme=next;document.documentElement.style.backgroundColor=next==="dark"?"#111111":"#fafaf9";})();</script>
-<link rel="stylesheet" href="./css/app.css?v=11">
+<link rel="stylesheet" href="./css/app.css?v=12">
 </head>
 <body>
 <div class="app-shell">
@@ -34,11 +34,6 @@
         <span class="status-dot" aria-hidden="true"></span>
         <span class="status-text">检测模型</span>
       </div>
-      <span class="topbar-sep" aria-hidden="true"></span>
-      <button type="button" id="drawerToggleBtn" class="topbar-btn" title="展开或收起右侧证据栏" aria-label="切换右侧证据栏">
-        <svg class="ico"><use href="#ico-sidebar"></use></svg>
-        <span>证据栏</span>
-      </button>
       <div class="theme-switch" role="group" aria-label="界面主题">
         <button type="button" class="theme-opt" data-theme-set="system" title="跟随系统主题">
           <svg class="ico"><use href="#ico-monitor"></use></svg>
@@ -72,6 +67,10 @@
 
   <div class="workspace" id="workspace">
     <main class="chat-stage">
+      <button type="button" id="drawerToggleBtn" class="drawer-reopen-btn" hidden title="展开右侧证据栏" aria-label="展开右侧证据栏">
+        <svg class="ico"><use href="#ico-sidebar"></use></svg>
+        <span>证据栏</span>
+      </button>
       <div id="chatScroll" class="chat-scroll">
         <div class="chat-inner">
           <section id="welcomeView" class="welcome-view">
@@ -259,7 +258,7 @@
 
 <script src="./js/lexical_engine.js?v=2"></script>
 <script src="./js/neural_client.js?v=2"></script>
-<script src="./js/rag_solver.js?v=12"></script>
-<script src="./js/app.js?v=16"></script>
+<script src="./js/rag_solver.js?v=13"></script>
+<script src="./js/app.js?v=17"></script>
 </body>
 </html>

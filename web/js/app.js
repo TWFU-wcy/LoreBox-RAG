@@ -65,6 +65,7 @@
   var degradeBanner = document.getElementById("degradeBanner");
   var degradeBannerText = document.getElementById("degradeBannerText");
   var optionBar = document.getElementById("optionBar");
+  var composerCard = document.getElementById("composerCard");
   var composerNotice = document.getElementById("composerNotice");
   var promptInput = document.getElementById("promptInput");
   var workModeQaBtn = document.getElementById("workModeQaBtn");
@@ -147,6 +148,8 @@
   var latestEvidencePackId = "";
   var latestHighlightTerms = [];
   var selectedEvidenceIdx = -1;
+  var evidenceDefaultCollapsed = false;
+  var evidenceUserToggled = false;
   var quickSearchTimer = null;
   var quickSearchAbort = null;
   var quickSearchSeq = 0;
@@ -649,8 +652,11 @@
   // 右侧证据栏展开/收起
   function setDrawerOpen(open) {
     sideDrawer.classList.toggle("collapsed", !open);
-    drawerToggleBtn.classList.toggle("active", open);
-    drawerToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (drawerToggleBtn) {
+      drawerToggleBtn.hidden = !!open;
+      drawerToggleBtn.classList.toggle("active", open);
+      drawerToggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
   }
 
   drawerToggleBtn.addEventListener("click", function () {
@@ -1346,13 +1352,51 @@
     }
   }
 
-  // 渲染右侧证据栏（统一维护 activeEvidenceOwner 与快照所属知识库 ID）
-  function renderEvidencePanel(evidenceList, metaText, terms, owner) {
+  function getItemPreviewLine(it) {
+    if (!it) return "";
+    if (it.stype === "table" && Array.isArray(it.headers) && Array.isArray(it.cells) && it.cells.length) {
+      var firstParts = [];
+      for (var j = 0; j < Math.min(2, it.cells.length); j++) {
+        firstParts.push((it.headers[j] ? it.headers[j] + "：" : "") + String(it.cells[j] || "").trim());
+      }
+      return firstParts.join(" · ").replace(/\s+/g, " ").slice(0, 72);
+    }
+    var raw = String(it.text || it.title || "").replace(/\s+/g, " ").trim();
+    return raw.length > 72 ? raw.slice(0, 72) + "…" : raw;
+  }
+
+  function updateEvFoldToggleLabel() {
+    if (!evMetaBar || !evMetaBar.querySelector) return;
+    var btn = evMetaBar.querySelector(".ev-fold-all-btn");
+    if (!btn) return;
+    var cards = evList.querySelectorAll(".ev-card");
+    var anyCollapsed = false;
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].classList.contains("ev-collapsed")) { anyCollapsed = true; break; }
+    }
+    btn.textContent = anyCollapsed ? "全部展开" : "全部折叠";
+  }
+
+  function setAllEvidenceCollapsed(collapsed) {
+    evidenceUserToggled = true;
+    evidenceDefaultCollapsed = !!collapsed;
+    var cards = evList.querySelectorAll(".ev-card");
+    for (var i = 0; i < cards.length; i++) {
+      cards[i].classList.toggle("ev-collapsed", !!collapsed);
+    }
+    updateEvFoldToggleLabel();
+  }
+
+  // 渲染右侧证据栏（统一维护 activeEvidenceOwner 与快照所属知识库 ID；支持最相关标注、细匹配条、折叠）
+  function renderEvidencePanel(evidenceList, metaText, terms, owner, opts) {
+    opts = opts || {};
     latestEvidence = evidenceList || [];
     latestHighlightTerms = terms || [];
     latestEvidencePackId = currentPackId;
     activeEvidenceOwner = (owner !== undefined) ? owner : null;
     selectedEvidenceIdx = latestEvidence.length ? 0 : -1;
+    evidenceDefaultCollapsed = !!opts.collapsed;
+    evidenceUserToggled = false;
     evCountBadge.textContent = String(latestEvidence.length);
 
     if (!latestEvidence.length) {
@@ -1364,11 +1408,20 @@
       return;
     }
 
-    if (metaText) {
-      evMetaBar.hidden = false;
-      evMetaBar.textContent = metaText;
-    } else {
-      evMetaBar.hidden = true;
+    var metaInner = metaText ? ('<span class="drawer-meta-text">' + esc(metaText) + '</span>') : '<span class="drawer-meta-text"></span>';
+    evMetaBar.hidden = false;
+    evMetaBar.innerHTML = metaInner +
+      '<button type="button" class="text-btn ev-fold-all-btn">' + (evidenceDefaultCollapsed ? "全部展开" : "全部折叠") + '</button>';
+
+    // 仅给最高分的一条标注「最相关」
+    var topIdx = 0;
+    var bestSem = -1;
+    for (var s = 0; s < latestEvidence.length; s++) {
+      var sp = Number(latestEvidence[s].semPct || 0);
+      if (sp > bestSem) {
+        bestSem = sp;
+        topIdx = s;
+      }
     }
 
     var html = [];
@@ -1376,18 +1429,34 @@
       var ev = latestEvidence[i];
       var it = ev.item || ev;
       var num = ev.evidenceId || (i + 1);
-      var semTxt = ev.semPct ? ('<span class="ev-score">语义 ' + ev.semPct + '%</span>') : "";
       var modShort = (it.mod || "").split("：")[0];
-      var locText = modShort + (it.sec ? (" · " + it.sec.slice(0, 24)) : "");
+      var titleText = (it.title || it.sec || modShort || ("证据 " + num)).trim();
+      var subLoc = (modShort && titleText !== modShort)
+        ? (modShort + (it.sec && it.sec !== titleText ? (" · " + it.sec.slice(0, 22)) : ""))
+        : (it.sec && it.sec !== titleText ? it.sec.slice(0, 28) : "");
+      var semPctVal = Number(ev.semPct || 0);
+      var topBadge = (i === topIdx && latestEvidence.length > 1)
+        ? '<span class="ev-top-badge">最相关</span>'
+        : "";
+      var relBar = semPctVal > 0
+        ? ('<div class="ev-rel-bar" title="匹配度 ' + Math.round(semPctVal) + '%"><span style="width:' + Math.max(8, Math.min(100, Math.round(semPctVal))) + '%"></span></div>')
+        : "";
+      var previewLine = getItemPreviewLine(it);
+      var collapsedCls = evidenceDefaultCollapsed ? " ev-collapsed" : "";
       html.push(
-        '<article class="ev-card' + (i === 0 ? " selected" : "") + '" id="ev-card-' + num + '" data-ev-idx="' + i + '" data-item-id="' + esc(it.id) + '">' +
+        '<article class="ev-card' + (i === 0 ? " selected" : "") + collapsedCls + '" id="ev-card-' + num + '" data-ev-idx="' + i + '" data-item-id="' + esc(it.id) + '">' +
           '<div class="ev-card-head">' +
-            '<div class="ev-badges">' +
-              '<span class="ev-num">' + num + '</span>' +
-              '<span class="ev-loc" title="' + esc(locText) + '">' + esc(locText) + '</span>' +
+            '<span class="ev-num">' + num + '</span>' +
+            '<div class="ev-head-main">' +
+              '<div class="ev-title-row">' +
+                '<span class="ev-title" title="' + esc(titleText) + '">' + esc(titleText) + '</span>' +
+                topBadge +
+              '</div>' +
+              (subLoc ? ('<div class="ev-sub-loc" title="' + esc(subLoc) + '">' + esc(subLoc) + '</div>') : "") +
             '</div>' +
-            semTxt +
           '</div>' +
+          relBar +
+          '<div class="ev-preview-line">' + highlightText(previewLine, latestHighlightTerms) + '</div>' +
           '<div class="ev-body">' + renderItemBodyHtml(it, latestHighlightTerms, 680) + '</div>' +
           '<div class="ev-card-foot">' +
             '<button type="button" class="inline-btn" data-copy-id="' + esc(it.id) + '">' + ico("copy") + '<span>复制原文</span></button>' +
@@ -1397,6 +1466,15 @@
       );
     }
     evList.innerHTML = html.join("");
+  }
+
+  if (evMetaBar && evMetaBar.addEventListener) {
+    evMetaBar.addEventListener("click", function (e) {
+      var btn = e.target && e.target.closest ? e.target.closest(".ev-fold-all-btn") : null;
+      if (!btn) return;
+      var shouldExpand = btn.textContent === "全部展开";
+      setAllEvidenceCollapsed(!shouldExpand);
+    });
   }
 
   function selectEvidenceByIndex(idx, shouldFlash) {
@@ -1409,12 +1487,35 @@
     }
     var card = cards[clamped];
     if (!card) return;
+    if (shouldFlash && card.classList.contains("ev-collapsed")) {
+      card.classList.remove("ev-collapsed");
+      updateEvFoldToggleLabel();
+    }
     card.scrollIntoView({ behavior: "smooth", block: "nearest" });
     if (shouldFlash) {
       card.classList.remove("flash");
       void card.offsetWidth;
       card.classList.add("flash");
       setTimeout(function () { card.classList.remove("flash"); }, 1400);
+    }
+  }
+
+  function clearCiteHoverHighlights() {
+    var hov = evList.querySelectorAll(".ev-card.cite-hover");
+    for (var i = 0; i < hov.length; i++) hov[i].classList.remove("cite-hover");
+  }
+
+  function highlightCiteEvidence(evNum, ownerTurn) {
+    clearCiteHoverHighlights();
+    if (!evNum || isNaN(evNum)) return;
+    var snap = ownerTurn && ownerTurn._evidenceSnapshot;
+    if (!snap || snap.packId !== currentPackId) return;
+    if (activeEvidenceOwner !== ownerTurn) return;
+    var card = document.getElementById("ev-card-" + evNum);
+    if (!card) return;
+    card.classList.add("cite-hover");
+    if (typeof card.scrollIntoView === "function" && !sideDrawer.classList.contains("collapsed")) {
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }
 
@@ -1478,6 +1579,15 @@
     var card = e.target.closest(".ev-card");
     if (card) {
       var idx = parseInt(card.getAttribute("data-ev-idx"), 10);
+      if (card.classList.contains("ev-collapsed")) {
+        card.classList.remove("ev-collapsed");
+        evidenceUserToggled = true;
+        updateEvFoldToggleLabel();
+      } else if (evList.querySelectorAll(".ev-card").length > 0 && evidenceDefaultCollapsed) {
+        card.classList.add("ev-collapsed");
+        evidenceUserToggled = true;
+        updateEvFoldToggleLabel();
+      }
       if (!isNaN(idx)) selectEvidenceByIndex(idx, false);
     }
   });
@@ -1704,7 +1814,7 @@
     runQuickSearch(oq);
   });
 
-  // 渲染主区「命中原文」前置卡片（在模型回答之前出现）
+  // 渲染主区「命中原文」前置区（问模型时压缩为一行摘要，只搜原文时展示完整原文列表）
   function renderInlineHits(hitsEl, evidenceList, terms, limit, metaDesc, compact) {
     if (!evidenceList || !evidenceList.length) {
       hitsEl.hidden = true;
@@ -1712,6 +1822,15 @@
       return;
     }
     hitsEl.hidden = false;
+    if (compact) {
+      var summaryDesc = metaDesc || ("已命中 " + evidenceList.length + " 条原文");
+      hitsEl.innerHTML =
+        '<div class="hits-inline-summary">' +
+          '<span class="hits-inline-text">' + esc(summaryDesc) + '</span>' +
+          '<button type="button" class="text-btn act-open-drawer">查看原文 ›</button>' +
+        '</div>';
+      return;
+    }
     var showCount = Math.min(limit || 3, evidenceList.length);
     var cards = [];
     for (var i = 0; i < showCount; i++) {
@@ -1721,27 +1840,12 @@
       var modShort = (it.mod || "").split("：")[0];
       var secShort = it.sec || it.title || "";
       var loc = modShort + (secShort ? (" · " + secShort.slice(0, 32)) : "");
-      var semTxt = ev.semPct ? ('<span class="hit-score">语义 ' + ev.semPct + '%</span>') : "";
-      if (compact) {
-        // 问模型时：主区只列紧凑来源行，原文全文在右侧证据栏，点击定位（仅 1–9 标注 Alt+数字）
-        var rowTitle = (it.title || it.sec || it.text || "").replace(/\s+/g, " ").slice(0, 46);
-        var tipText = "定位到第 " + num + " 条命中原文";
-        cards.push(
-          '<button type="button" class="src-row" data-ev-num="' + num + '" title="' + esc(tipText) + '">' +
-            '<span class="src-num">' + num + '</span>' +
-            '<span class="src-title">' + esc(rowTitle) + '</span>' +
-            '<span class="src-loc">' + esc(modShort) + '</span>' +
-          '</button>'
-        );
-        continue;
-      }
       cards.push(
         '<div class="hit-card">' +
           '<div class="hit-card-head">' +
             '<div class="hit-meta">' +
               '<span class="hit-badge">' + num + '</span>' +
               '<span class="hit-loc" title="' + esc(loc) + '">' + esc(loc) + '</span>' +
-              semTxt +
             '</div>' +
             '<div class="hit-actions">' +
               '<button type="button" class="inline-btn" data-copy-id="' + esc(it.id) + '">' + ico("copy") + '<span>复制</span></button>' +
@@ -1766,7 +1870,7 @@
         '</div>' +
         moreBtn +
       '</div>' +
-      '<div class="hit-preview-list' + (compact ? " compact" : "") + '">' + cards.join("") + '</div>';
+      '<div class="hit-preview-list">' + cards.join("") + '</div>';
   }
 
   // 对 renderMarkdownSafe 输出的 DOM 进行前端增强：代码块一键复制栏 + 上标角标 + 流式光标
@@ -2220,7 +2324,7 @@
         turnMaxEvNum = subRag.evidence.length;
         turnEl._evidenceSnapshot = { packId: turnPackId, evidence: subRag.evidence, meta: subMeta, terms: terms };
         renderInlineHits(hitsEl, subRag.evidence, terms, 5, subMeta, true);
-        renderEvidencePanel(subRag.evidence, subMeta, terms, turnEl);
+        renderEvidencePanel(subRag.evidence, subMeta, terms, turnEl, { collapsed: true });
         if (subRag.evidence.length) setDrawerOpen(true);
 
         armSlowWatcher();
@@ -2292,6 +2396,10 @@
       if (mySeq !== activeRunSeq || runCtrl.signal.aborted) return;
       isGenerating = false;
       scheduleRender(done.text || "（未返回内容）", true);
+      if ((done.text || "").length > 320 && activeEvidenceOwner === turnEl && !evidenceUserToggled) {
+        setAllEvidenceCollapsed(true);
+        evidenceUserToggled = false;
+      }
       var ragTags = "";
       if (msgs && msgs._truncated) ragTags += "（问题过长已压缩）";
       if (done.finishReason === "length") ragTags += "（已达长度上限，内容可能未完）";
@@ -2331,6 +2439,36 @@
 
   // 输入与发送事件（兼容中文输入法组词 Enter 防误发送；上箭头调出上一题，下箭头回到草稿）
   sendBtn.addEventListener("click", function () { sendMessage(); });
+  promptInput.addEventListener("focus", function () {
+    if (composerCard && composerCard.classList) composerCard.classList.add("input-focused");
+  });
+  promptInput.addEventListener("blur", function () {
+    if (composerCard && composerCard.classList) composerCard.classList.remove("input-focused");
+  });
+  if (messageList && messageList.addEventListener) {
+    messageList.addEventListener("mouseover", function (e) {
+      var cite = e.target && e.target.closest ? e.target.closest(".ai-cite[data-ev-num]") : null;
+      if (!cite) return;
+      var ownerTurn = cite.closest ? cite.closest(".turn-block") : null;
+      highlightCiteEvidence(parseInt(cite.getAttribute("data-ev-num"), 10), ownerTurn);
+    });
+    messageList.addEventListener("mouseout", function (e) {
+      var cite = e.target && e.target.closest ? e.target.closest(".ai-cite[data-ev-num]") : null;
+      if (!cite) return;
+      clearCiteHoverHighlights();
+    });
+    messageList.addEventListener("focusin", function (e) {
+      var cite = e.target && e.target.closest ? e.target.closest(".ai-cite[data-ev-num]") : null;
+      if (!cite) return;
+      var ownerTurn = cite.closest ? cite.closest(".turn-block") : null;
+      highlightCiteEvidence(parseInt(cite.getAttribute("data-ev-num"), 10), ownerTurn);
+    });
+    messageList.addEventListener("focusout", function (e) {
+      var cite = e.target && e.target.closest ? e.target.closest(".ai-cite[data-ev-num]") : null;
+      if (!cite) return;
+      clearCiteHoverHighlights();
+    });
+  }
   promptInput.addEventListener("compositionstart", function () { isImeComposing = true; });
   promptInput.addEventListener("compositionend", function () { isImeComposing = false; });
   promptInput.addEventListener("input", function () {

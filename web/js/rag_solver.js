@@ -1453,6 +1453,27 @@
       }
 
       var lines = src.split("\n");
+      // 预处理：把孤悬在独立一行的 [证据k] 拼接到前一个非空行末尾，避免数字角标挂在段落左侧
+      var mergedLines = [];
+      for (var li = 0; li < lines.length; li++) {
+        var curLn = lines[li];
+        var curTr = curLn.trim();
+        if (curTr && /^(?:\[证据\d+\][\s,，、]*)+$/.test(curTr) && mergedLines.length > 0) {
+          var prevIdx = mergedLines.length - 1;
+          while (prevIdx >= 0 && !mergedLines[prevIdx].trim()) prevIdx--;
+          if (prevIdx >= 0) {
+            var prevTr = mergedLines[prevIdx].trim();
+            var isBlockBoundary = /^\u0000CODE\d+\u0000$/.test(prevTr) || /^\|?[\s:-]+\|[\s|:-]*$/.test(prevTr);
+            if (!isBlockBoundary) {
+              mergedLines[prevIdx] = mergedLines[prevIdx].replace(/\s+$/, "") + " " + curTr;
+              continue;
+            }
+          }
+        }
+        mergedLines.push(curLn);
+      }
+      lines = mergedLines;
+
       var out = [];
       var inUl = false;
       var inOl = false;
@@ -1519,6 +1540,24 @@
           continue;
         }
         closeLists();
+        // 【结论】独立段落渲染为浅色底纹摘要卡片（保留 ai-verdict 类名）
+        var concMatch = trimmed.match(/^(?:\*\*)?【结论】[：:\s]*([\s\S]+)$/);
+        if (concMatch) {
+          var concText = concMatch[1].trim().replace(/\*\*\s*$/, "").trim();
+          var concTailCites = "";
+          var trailMatch = concText.match(/^(.*?)\*\*((?:\s*\[证据\d+\])+)$/);
+          if (trailMatch) {
+            concText = trailMatch[1].trim();
+            concTailCites = " " + trailMatch[2].trim();
+          }
+          out.push(
+            '<div class="ai-conclusion-card ai-verdict">' +
+              '<span class="ai-conclusion-tag">结论</span>' +
+              '<div class="ai-conclusion-body">' + renderInline(concText + concTailCites) + '</div>' +
+            '</div>'
+          );
+          continue;
+        }
         out.push('<p class="md-p">' + renderInline(trimmed) + "</p>");
       }
       closeLists();
