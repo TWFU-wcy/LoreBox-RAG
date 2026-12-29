@@ -1618,7 +1618,7 @@ mark.kw-hit {
   50%, 100% { opacity: 0; }
 }
 
-/* 窄屏适配 */
+/* 窄屏适配：防止顶栏裁切与拥挤 */
 @media (max-width: 960px) {
   .side-drawer {
     position: fixed;
@@ -1635,6 +1635,73 @@ mark.kw-hit {
   .brand-sub {
     display: none;
   }
+  .topbar {
+    gap: 8px;
+    padding: 0 12px;
+  }
+  .topbar-left,
+  .topbar-right {
+    gap: 8px;
+  }
+  .cselect--pack .cselect-trigger {
+    max-width: 150px;
+  }
+}
+
+@media (max-width: 720px) {
+  .topbar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 44px;
+    padding: 6px 10px;
+    gap: 6px;
+  }
+  .topbar-left {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .topbar-right {
+    flex: 0 0 auto;
+    gap: 6px;
+  }
+  .status-item .status-text {
+    display: none;
+  }
+  .status-item {
+    padding: 0 2px;
+  }
+  .topbar-link-btn {
+    padding: 0 6px;
+    font-size: 12px;
+  }
+  .cselect--pack .cselect-trigger {
+    max-width: 130px;
+  }
+}
+
+/* 原文截断展开按钮与警告状态点 */
+.ev-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--accent);
+  border-radius: 4px;
+  vertical-align: baseline;
+}
+
+.ev-expand-btn:hover {
+  background: var(--accent-soft);
+  text-decoration: underline;
+}
+
+.status-item[data-state="warn"] .status-dot {
+  background: var(--accent);
+}
+
+.status-item[data-state="warn"] .status-text {
+  color: var(--accent);
 }
 
 /* 系统「减少动态效果」时全部关闭 */
