@@ -1197,6 +1197,250 @@ console.log("[ALL 12 LOREBOX TESTS PASSED]");
   }
 
   console.log("[ALL 36 LOREBOX TESTS PASSED]");
+
+  // --- UX & 答案呈现优化回归测试（风格档位、孤立角标、结论卡片、关键答案放大、关于/信息卡、系统主题/大字/历史/降级） ---
+
+  // 37. answer styles (full/exam/brief), orphan [证据k] merge, 【结论】 card, trailing-space code fence
+  {
+    const examMsgs = solver.buildMessages("简述共识", "essay", { evidence: [], isNegated: false }, profile, { answerStyle: "exam" });
+    assert(examMsgs[0].content.includes("考场版") && examMsgs[0].content.includes("严禁故意加错别字"), "exam style prompt injected");
+    const briefMsgs = solver.buildMessages("简述共识", "essay", { evidence: [], isNegated: false }, profile, { answerStyle: "brief" });
+    assert(briefMsgs[0].content.includes("极简版") && briefMsgs[0].content.includes("核心关键词"), "brief style prompt injected");
+    const subExamMsgs = solver.buildSubQuestionMessages("背景", { label: "1.", text: "第一问" }, [], 1, 2, profile, false, { answerStyle: "exam" });
+    assert(subExamMsgs[0].content.includes("考场版"), "exam style forwarded to sub-question prompt");
+
+    const orphanMd = "第一条核心特征说明。\n[证据1]\n\n**【结论】联盟链属于多中心协作。**\n\n```bash   \necho ok\n```";
+    const orphanHtml = solver.renderMarkdownSafe(orphanMd, { maxEvidenceNum: 3 });
+    assert(orphanHtml.includes("第一条核心特征说明。") && orphanHtml.includes('data-ev-num="1"') && !orphanHtml.includes('<p class="md-p"><button type="button" class="ai-cite"'), "orphan [证据1] line must merge into previous paragraph");
+    assert(orphanHtml.includes("ai-conclusion-card") && orphanHtml.includes("ai-verdict"), "conclusion paragraph must render conclusion card with ai-verdict class");
+    assert(orphanHtml.includes("md-code-wrap") && orphanHtml.includes("echo ok"), "code fence with trailing spaces must render properly");
+    console.log("[OK] 37. answer styles, orphan cite merge, conclusion card & code fence spaces");
+  }
+
+  // 38. extractKeyAnswer covers single choice, multi choice, tf (correct/wrong), blank (single/multi)
+  {
+    const parsedSingle = dirtyLex.parseQuestionOptions("下列哪项正确？\nA. 甲说法\nB. 乙说法\nC. 丙说法\nD. 丁说法");
+    const kaSingle = solver.extractKeyAnswer("分析依据 [证据1]。\n**【结论】答案：B**", "choice", "下列哪项正确？", parsedSingle);
+    assert(kaSingle && kaSingle.kind === "choice" && kaSingle.letter === "B" && kaSingle.optionText === "乙说法", `single choice extract failed: ${JSON.stringify(kaSingle)}`);
+    assert(!kaSingle.strippedMd.includes("【结论】"), "single choice strippedMd must remove conclusion line");
+
+    const kaMulti = solver.extractKeyAnswer("分析依据 [证据1]。\n**【结论】答案：D、A、C**", "choice", "以下哪些正确？（多选）", parsedSingle);
+    assert(kaMulti && kaMulti.kind === "multi" && kaMulti.letters === "ACD" && kaMulti.options.length === 3, `multi choice extract failed: ${JSON.stringify(kaMulti)}`);
+
+    const kaTfOk = solver.extractKeyAnswer("核对 [证据1]。\n**【结论】正确**", "tf", "判断对错", null);
+    assert(kaTfOk && kaTfOk.kind === "tf" && kaTfOk.isCorrect === true, "tf correct extract failed");
+
+    const kaTfErr = solver.extractKeyAnswer("核对 [证据1]。\n**【结论】错误｜正确说法：默认端口是 8787**", "tf", "判断对错", null);
+    assert(kaTfErr && kaTfErr.kind === "tf" && kaTfErr.isCorrect === false && kaTfErr.correction.includes("8787"), `tf wrong extract failed: ${JSON.stringify(kaTfErr)}`);
+
+    const kaBlank = solver.extractKeyAnswer("依据 [证据1]。\n**【结论】填写：1. 8787 ｜ 2. UTF-8**", "blank", "端口___编码___", null);
+    assert(kaBlank && kaBlank.kind === "blank" && kaBlank.blanks.length === 2 && kaBlank.blanks[0] === "8787" && kaBlank.blanks[1] === "UTF-8", `blank extract failed: ${JSON.stringify(kaBlank)}`);
+
+    const kaNone = solver.extractKeyAnswer("还在思考分析中...", "choice", "题干", parsedSingle);
+    assert(kaNone === null, "streaming text without conclusion must return null");
+    console.log("[OK] 38. extractKeyAnswer (single/multi/tf/blank & strippedMd)");
+  }
+
+  // 39. web/index.html static contract check
+  {
+    const idxHtml = fs.readFileSync(path.join(BASE, "web", "index.html"), "utf8");
+    const byteLen = Buffer.byteLength(idxHtml, "utf8");
+    assert(byteLen < 15000, `web/index.html must stay <15000 bytes (got ${byteLen})`);
+    assert(!idxHtml.includes("shortcutModal") && !idxHtml.includes("composerHints"), "shortcut modal & hints must be completely removed");
+    assert(!idxHtml.includes("Alt+S") && !idxHtml.includes("Alt+N"), "shortcut hints must not remain in HTML");
+    assert(idxHtml.includes('id="aboutModal"') && idxHtml.includes("https://github.com/TWFU-wcy/LoreBox-RAG") && idxHtml.includes("https://github.com/TWFU-wcy/LoreBox-RAG/issues"), "aboutModal with GitHub & Issues links required");
+    assert(idxHtml.includes("MIT License") && idxHtml.includes("TWFU-wcy") && idxHtml.includes("非商用研究许可"), "aboutModal must list MIT, author and 3B non-commercial notice");
+    assert(idxHtml.includes('id="kbInfoCard"') && idxHtml.includes('id="degradeBanner"') && idxHtml.includes('id="styleSelect"') && idxHtml.includes('id="fontSizeBtn"'), "new UI elements missing in index.html");
+    assert(idxHtml.includes('data-theme-set="system"') && idxHtml.includes('data-theme-set="light"') && idxHtml.includes('data-theme-set="dark"'), "3-state theme buttons required");
+    console.log(`[OK] 39. web/index.html static checks (${byteLen} bytes)`);
+  }
+
+  // 40. app.js VM integration: system theme tracks matchMedia, font size persistence, ArrowUp history, kbInfoCard omits missing fields, degradeBanner shown, pack persistence
+  {
+    const vm = require("vm");
+    const appCode = fs.readFileSync(path.join(BASE, "web", "js", "app.js"), "utf8");
+
+    function makeUxEl(tag) {
+      const attrs = {};
+      const listeners = {};
+      const classes = new Set();
+      const el = {
+        tagName: (tag || "DIV").toUpperCase(),
+        style: {},
+        dataset: {},
+        children: [],
+        options: [],
+        selectedIndex: 0,
+        selectionStart: 0,
+        selectionEnd: 0,
+        _value: "",
+        get value() { return this._value; },
+        set value(v) { this._value = String(v); },
+        textContent: "",
+        innerHTML: "",
+        disabled: false,
+        hidden: false,
+        checked: false,
+        scrollTop: 0,
+        scrollHeight: 0,
+        clientHeight: 100,
+        offsetWidth: 120,
+        offsetParent: {},
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, f) => {
+            if (typeof f === "boolean") { f ? classes.add(c) : classes.delete(c); return f; }
+            if (classes.has(c)) { classes.delete(c); return false; }
+            classes.add(c); return true;
+          },
+          contains: (c) => classes.has(c)
+        },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        dispatchEvent: (ev) => { (listeners[ev.type] || []).forEach((fn) => fn.call(el, ev)); },
+        setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; },
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => attrs[k] || null,
+        removeAttribute: (k) => { delete attrs[k]; },
+        appendChild(ch) {
+          this.children.push(ch);
+          if (this.tagName === "SELECT" && ch.tagName === "OPTION") this.options.push(ch);
+          return ch;
+        },
+        insertAdjacentHTML() {},
+        insertBefore(n) { return n; },
+        querySelector(sel) {
+          if (sel === ".status-text") return (this._statusText = this._statusText || makeUxEl("span"));
+          return makeUxEl("span");
+        },
+        querySelectorAll() { return []; },
+        closest() { return null; },
+        contains() { return false; },
+        focus() {},
+        blur() {},
+        select() {},
+        scrollIntoView() {},
+        scrollTo() {},
+        remove() {},
+        getBoundingClientRect: () => ({ left: 0, right: 120, top: 0, bottom: 32, width: 120, height: 32 }),
+        parentNode: { insertBefore(n) { return n; } }
+      };
+      return el;
+    }
+
+    const storage = {
+      lorebox_disclaimer_version: "1.0",
+      lorebox_prompt_history: JSON.stringify(["第一道历史题", "第二道历史题"])
+    };
+    const mqlListeners = [];
+    const mql = {
+      matches: true,
+      addEventListener: (ev, fn) => { if (ev === "change") mqlListeners.push(fn); }
+    };
+    const els = {};
+    const getEl = (id) => (els[id] = els[id] || makeUxEl(id === "packSelect" || id === "modeSelect" || id === "styleSelect" || id === "moduleSelect" ? "select" : "div"));
+    const docEl = makeUxEl("html");
+    const sandbox = {
+      console,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      requestAnimationFrame: (fn) => { fn(Date.now()); return 1; },
+      cancelAnimationFrame() {},
+      performance: { now: () => Date.now() },
+      URL,
+      AbortController,
+      Event: class { constructor(t) { this.type = t; } },
+      MutationObserver: class { observe() {} disconnect() {} },
+      HTMLSelectElement: { prototype: {} },
+      window: {
+        innerWidth: 1280,
+        innerHeight: 800,
+        matchMedia: () => mql,
+        getSelection: () => "",
+        addEventListener() {}
+      },
+      localStorage: {
+        getItem: (k) => (k in storage ? storage[k] : null),
+        setItem: (k, v) => { storage[k] = String(v); },
+        removeItem: (k) => { delete storage[k]; }
+      },
+      navigator: {},
+      document: {
+        body: makeUxEl("body"),
+        documentElement: docEl,
+        activeElement: null,
+        getElementById: getEl,
+        querySelector: () => makeUxEl("div"),
+        querySelectorAll: () => [],
+        createElement: (tag) => makeUxEl(tag),
+        addEventListener() {}
+      },
+      fetch: async (url) => {
+        if (url.includes("knowledges_index")) {
+          return { ok: true, status: 200, json: async () => ({ schemaVersion: 2, defaultPack: "minimal", packs: [{ id: "minimal", name: "极简库", path: "minimal" }] }) };
+        }
+        if (url.includes("manifest.json")) {
+          return { ok: true, status: 200, json: async () => ({ id: "minimal", name: "极简库", files: { kb: "kb.json" }, stats: { items: 7 } }) };
+        }
+        if (url.includes("kb.json")) {
+          return { ok: true, status: 200, json: async () => ({ modules: [], items: [] }) };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      },
+      createLexicalEngine,
+      createRagSolver: () => ({
+        checkHealth: async () => ({ ok: false, loading: false, model: "", contextWindow: 4096 }),
+        abort() {},
+        renderMarkdownSafe: (s) => s,
+        extractKeyAnswer: () => null
+      }),
+      createNeuralClient: (opts) => ({
+        init: async () => { opts.onStatusChange && opts.onStatusChange("fallback", "词法兜底"); return false; },
+        loadPackVectors: async () => ({ docCount: 0, dim: 512 }),
+        clearVectors: async () => {},
+        isInitializing: () => false,
+        isModelReady: () => false,
+        isReady: () => false,
+        encodeQueryAndScore: async () => null,
+        encodeBatchAndScore: async () => null
+      })
+    };
+    vm.runInNewContext(appCode, sandbox, { filename: "app.js" });
+    await new Promise((r) => setTimeout(r, 35));
+
+    // system theme follows matchMedia
+    assert(docEl.getAttribute("data-theme") === "dark", `system theme must follow dark matchMedia, got ${docEl.getAttribute("data-theme")}`);
+    mql.matches = false;
+    mqlListeners.forEach((fn) => fn({ matches: false }));
+    assert(docEl.getAttribute("data-theme") === "light", "system theme must react when OS switches to light");
+
+    // font size toggle persists
+    els.fontSizeBtn.dispatchEvent({ type: "click" });
+    assert(docEl.getAttribute("data-font-size") === "large" && storage.lorebox_font_size === "large", "font size toggle must set & persist large");
+
+    // ArrowUp / ArrowDown prompt history
+    els.promptInput.value = "";
+    els.promptInput.dispatchEvent({ type: "keydown", key: "ArrowUp", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {} });
+    assert(els.promptInput.value === "第二道历史题", `ArrowUp must recall latest question, got ${els.promptInput.value}`);
+    els.promptInput.dispatchEvent({ type: "keydown", key: "ArrowUp", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {} });
+    assert(els.promptInput.value === "第一道历史题", "second ArrowUp must recall earlier question");
+    els.promptInput.dispatchEvent({ type: "keydown", key: "ArrowDown", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {} });
+    assert(els.promptInput.value === "第二道历史题", "ArrowDown must move forward in history");
+
+    // kbInfoCard displays only present manifest fields (no modules, no desc, no scope)
+    assert(els.kbInfoCard.hidden === false && els.kbInfoCard.innerHTML.includes("极简库") && els.kbInfoCard.innerHTML.includes("7 条"), "kbInfoCard must show name and item count");
+    assert(!els.kbInfoCard.innerHTML.includes("模块") && !els.kbInfoCard.innerHTML.includes("覆盖："), `kbInfoCard must omit missing fields: ${els.kbInfoCard.innerHTML}`);
+
+    // degradeBanner shown when semantic engine degraded on mounted pack
+    assert(els.degradeBanner.hidden === false && els.degradeBannerText.textContent.includes("降级"), `degradeBanner must show on fallback: hidden=${els.degradeBanner.hidden}, text=${els.degradeBannerText.textContent}`);
+
+    // pack persisted
+    assert(storage.lorebox_active_pack === "minimal", `mounted pack must be persisted, got ${storage.lorebox_active_pack}`);
+    console.log("[OK] 40. app.js UX integration (system theme, font size, ArrowUp history, kbInfoCard, degradeBanner, pack persist)");
+  }
+
+  console.log("[ALL 40 LOREBOX TESTS PASSED]");
 })().catch((err) => {
   console.error("[FAIL]", err);
   process.exit(1);
