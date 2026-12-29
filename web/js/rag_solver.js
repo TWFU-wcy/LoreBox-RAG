@@ -57,6 +57,123 @@
       return hasA && hasB;
     }
 
+    function isMultiChoiceQuestion(s) {
+      if (!s || typeof s !== "string") return false;
+      return /多选|多项选择|哪些|不止一项|至少两项|（多选）|\(多选\)|【多选】/.test(s);
+    }
+
+    function extractKeyAnswer(mdText, qType, rawQuestion, parsedOptions) {
+      if (!mdText || (qType !== "choice" && qType !== "tf" && qType !== "blank")) return null;
+      var lines = String(mdText).replace(/\r\n/g, "\n").split("\n");
+      var matchLineIdx = -1;
+      var rawBody = "";
+      for (var i = lines.length - 1; i >= 0; i--) {
+        var tr = lines[i].trim();
+        if (!tr) continue;
+        var m = tr.match(/^(?:\*\*)?【(?:结论|最终答案)】[：:\s]*([\s\S]+)$/);
+        if (m) {
+          matchLineIdx = i;
+          rawBody = m[1].trim().replace(/\*\*\s*$/, "").trim();
+          break;
+        }
+      }
+      if (matchLineIdx === -1 || !rawBody) return null;
+
+      var bodyNoCites = rawBody.replace(/\[证据\d+\]/g, "").replace(/\*\*/g, "").trim();
+      var strippedLines = lines.slice();
+      strippedLines.splice(matchLineIdx, 1);
+      var strippedMd = strippedLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+
+      if (qType === "choice") {
+        var optMap = Object.create(null);
+        var optList = Array.isArray(parsedOptions) ? parsedOptions : (parsedOptions && Array.isArray(parsedOptions.options) ? parsedOptions.options : []);
+        for (var oi = 0; oi < optList.length; oi++) {
+          if (optList[oi] && optList[oi].key) {
+            optMap[String(optList[oi].key).toUpperCase()] = String(optList[oi].text || "").trim();
+          }
+        }
+        // 归一全角字母 A-F，去掉括号备注（如“（错误项）”）
+        var cleaned = bodyNoCites.replace(/[Ａ-Ｆａ-ｆ]/g, function (ch) {
+          return String.fromCharCode(ch.charCodeAt(0) - (ch.charCodeAt(0) >= 0xff41 ? 0xfee0 + 32 : 0xfee0));
+        }).replace(/[（(][^）)]*[）)]/g, " ");
+        var tokenMatch = cleaned.match(/(?:答案|推荐选|应选|选择|选)\s*[：:\s]*([A-Fa-f](?:[\s,，、/与和及]*[A-Fa-f])*)/);
+        var candStr = tokenMatch ? tokenMatch[1] : "";
+        if (!candStr) {
+          var bareMatch = cleaned.trim().match(/^([A-Fa-f](?:[\s,，、/]*[A-Fa-f])*)$/);
+          if (bareMatch) candStr = bareMatch[1];
+        }
+        if (!candStr) return null;
+        var rawLetters = candStr.toUpperCase().match(/[A-F]/g) || [];
+        var seen = Object.create(null);
+        var letters = [];
+        for (var li = 0; li < rawLetters.length; li++) {
+          if (!seen[rawLetters[li]]) {
+            seen[rawLetters[li]] = 1;
+            letters.push(rawLetters[li]);
+          }
+        }
+        if (!letters.length) return null;
+        letters.sort();
+        if (letters.length > 1 || isMultiChoiceQuestion(rawQuestion)) {
+          return {
+            kind: "multi",
+            letters: letters.join(""),
+            options: letters.map(function (k) { return { key: k, text: optMap[k] || "" }; }),
+            strippedMd: strippedMd
+          };
+        }
+        return {
+          kind: "choice",
+          letter: letters[0],
+          optionText: optMap[letters[0]] || "",
+          strippedMd: strippedMd
+        };
+      }
+
+      if (qType === "tf") {
+        var tfMatch = bodyNoCites.match(/^(?:答案[：:\s]*)?(正确|不对|错误|错|对|√|×|true|false)(?:[｜|，,；;。:\s]+(.*))?$/i);
+        if (!tfMatch) return null;
+        var tok = tfMatch[1].toLowerCase();
+        var isCorrect = (tok === "正确" || tok === "对" || tok === "√" || tok === "true");
+        var rest = String(tfMatch[2] || "").trim();
+        rest = rest.replace(/^(?:正确说法|正确答案|应为|改为|实际是|其实是)[：:\s]*/, "").trim();
+        return {
+          kind: "tf",
+          isCorrect: isCorrect,
+          correction: isCorrect ? "" : rest,
+          strippedMd: strippedMd
+        };
+      }
+
+      if (qType === "blank") {
+        var bk = bodyNoCites.replace(/^(?:填写|答案|应填)[：:\s]*/, "").trim();
+        if (!bk) return null;
+        var items = [];
+        if (/[｜|]/.test(bk)) {
+          items = bk.split(/[｜|]+/);
+        } else if (/[；;]/.test(bk)) {
+          items = bk.split(/[；;]+/);
+        } else if (/(?:^|\s)(?:[（(]\d+[）)]|[①②③④⑤⑥⑦⑧⑨⑩]|\d+[\.、．])\s*/.test(bk)) {
+          items = bk.split(/(?:^|\s)(?:[（(]\d+[）)]|[①②③④⑤⑥⑦⑧⑨⑩]|\d+[\.、．])\s*/);
+        } else {
+          items = [bk];
+        }
+        var blanks = [];
+        for (var bi = 0; bi < items.length; bi++) {
+          var v = items[bi].trim().replace(/^(?:[（(]\d+[）)]|[①②③④⑤⑥⑦⑧⑨⑩]|\d+[\.、．])\s*/, "").trim();
+          if (v) blanks.push(v);
+        }
+        if (!blanks.length) return null;
+        return {
+          kind: "blank",
+          blanks: blanks,
+          strippedMd: strippedMd
+        };
+      }
+
+      return null;
+    }
+
     function parseEssaySubQuestions(raw) {
       var src = String(raw || "").replace(/\r\n/g, "\n").trim();
       if (!src || src.length < 16 || isChoiceLike(src)) return null;
@@ -809,11 +926,15 @@
 
       if (qType === "choice") {
         var extraChoice = prof.choiceHint ? ("，" + prof.choiceHint) : "";
-        sysLines.push("输出格式：先用 2~4 行简洁分析（计算题先写公式再代入数字；概念/空题干题逐项简判 A/B/C/D 对错并标注 `[证据k]`" + extraChoice + "）。最后一行单独输出 `**【结论】推荐选 X**`（若选错误项写 `**【结论】推荐选 X（错误项）**`；多选写全部字母）。");
+        if (isMultiChoiceQuestion(rawQuestion)) {
+          sysLines.push("输出格式：先用 2~4 行简洁分析，逐项简判 A/B/C/D 对错并标注 `[证据k]`" + extraChoice + "。最后一行必须单独输出 `**【结论】答案：ACD**`（将所有正确选项的大写字母按字母序连排，不加空格或顿号）。");
+        } else {
+          sysLines.push("输出格式：先用 2~4 行简洁分析（计算题先写公式再代入数字；概念/空题干题逐项简判 A/B/C/D 对错并标注 `[证据k]`" + extraChoice + "）。最后一行必须单独输出 `**【结论】答案：X**`（X 为单个大写字母，如 B；选错误项也只写字母或括号注明）。");
+        }
       } else if (qType === "tf") {
-        sysLines.push("输出格式：先用 1~2 行列出依据 `[证据k]` 核对关键数字与正反极性，最后一行单独输出 `**【结论】正确**` 或 `**【结论】错误**`。");
+        sysLines.push("输出格式：先用 1~2 行列出依据 `[证据k]` 核对关键数字与正反极性，最后一行必须单独输出 `**【结论】正确**` 或 `**【结论】错误｜正确说法：<一句话正确表述>**`。");
       } else if (qType === "blank") {
-        sysLines.push("输出格式：先用 1 行说明依据 `[证据k]`，最后一行单独输出 `**【结论】填写：<答案>**`。");
+        sysLines.push("输出格式：先用 1 行说明依据 `[证据k]`，最后一行必须单独输出 `**【结论】填写：1. <第1空答案> ｜ 2. <第2空答案>**`（单空直接写 `**【结论】填写：<答案>**`）。");
       } else if (qType === "error") {
         sysLines.push("输出格式：第一行 `**【结论】<一句话根因>**`，随后列出「排查与修复步骤」与「防复发要点」，引用 `[证据k]`。");
       } else if (qType === "essay") {
@@ -1602,6 +1723,8 @@
     return {
       ANSWER_STYLE_LABELS: ANSWER_STYLE_LABELS,
       resolveAnswerStyle: resolveAnswerStyle,
+      isMultiChoiceQuestion: isMultiChoiceQuestion,
+      extractKeyAnswer: extractKeyAnswer,
       parseEssaySubQuestions: parseEssaySubQuestions,
       detectQuestionType: detectQuestionType,
       collectRagEvidence: collectRagEvidence,

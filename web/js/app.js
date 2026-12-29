@@ -2027,12 +2027,75 @@
     }
   }
 
+  function renderKeyAnswerCard(keyAns) {
+    if (!keyAns) return "";
+    if (keyAns.kind === "choice") {
+      return (
+        '<div class="key-answer-card ka-choice">' +
+          '<span class="ka-letter">' + esc(keyAns.letter) + '</span>' +
+          (keyAns.optionText ? ('<span class="ka-option-text">' + esc(keyAns.optionText) + '</span>') : "") +
+        '</div>'
+      );
+    }
+    if (keyAns.kind === "multi") {
+      var optRows = [];
+      if (Array.isArray(keyAns.options)) {
+        for (var i = 0; i < keyAns.options.length; i++) {
+          var op = keyAns.options[i];
+          if (op && op.text) {
+            optRows.push('<div class="ka-multi-item"><b>' + esc(op.key) + '</b><span>' + esc(op.text) + '</span></div>');
+          }
+        }
+      }
+      return (
+        '<div class="key-answer-card ka-multi">' +
+          '<div class="ka-choice-row">' +
+            '<span class="ka-letter ka-letter-multi">' + esc(keyAns.letters) + '</span>' +
+            '<span class="ka-kind-tag">多选</span>' +
+          '</div>' +
+          (optRows.length ? ('<div class="ka-multi-list">' + optRows.join("") + '</div>') : "") +
+        '</div>'
+      );
+    }
+    if (keyAns.kind === "tf") {
+      return (
+        '<div class="key-answer-card ka-tf ' + (keyAns.isCorrect ? "is-ok" : "is-err") + '">' +
+          '<div class="ka-tf-row">' +
+            '<span class="ka-tf-verdict">' + (keyAns.isCorrect ? "√ 正确" : "× 错误") + '</span>' +
+          '</div>' +
+          (!keyAns.isCorrect && keyAns.correction
+            ? ('<div class="ka-tf-correction">正确说法：' + esc(keyAns.correction) + '</div>')
+            : "") +
+        '</div>'
+      );
+    }
+    if (keyAns.kind === "blank" && Array.isArray(keyAns.blanks)) {
+      var bRows = [];
+      for (var bi = 0; bi < keyAns.blanks.length; bi++) {
+        bRows.push(
+          '<div class="ka-blank-row">' +
+            '<span class="ka-blank-idx">' + (bi + 1) + '</span>' +
+            '<span class="ka-blank-val">' + esc(keyAns.blanks[bi]) + '</span>' +
+          '</div>'
+        );
+      }
+      return '<div class="key-answer-card ka-blank"><div class="ka-blank-list">' + bRows.join("") + '</div></div>';
+    }
+    return "";
+  }
+
   function renderAnswerHtml(mdText, maxEvNum, streaming, turnState) {
-    var html = solver.renderMarkdownSafe(mdText, { maxEvidenceNum: maxEvNum });
+    var keyAns = null;
+    if (turnState && typeof solver.extractKeyAnswer === "function" &&
+        (turnState.qType === "choice" || turnState.qType === "tf" || turnState.qType === "blank")) {
+      keyAns = solver.extractKeyAnswer(mdText, turnState.qType, turnState.raw, turnState.parsedOptions);
+    }
+    var bodyMd = keyAns ? keyAns.strippedMd : mdText;
+    var bodyHtml = bodyMd ? solver.renderMarkdownSafe(bodyMd, { maxEvidenceNum: maxEvNum }) : "";
     var tmp = document.createElement("div");
-    tmp.innerHTML = html;
+    tmp.innerHTML = bodyHtml;
     enhanceRenderedBody(tmp, streaming);
-    return tmp.innerHTML;
+    return (keyAns ? renderKeyAnswerCard(keyAns) : "") + tmp.innerHTML;
   }
 
   function upsertTurnVersion(turnState, style, text, meta) {
@@ -2366,6 +2429,7 @@
     var turnState = {
       raw: raw,
       qType: "qa",
+      parsedOptions: lexicalEngine ? lexicalEngine.parseQuestionOptions(raw) : null,
       ragRes: null,
       profile: currentProfile,
       isStepByStep: false,

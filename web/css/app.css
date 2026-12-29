@@ -741,6 +741,145 @@ button {
   line-height: 1.7;
 }
 
+/* 关键答案放大呈现卡片（单选 / 多选 / 判断 / 填空） */
+.key-answer-card {
+  margin: 2px 0 14px;
+  padding: 12px 16px;
+  background: var(--conclusion-bg);
+  border: 1px solid var(--conclusion-border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-ctl);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ka-choice {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ka-choice-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.ka-letter {
+  font-family: var(--font-mono);
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--accent);
+  letter-spacing: 0.02em;
+}
+
+.ka-letter-multi {
+  letter-spacing: 0.1em;
+}
+
+.ka-kind-tag {
+  font-size: 11px;
+  color: var(--text-3);
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: var(--hover);
+}
+
+.ka-option-text {
+  font-size: 13.5px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.ka-multi-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.ka-multi-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.ka-multi-item b {
+  font-family: var(--font-mono);
+  color: var(--accent);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.key-answer-card.ka-tf.is-ok {
+  border-left-color: var(--ok);
+}
+
+.key-answer-card.ka-tf.is-err {
+  border-left-color: var(--err);
+}
+
+.ka-tf-verdict {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.key-answer-card.ka-tf.is-ok .ka-tf-verdict {
+  color: var(--ok);
+}
+
+.key-answer-card.ka-tf.is-err .ka-tf-verdict {
+  color: var(--err);
+}
+
+.ka-tf-correction {
+  font-size: 13.5px;
+  color: var(--text);
+  line-height: 1.6;
+}
+
+.ka-blank-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ka-blank-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.ka-blank-idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ka-blank-val {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--text);
+  word-break: break-word;
+}
+
 /* 答案版本切换与并排对比 */
 .version-bar {
   display: flex;
