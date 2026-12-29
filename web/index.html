@@ -6,7 +6,7 @@
 <meta name="color-scheme" content="light dark">
 <title>知匣 LoreBox RAG · 本地离线知识库工作台</title>
 <script>(function(){var next="light";try{var t=localStorage.getItem("lorebox_theme");if(t==="dark")next="dark";}catch(e){}document.documentElement.setAttribute("data-theme",next);document.documentElement.style.colorScheme=next;document.documentElement.style.backgroundColor=next==="dark"?"#111111":"#fafaf9";})();</script>
-<link rel="stylesheet" href="./css/app.css?v=8">
+<link rel="stylesheet" href="./css/app.css?v=9">
 </head>
 <body>
 <div class="app-shell">
@@ -39,24 +39,21 @@
         <span class="status-text">加载语义引擎</span>
       </div>
       <span class="topbar-sep" aria-hidden="true"></span>
-      <button type="button" id="drawerToggleBtn" class="topbar-btn" title="展开或收起右侧证据栏 (Ctrl+B)" aria-label="切换右侧证据栏">
+      <button type="button" id="drawerToggleBtn" class="topbar-btn" title="展开或收起右侧证据栏" aria-label="切换右侧证据栏">
         <svg class="ico"><use href="#ico-sidebar"></use></svg>
         <span>证据栏</span>
       </button>
       <div class="theme-switch" role="group" aria-label="界面主题">
-        <button type="button" class="theme-opt" data-theme-set="light" title="切换为浅色主题 (Alt+T)">
+        <button type="button" class="theme-opt" data-theme-set="light" title="切换为浅色主题">
           <svg class="ico"><use href="#ico-sun"></use></svg>
           <span>浅色</span>
         </button>
-        <button type="button" class="theme-opt" data-theme-set="dark" title="切换为深色主题 (Alt+T)">
+        <button type="button" class="theme-opt" data-theme-set="dark" title="切换为深色主题">
           <svg class="ico"><use href="#ico-moon"></use></svg>
           <span>深色</span>
         </button>
       </div>
       <button type="button" id="disclaimerBtn" class="topbar-link-btn" title="查看使用声明">使用声明</button>
-      <button type="button" id="shortcutBtn" class="ghost-icon-btn" title="键盘快捷键说明" aria-label="快捷键说明">
-        <svg class="ico"><use href="#ico-keyboard"></use></svg>
-      </button>
     </div>
   </header>
 
@@ -99,8 +96,8 @@
             <div class="composer-toolbar">
               <div class="toolbar-left">
                 <div class="mode-toggle" role="group" aria-label="工作模式">
-                  <button type="button" id="workModeQaBtn" class="mode-toggle-btn active" title="先命中原文，再由本地模型结合原文作答 (Alt+S 切换)">问模型</button>
-                  <button type="button" id="workModeSearchBtn" class="mode-toggle-btn" title="不调用模型，毫秒级直接检索知识库原文 (Alt+S 切换)">只搜原文</button>
+                  <button type="button" id="workModeQaBtn" class="mode-toggle-btn active" title="先命中原文，再由本地模型结合原文作答">问模型</button>
+                  <button type="button" id="workModeSearchBtn" class="mode-toggle-btn" title="不调用模型，毫秒级直接检索知识库原文">只搜原文</button>
                 </div>
                 <select id="modeSelect" class="mini-select" title="回答方式：自动识别会根据提问内容自动匹配通用问答、选项辨析、报错排错或分点长问">
                   <option value="auto">模式：自动识别</option>
@@ -112,29 +109,22 @@
                   <option value="essay">分点长问</option>
                 </select>
                 <button type="button" id="retrievalModeBtn" class="tool-btn active" title="开启时融合词法精确匹配与本地 BGE 语义向量重排；关闭时仅用词法匹配，速度更快">混合语义</button>
-                <button type="button" id="clearChatBtn" class="tool-btn" title="清空当前会话并开启新对话 (Alt+N)">
+                <button type="button" id="clearChatBtn" class="tool-btn" title="清空当前会话并开启新对话">
                   <svg class="ico"><use href="#ico-plus"></use></svg>
                   <span>新对话</span>
                 </button>
               </div>
               <div class="toolbar-right">
-                <button type="button" id="stopBtn" class="btn-stop" hidden title="停止当前生成 (Esc)">
+                <button type="button" id="stopBtn" class="btn-stop" hidden title="停止当前生成">
                   <svg class="ico"><use href="#ico-stop"></use></svg>
                   <span>停止</span>
                 </button>
-                <button type="button" id="sendBtn" class="btn-send" title="发送 (Enter)">
+                <button type="button" id="sendBtn" class="btn-send" title="发送">
                   <svg class="ico"><use href="#ico-send"></use></svg>
                   <span id="sendBtnText">发送</span>
                 </button>
               </div>
             </div>
-          </div>
-
-          <div class="composer-hints" id="composerHints">
-            <span><kbd>Enter</kbd> 发送</span>
-            <span><kbd>Shift</kbd>+<kbd>Enter</kbd> 换行</span>
-            <span><kbd>/</kbd> 聚焦到输入框</span>
-            <span><kbd>Alt</kbd>+<kbd>S</kbd> 只搜原文</span>
           </div>
         </div>
       </footer>
@@ -154,7 +144,7 @@
             <span id="kbCountBadge" class="tab-count">0</span>
           </button>
         </div>
-        <button type="button" id="drawerCloseBtn" class="ghost-icon-btn" title="收起证据栏 (Ctrl+B)" aria-label="收起证据栏">
+        <button type="button" id="drawerCloseBtn" class="ghost-icon-btn" title="收起证据栏" aria-label="收起证据栏">
           <svg class="ico"><use href="#ico-close"></use></svg>
         </button>
       </div>
@@ -166,7 +156,7 @@
         </div>
         <div id="evMetaBar" class="drawer-meta" hidden></div>
         <div id="evList" class="drawer-list">
-          <div class="empty-hint">提问或输入关键词后，命中的原文会优先显示在这里。按 <kbd>J</kbd>/<kbd>K</kbd> 切换条目，<kbd>C</kbd> 复制。</div>
+          <div class="empty-hint">提问或输入关键词后，命中的原文会显示在这里。</div>
         </div>
       </div>
 
@@ -182,30 +172,6 @@
         <div id="browseList" class="drawer-list"></div>
       </div>
     </aside>
-  </div>
-</div>
-
-<div id="shortcutModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="shortcutModalTitle">
-  <div class="modal-panel">
-    <div class="modal-head">
-      <h2 id="shortcutModalTitle" class="modal-title">键盘快捷键</h2>
-      <button type="button" id="shortcutCloseBtn" class="ghost-icon-btn" aria-label="关闭">
-        <svg class="ico"><use href="#ico-close"></use></svg>
-      </button>
-    </div>
-    <div class="shortcut-list">
-      <div class="shortcut-row"><span>聚焦到输入框</span><span><kbd>/</kbd> 或 <kbd>Ctrl</kbd>+<kbd>K</kbd></span></div>
-      <div class="shortcut-row"><span>发送提问 / 检索原文</span><span><kbd>Enter</kbd></span></div>
-      <div class="shortcut-row"><span>输入框换行</span><span><kbd>Shift</kbd>+<kbd>Enter</kbd></span></div>
-      <div class="shortcut-row"><span>切换「问模型 / 只搜原文」</span><span><kbd>Alt</kbd>+<kbd>S</kbd></span></div>
-      <div class="shortcut-row"><span>展开 / 收起右侧证据栏</span><span><kbd>Ctrl</kbd>+<kbd>B</kbd></span></div>
-      <div class="shortcut-row"><span>定位第 1–9 条命中原文</span><span><kbd>Alt</kbd>+<kbd>1</kbd>…<kbd>9</kbd></span></div>
-      <div class="shortcut-row"><span>证据栏上下切换条目</span><span><kbd>J</kbd> / <kbd>K</kbd></span></div>
-      <div class="shortcut-row"><span>复制当前选中原文</span><span><kbd>C</kbd></span></div>
-      <div class="shortcut-row"><span>开启新对话</span><span><kbd>Alt</kbd>+<kbd>N</kbd></span></div>
-      <div class="shortcut-row"><span>切换深色 / 浅色主题</span><span><kbd>Alt</kbd>+<kbd>T</kbd></span></div>
-      <div class="shortcut-row"><span>停止生成 / 关闭弹窗</span><span><kbd>Esc</kbd></span></div>
-    </div>
   </div>
 </div>
 
@@ -238,6 +204,6 @@
 <script src="./js/lexical_engine.js?v=2"></script>
 <script src="./js/neural_client.js?v=2"></script>
 <script src="./js/rag_solver.js?v=11"></script>
-<script src="./js/app.js?v=12"></script>
+<script src="./js/app.js?v=13"></script>
 </body>
 </html>

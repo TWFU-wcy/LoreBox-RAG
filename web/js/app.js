@@ -11,7 +11,6 @@
       '<symbol id="ico-sidebar" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></symbol>' +
       '<symbol id="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></symbol>' +
       '<symbol id="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></symbol>' +
-      '<symbol id="ico-keyboard" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8"/></symbol>' +
       '<symbol id="ico-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>' +
       '<symbol id="ico-send" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></symbol>' +
       '<symbol id="ico-stop" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>' +
@@ -47,9 +46,6 @@
   var disclaimerGateFooter = document.getElementById("disclaimerGateFooter");
   var disclaimerCheckbox = document.getElementById("disclaimerCheckbox");
   var disclaimerConfirmBtn = document.getElementById("disclaimerConfirmBtn");
-  var shortcutBtn = document.getElementById("shortcutBtn");
-  var shortcutModal = document.getElementById("shortcutModal");
-  var shortcutCloseBtn = document.getElementById("shortcutCloseBtn");
 
   var chatScroll = document.getElementById("chatScroll");
   var scrollBottomBtn = document.getElementById("scrollBottomBtn");
@@ -426,7 +422,7 @@
     if (searchOnly) {
       sendBtnText.textContent = "搜原文";
       if (sendIcoUse) sendIcoUse.setAttribute("href", "#ico-search");
-      promptInput.placeholder = "输入关键词直接检索原文（Enter 检索，/ 聚焦到输入框）…";
+      promptInput.placeholder = "输入关键词直接检索原文…";
       modeBanner.hidden = false;
       if (!llmOnline) {
         if (!lexicalEngine) {
@@ -446,7 +442,7 @@
     } else {
       sendBtnText.textContent = "发送";
       if (sendIcoUse) sendIcoUse.setAttribute("href", "#ico-send");
-      promptInput.placeholder = "输入问题、报错日志或课程练习（Enter 发送，Shift+Enter 换行，/ 聚焦到输入框）…";
+      promptInput.placeholder = "输入问题、报错日志或关键词…";
       modeBanner.hidden = true;
     }
   }
@@ -613,7 +609,7 @@
     });
   }
 
-  // 快捷键浮层（带背景 inert 锁定与焦点还原，防止弹窗打开时快捷键泄漏至背景）
+  // 弹窗焦点查询
   function getModalFocusables(modalEl) {
     if (!modalEl) return [];
     var nodes = modalEl.querySelectorAll("button, input, a[href], [tabindex]:not([tabindex='-1'])");
@@ -625,24 +621,6 @@
     }
     return list;
   }
-
-  function toggleShortcutModal(force) {
-    if (!disclaimerAccepted) return;
-    var shouldOpen = typeof force === "boolean" ? force : shortcutModal.hidden;
-    shortcutModal.hidden = !shouldOpen;
-    setBackgroundInert(shouldOpen);
-    if (shouldOpen) {
-      shortcutCloseBtn.focus();
-    } else if (shortcutBtn) {
-      shortcutBtn.focus();
-    }
-  }
-
-  shortcutBtn.addEventListener("click", function () { toggleShortcutModal(); });
-  shortcutCloseBtn.addEventListener("click", function () { toggleShortcutModal(false); });
-  shortcutModal.addEventListener("click", function (e) {
-    if (e.target === shortcutModal) toggleShortcutModal(false);
-  });
 
   // 工具栏开关
   retrievalModeBtn.addEventListener("click", function () {
@@ -1109,7 +1087,7 @@
       evMetaBar.hidden = true;
       evMetaBar.textContent = "";
       evList.innerHTML = '<div class="empty-hint">' +
-        (metaText ? esc(metaText) : '提问或输入关键词后，命中的原文会显示在这里。按 <kbd>J</kbd>/<kbd>K</kbd> 切换条目，<kbd>C</kbd> 复制。') +
+        (metaText ? esc(metaText) : '提问或输入关键词后，命中的原文会显示在这里。') +
         '</div>';
       return;
     }
@@ -1461,9 +1439,7 @@
       if (compact) {
         // 问模型时：主区只列紧凑来源行，原文全文在右侧证据栏，点击定位（仅 1–9 标注 Alt+数字）
         var rowTitle = (it.title || it.sec || it.text || "").replace(/\s+/g, " ").slice(0, 46);
-        var tipText = (num >= 1 && num <= 9)
-          ? ("定位到第 " + num + " 条命中原文 (Alt+" + num + ")")
-          : ("定位到第 " + num + " 条命中原文");
+        var tipText = "定位到第 " + num + " 条命中原文";
         cards.push(
           '<button type="button" class="src-row" data-ev-num="' + num + '" title="' + esc(tipText) + '">' +
             '<span class="src-num">' + num + '</span>' +
@@ -1702,7 +1678,7 @@
     optsSend = optsSend || {};
     if (!disclaimerAccepted || isMountingPack) return;
     if (isGenerating && !optsSend.allowCancel) {
-      var busyMsg = "正在生成当前回答，请等待完成或先按 Esc / 点击「停止」后再发送。";
+      var busyMsg = "正在生成当前回答，请等待完成或先点击「停止」后再发送。";
       if (activeTurnMetaEl && activeTurnMetaEl.textContent.indexOf("请等待完成") === -1) {
         activeTurnMetaEl.textContent += " · " + busyMsg;
       } else {
@@ -2079,18 +2055,10 @@
     }
   });
 
-  // 全程键盘快捷键系统
-  function isTypingTarget(el) {
-    if (!el) return false;
-    var tag = el.tagName;
-    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
-  }
-
+  // 全局键盘处理：仅保留弹窗焦点锁定与 Esc 关闭弹窗/下拉菜单，已移除全部全局快捷键
   document.addEventListener("keydown", function (e) {
     var key = e.key;
-    var low = key.toLowerCase();
 
-    // 使用声明弹窗打开时：锁定 Tab 焦点在弹窗内，且首次必选时禁止 Esc 关闭
     if (disclaimerModal && !disclaimerModal.hidden) {
       if (key === "Tab") {
         var focusables = getDisclaimerFocusables();
@@ -2121,147 +2089,15 @@
         e.preventDefault();
         if (!disclaimerMandatory) {
           closeDisclaimerModal();
-        } else if (isGenerating) {
-          cancelActiveRun("已停止生成");
         }
         return;
       }
       return;
     }
 
-    // 快捷键弹窗打开时：锁定 Tab 焦点、Esc 关闭，阻止全部快捷键泄漏到背景
-    if (shortcutModal && !shortcutModal.hidden) {
-      if (key === "Tab") {
-        var sFocus = getModalFocusables(shortcutModal);
-        if (!sFocus.length) {
-          e.preventDefault();
-          return;
-        }
-        var sFirst = sFocus[0];
-        var sLast = sFocus[sFocus.length - 1];
-        var sCur = document.activeElement;
-        if (!shortcutModal.contains(sCur)) {
-          e.preventDefault();
-          sFirst.focus();
-          return;
-        }
-        if (e.shiftKey && sCur === sFirst) {
-          e.preventDefault();
-          sLast.focus();
-        } else if (!e.shiftKey && sCur === sLast) {
-          e.preventDefault();
-          sFirst.focus();
-        }
-        return;
-      }
-      if (key === "Escape") {
-        e.preventDefault();
-        toggleShortcutModal(false);
-        return;
-      }
-      return;
-    }
-
-    if (!disclaimerAccepted) return;
-
-    var typing = isTypingTarget(document.activeElement);
-
-    // Esc：关闭展开的下拉菜单 -> 关闭快捷键浮层 -> 停止生成 -> 输入框失焦
     if (key === "Escape") {
       if (closeAllCustomSelects(true)) {
         e.preventDefault();
-        return;
-      }
-      if (!shortcutModal.hidden) {
-        e.preventDefault();
-        toggleShortcutModal(false);
-        return;
-      }
-      if (isGenerating) {
-        e.preventDefault();
-        cancelActiveRun("已停止生成");
-        return;
-      }
-      if (typing) {
-        document.activeElement.blur();
-      }
-      return;
-    }
-
-    // Ctrl+K / Cmd+K：聚焦到输入框
-    if ((e.ctrlKey || e.metaKey) && low === "k") {
-      e.preventDefault();
-      promptInput.focus();
-      promptInput.select();
-      return;
-    }
-
-    // Ctrl+B / Cmd+B：展开或收起右侧证据栏
-    if ((e.ctrlKey || e.metaKey) && low === "b") {
-      e.preventDefault();
-      setDrawerOpen(sideDrawer.classList.contains("collapsed"));
-      return;
-    }
-
-    // Alt 组合键（任何焦点下均可用）
-    if (e.altKey && !e.ctrlKey && !e.metaKey) {
-      if (low === "s") {
-        e.preventDefault();
-        if (llmOnline) {
-          manualSearchOnly = !manualSearchOnly;
-          syncWorkModeUi();
-        }
-        promptInput.focus();
-        return;
-      }
-      if (low === "n") {
-        e.preventDefault();
-        clearConversation();
-        return;
-      }
-      if (low === "t") {
-        e.preventDefault();
-        toggleTheme();
-        return;
-      }
-      if (key >= "1" && key <= "9") {
-        e.preventDefault();
-        locateEvidenceCard(parseInt(key, 10));
-        return;
-      }
-    }
-
-    // 以下为非输入态单键快捷操作
-    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
-
-    if (key === "/") {
-      e.preventDefault();
-      promptInput.focus();
-      return;
-    }
-
-    if (low === "j" && latestEvidence.length) {
-      e.preventDefault();
-      setDrawerOpen(true);
-      selectEvidenceByIndex(selectedEvidenceIdx + 1, false);
-      return;
-    }
-
-    if (low === "k" && latestEvidence.length) {
-      e.preventDefault();
-      setDrawerOpen(true);
-      selectEvidenceByIndex(selectedEvidenceIdx - 1, false);
-      return;
-    }
-
-    if (low === "c" && latestEvidence.length && selectedEvidenceIdx >= 0) {
-      var ev = latestEvidence[selectedEvidenceIdx];
-      var it = ev && (ev.item || ev);
-      if (it) {
-        e.preventDefault();
-        var activeCard = evList.querySelector('.ev-card[data-ev-idx="' + selectedEvidenceIdx + '"]');
-        var cpBtn = activeCard && activeCard.querySelector('[data-copy-id]');
-        doCopy(it.text || it.title || "", cpBtn);
       }
     }
   });

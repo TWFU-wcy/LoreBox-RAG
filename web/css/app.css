@@ -102,18 +102,6 @@ button {
   color: var(--text);
 }
 
-kbd {
-  display: inline-block;
-  padding: 1px 5px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  line-height: 1.4;
-  color: var(--text-2);
-  background: var(--hover);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-}
-
 /* 整体壳层 */
 .app-shell {
   display: flex;
@@ -1104,16 +1092,6 @@ mark.kw-hit {
   display: none;
 }
 
-.composer-hints {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-  padding: 0 2px;
-  font-size: 12px;
-  color: var(--text-3);
-}
-
 /* 右侧证据栏：固定 420px，收起时不占宽屏空间 */
 .side-drawer {
   width: 420px;
@@ -1406,7 +1384,7 @@ mark.kw-hit {
   font-size: 12.5px;
 }
 
-/* 快捷键速查浮层 */
+/* 弹窗通用层 */
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -1445,26 +1423,6 @@ mark.kw-hit {
   font-size: 15px;
   font-weight: 600;
   color: var(--text);
-}
-
-.shortcut-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.shortcut-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 7px 0;
-  font-size: 13px;
-  color: var(--text-2);
-  border-bottom: 1px solid var(--border);
-}
-
-.shortcut-row:last-child {
-  border-bottom: none;
 }
 
 /* 顶栏文字入口按钮与使用声明弹窗（复用 .modal-* 体系，严格单强调色） */
@@ -1972,7 +1930,6 @@ mark.kw-hit {
 
 .btn-send { height: 32px; padding: 0 16px; font-weight: 600; }
 .btn-send .ico { display: none; }
-.composer-hints { justify-content: flex-end; gap: 12px; }
 
 /* 证据栏 */
 .drawer-header { padding: 0 8px 0 18px; }

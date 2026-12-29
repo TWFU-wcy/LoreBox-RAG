@@ -1178,18 +1178,22 @@ console.log("[ALL 12 LOREBOX TESTS PASSED]");
     await new Promise((r) => setTimeout(r, 15));
     assert(els.promptInput.value === "保留这段话", "offline pure-chat send must preserve promptInput text");
     assert(els.messageList.children.length === 0, "offline pure-chat send must not create error turn");
-    // shortcutModal blocks Alt+N
+    // global shortcuts removed: Alt+N / Alt+S / / must not clear chat or toggle mode
     els.messageList.innerHTML = "keep-conversation";
-    els.shortcutModal.hidden = false;
+    let focusedCount = 0;
+    els.promptInput.focus = () => { focusedCount++; };
     (docListeners.keydown || []).forEach((fn) => fn({ key: "n", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() {} }));
-    assert(els.messageList.innerHTML === "keep-conversation", "shortcutModal open must block Alt+N from clearing chat");
+    (docListeners.keydown || []).forEach((fn) => fn({ key: "s", altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() {} }));
+    (docListeners.keydown || []).forEach((fn) => fn({ key: "/", altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, preventDefault() {} }));
+    assert(els.messageList.innerHTML === "keep-conversation", "Alt+N must not clear chat after shortcut removal");
+    assert(focusedCount === 0, "/ must not trigger shortcut focus after shortcut removal");
     // No-vector pack must NOT show 'BGE 语义就绪' when mounting no-vec pack
     els.packSelect.value = "no-vec";
     els.packSelect.dispatchEvent({ type: "change" });
     await new Promise((r) => setTimeout(r, 30));
     assert(els.neuralStatus.getAttribute("data-state") === "warn" && els.neuralStatus._statusText.textContent.includes("纯词法"), `no-vector pack must show warn/pure-lexical status (got ${els.neuralStatus.getAttribute("data-state")} / ${els.neuralStatus._statusText.textContent})`);
     assert(els.retrievalModeBtn.textContent.includes("降级"), `retrievalModeBtn must reflect degraded state (got ${els.retrievalModeBtn.textContent})`);
-    console.log("[OK] 36. app.js Batch 2 (theme norm, offline guard, shortcutModal trap, no-vector degraded status)");
+    console.log("[OK] 36. app.js Batch 2 (theme norm, offline guard, shortcuts removed, no-vector degraded status)");
   }
 
   console.log("[ALL 36 LOREBOX TESTS PASSED]");
