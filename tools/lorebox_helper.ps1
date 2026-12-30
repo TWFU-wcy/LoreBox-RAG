@@ -38,7 +38,7 @@
 
 $ErrorActionPreference = "Stop"
 
-$LOREBOX_VERSION      = "0.5.0"
+$LOREBOX_VERSION      = "0.5.1"
 $LOREBOX_REPO         = "TWFU-wcy/LoreBox-RAG"
 $LOREBOX_RELEASES_URL = "https://github.com/$LOREBOX_REPO/releases/latest"
 
