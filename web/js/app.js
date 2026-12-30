@@ -112,7 +112,7 @@
 
   var ANSWER_STYLE_STORAGE_KEY = "lorebox_answer_style";
   var ANSWER_STYLE_ORDER = ["full", "exam", "brief"];
-  var ANSWER_STYLE_LABELS = { full: "完整版", exam: "考场版", brief: "极简版" };
+  var ANSWER_STYLE_LABELS = { full: "完整版", exam: "要点版", brief: "极简版" };
   function getActiveAnswerStyle() {
     var v = styleSelect ? styleSelect.value : "full";
     return (v === "exam" || v === "brief") ? v : "full";
@@ -830,7 +830,7 @@
     }
     if (docChromeRefs.styleLabelEl) {
       var sKey = getActiveAnswerStyle();
-      var sShort = sKey === "exam" ? "考场" : (sKey === "brief" ? "极简" : "完整");
+      var sShort = sKey === "exam" ? "要点" : (sKey === "brief" ? "极简" : "完整");
       docChromeRefs.styleLabelEl.textContent = "样式：正文(" + sShort + ")";
     }
     if (docChromeRefs.statusModeBtn) {

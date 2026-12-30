@@ -1203,11 +1203,11 @@ console.log("[ALL 12 LOREBOX TESTS PASSED]");
   // 37. answer styles (full/exam/brief), orphan [证据k] merge, 【结论】 card, trailing-space code fence
   {
     const examMsgs = solver.buildMessages("简述共识", "essay", { evidence: [], isNegated: false }, profile, { answerStyle: "exam" });
-    assert(examMsgs[0].content.includes("考场版") && examMsgs[0].content.includes("严禁故意加错别字"), "exam style prompt injected");
+    assert(examMsgs[0].content.includes("要点版") && examMsgs[0].content.includes("严禁故意加错别字"), "exam style prompt injected");
     const briefMsgs = solver.buildMessages("简述共识", "essay", { evidence: [], isNegated: false }, profile, { answerStyle: "brief" });
     assert(briefMsgs[0].content.includes("极简版") && briefMsgs[0].content.includes("核心关键词"), "brief style prompt injected");
     const subExamMsgs = solver.buildSubQuestionMessages("背景", { label: "1.", text: "第一问" }, [], 1, 2, profile, false, { answerStyle: "exam" });
-    assert(subExamMsgs[0].content.includes("考场版"), "exam style forwarded to sub-question prompt");
+    assert(subExamMsgs[0].content.includes("要点版"), "exam style forwarded to sub-question prompt");
 
     const orphanMd = "第一条核心特征说明。\n[证据1]\n\n**【结论】联盟链属于多中心协作。**\n\n```bash   \necho ok\n```";
     const orphanHtml = solver.renderMarkdownSafe(orphanMd, { maxEvidenceNum: 3 });
@@ -1531,7 +1531,7 @@ console.log("[ALL 12 LOREBOX TESTS PASSED]");
     const idxBytes = Buffer.byteLength(idxHtml, "utf8");
     assert(idxBytes < 15000, `web/index.html must stay <15000 bytes (got ${idxBytes})`);
     assert(idxHtml.includes('id="docModeBtn"') && idxHtml.includes(">文档</button>"), "docModeBtn with neutral label '文档' required in index.html");
-    assert(!/伪装|作弊|摸鱼|老板键/.test(idxHtml), "index.html must not contain non-neutral disguise terms");
+    assert(!/伪装|作弊|摸鱼|老板键|考场/.test(idxHtml), "index.html must not contain non-neutral disguise terms");
 
     const vm = require("vm");
     const appCode = fs.readFileSync(path.join(BASE, "web", "js", "app.js"), "utf8");
