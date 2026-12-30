@@ -1524,6 +1524,266 @@ console.log("[ALL 12 LOREBOX TESTS PASSED]");
   }
 
   console.log("[ALL 42 LOREBOX TESTS PASSED]");
+
+  // 43. document mode (neutral monochrome Word paper view) static & VM integration checks
+  {
+    const idxHtml = fs.readFileSync(path.join(BASE, "web", "index.html"), "utf8");
+    const idxBytes = Buffer.byteLength(idxHtml, "utf8");
+    assert(idxBytes < 15000, `web/index.html must stay <15000 bytes (got ${idxBytes})`);
+    assert(idxHtml.includes('id="docModeBtn"') && idxHtml.includes(">文档</button>"), "docModeBtn with neutral label '文档' required in index.html");
+    assert(!/伪装|作弊|摸鱼|老板键/.test(idxHtml), "index.html must not contain non-neutral disguise terms");
+
+    const vm = require("vm");
+    const appCode = fs.readFileSync(path.join(BASE, "web", "js", "app.js"), "utf8");
+
+    function makeDocEl(tag) {
+      const attrs = {};
+      const listeners = {};
+      const classes = new Set();
+      const el = {
+        tagName: (tag || "DIV").toUpperCase(),
+        id: "",
+        style: {},
+        dataset: {},
+        children: [],
+        options: [],
+        selectedIndex: 0,
+        selectionStart: 0,
+        selectionEnd: 0,
+        _value: "",
+        get value() { return this._value; },
+        set value(v) { this._value = String(v); },
+        textContent: "",
+        innerHTML: "",
+        placeholder: "",
+        disabled: false,
+        hidden: false,
+        checked: false,
+        scrollTop: 0,
+        scrollHeight: 0,
+        clientHeight: 100,
+        offsetWidth: 120,
+        offsetParent: {},
+        parentNode: null,
+        classList: {
+          add: (...cs) => cs.forEach((c) => classes.add(c)),
+          remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+          toggle: (c, f) => {
+            if (typeof f === "boolean") { f ? classes.add(c) : classes.delete(c); return f; }
+            if (classes.has(c)) { classes.delete(c); return false; }
+            classes.add(c); return true;
+          },
+          contains: (c) => classes.has(c)
+        },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        dispatchEvent: (ev) => { (listeners[ev.type] || []).forEach((fn) => fn.call(el, ev)); },
+        setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; },
+        setAttribute(k, v) {
+          attrs[k] = String(v);
+          if (k === "id") {
+            el.id = String(v);
+            els[el.id] = el;
+          }
+        },
+        getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        removeAttribute: (k) => { delete attrs[k]; },
+        appendChild(ch) {
+          ch.parentNode = el;
+          this.children.push(ch);
+          if (ch.id) els[ch.id] = ch;
+          if (this.tagName === "SELECT" && ch.tagName === "OPTION") this.options.push(ch);
+          return ch;
+        },
+        removeChild(ch) {
+          const i = this.children.indexOf(ch);
+          if (i !== -1) this.children.splice(i, 1);
+          ch.parentNode = null;
+          return ch;
+        },
+        insertAdjacentHTML() {},
+        insertBefore(n) {
+          n.parentNode = el;
+          this.children.push(n);
+          if (n.id) els[n.id] = n;
+          return n;
+        },
+        querySelector(sel) {
+          if (sel === ".status-text") return (this._statusText = this._statusText || makeDocEl("span"));
+          return makeDocEl("span");
+        },
+        querySelectorAll() { return []; },
+        closest() { return null; },
+        contains() { return false; },
+        focus() {},
+        blur() {},
+        select() {},
+        scrollIntoView() {},
+        scrollTo() {},
+        remove() { if (this.parentNode && this.parentNode.removeChild) this.parentNode.removeChild(this); },
+        getBoundingClientRect: () => ({ left: 0, right: 120, top: 0, bottom: 32, width: 120, height: 32 })
+      };
+      return el;
+    }
+
+    const storage = { lorebox_disclaimer_version: "1.0" };
+    const winListeners = {};
+    const els = {};
+    const getEl = (id) => {
+      if (!els[id]) {
+        const created = makeDocEl(id === "packSelect" || id === "modeSelect" || id === "styleSelect" || id === "moduleSelect" ? "select" : "div");
+        created.id = id;
+        created.parentNode = { insertBefore(n) { return n; } };
+        els[id] = created;
+      }
+      return els[id];
+    };
+    const appShellEl = makeDocEl("div");
+    const chatInnerEl = makeDocEl("div");
+    const docEl = makeDocEl("html");
+    const headEl = makeDocEl("head");
+    const origTitle = "知匣 LoreBox RAG · 本地离线知识库工作台";
+    const docObj = {
+      title: origTitle,
+      head: headEl,
+      body: makeDocEl("body"),
+      documentElement: docEl,
+      activeElement: null,
+      getElementById: (id) => {
+        if (id === "docChromeTop" || id === "docStatusBar" || id === "docPaperHeader" ||
+            id === "docExitStatusBtn" || id === "docTitleFilename" || id === "docPaperTitle" ||
+            id === "docFontLabel" || id === "docStyleLabel" || id === "docPageInfo" ||
+            id === "docWordCount" || id === "docStatusMode" || id === "docSealLine") {
+          return els[id] || null;
+        }
+        return getEl(id);
+      },
+      querySelector: (sel) => {
+        if (sel === ".app-shell") return appShellEl;
+        if (sel === ".chat-inner") return chatInnerEl;
+        return makeDocEl("div");
+      },
+      querySelectorAll: () => [],
+      createElement: (tag) => {
+        const el = makeDocEl(tag);
+        // Track known dynamic IDs created inside innerHTML strings so getElementById finds them
+        let htmlBuf = "";
+        Object.defineProperty(el, "innerHTML", {
+          get() { return htmlBuf; },
+          set(v) {
+            htmlBuf = String(v);
+            const idRe = /id="(doc[A-Za-z0-9]+)"/g;
+            let m;
+            while ((m = idRe.exec(htmlBuf)) !== null) {
+              if (!els[m[1]]) {
+                const sub = makeDocEl("div");
+                sub.id = m[1];
+                els[m[1]] = sub;
+              }
+            }
+          }
+        });
+        return el;
+      },
+      addEventListener() {}
+    };
+
+    const sandbox = {
+      console,
+      setTimeout,
+      clearTimeout,
+      setInterval: () => 0,
+      requestAnimationFrame: (fn) => { fn(Date.now()); return 1; },
+      cancelAnimationFrame() {},
+      performance: { now: () => Date.now() },
+      URL,
+      AbortController,
+      Event: class { constructor(t) { this.type = t; } },
+      MutationObserver: class { observe() {} disconnect() {} },
+      HTMLSelectElement: { prototype: {} },
+      window: {
+        innerWidth: 1280,
+        innerHeight: 800,
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+        getSelection: () => "",
+        addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); }
+      },
+      localStorage: {
+        getItem: (k) => (k in storage ? storage[k] : null),
+        setItem: (k, v) => { storage[k] = String(v); },
+        removeItem: (k) => { delete storage[k]; }
+      },
+      navigator: {},
+      document: docObj,
+      fetch: async (url) => {
+        if (url.includes("knowledges_index")) {
+          return { ok: true, status: 200, json: async () => ({ schemaVersion: 2, defaultPack: "net", packs: [{ id: "net", name: "计算机网络", path: "net" }] }) };
+        }
+        if (url.includes("manifest.json")) {
+          return { ok: true, status: 200, json: async () => ({ id: "net", name: "计算机网络", files: { kb: "kb.json" } }) };
+        }
+        if (url.includes("kb.json")) {
+          return { ok: true, status: 200, json: async () => ({ modules: [], items: [] }) };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      },
+      createLexicalEngine,
+      createRagSolver: () => ({
+        checkHealth: async () => ({ ok: true, loading: false, model: "local-qwen", contextWindow: 4096 }),
+        abort() {},
+        renderMarkdownSafe: (s) => s,
+        extractKeyAnswer: () => null
+      }),
+      createNeuralClient: (opts) => ({
+        init: async () => { opts.onStatusChange && opts.onStatusChange("fallback", "词法兜底"); return false; },
+        loadPackVectors: async () => ({ docCount: 0, dim: 512 }),
+        clearVectors: async () => {},
+        isInitializing: () => false,
+        isModelReady: () => false,
+        isReady: () => false,
+        encodeQueryAndScore: async () => null,
+        encodeBatchAndScore: async () => null
+      })
+    };
+
+    vm.runInNewContext(appCode, sandbox, { filename: "app.js" });
+    await new Promise((r) => setTimeout(r, 35));
+
+    // Enter doc mode via #docModeBtn
+    els.docModeBtn.dispatchEvent({ type: "click" });
+    assert(docEl.getAttribute("data-view") === "doc", "clicking docModeBtn must set data-view='doc'");
+    assert(storage.lorebox_view_mode === "doc", "doc mode must persist lorebox_view_mode='doc'");
+    assert(docObj.title.includes(".docx - Word"), `doc mode must disguise document.title (got ${docObj.title})`);
+    assert(els.promptInput.placeholder === "在此输入试题或作答内容…", `doc mode must set neutral placeholder (got ${els.promptInput.placeholder})`);
+    assert(!!els.docChromeTop && !!els.docStatusBar && !!els.docPaperHeader, "doc mode must mount Word chrome elements");
+    assert(headEl.children.some((n) => n.getAttribute && n.getAttribute("data-doc-favicon") === "1"), "doc mode must inject monochrome favicon");
+
+    // Font toggle menu action
+    const fsBefore = docEl.getAttribute("data-font-size");
+    const fontBtnStub = { getAttribute: (k) => (k === "data-doc-act" ? "font" : null) };
+    els.docChromeTop.dispatchEvent({ type: "click", target: { closest: (sel) => (sel === "[data-doc-act]" ? fontBtnStub : null) } });
+    assert(docEl.getAttribute("data-font-size") !== fsBefore, "doc menu 'font' action must toggle data-font-size");
+
+    // Clear conversation menu action
+    els.messageList.innerHTML = "<article>old</article>";
+    const clearBtnStub = { getAttribute: (k) => (k === "data-doc-act" ? "clear" : null) };
+    els.docChromeTop.dispatchEvent({ type: "click", target: { closest: (sel) => (sel === "[data-doc-act]" ? clearBtnStub : null) } });
+    assert(els.messageList.innerHTML === "", "doc menu 'clear' action must clear messageList");
+
+    // Exit doc mode via status bar button
+    els.docExitStatusBtn.dispatchEvent({ type: "click" });
+    assert(docEl.getAttribute("data-view") === null, "exiting doc mode must remove data-view");
+    assert(docObj.title === origTitle, `exiting doc mode must restore original title (got ${docObj.title})`);
+    assert(!("lorebox_view_mode" in storage), "exiting doc mode must clear lorebox_view_mode from storage");
+
+    // Sync via storage event without rewriting storage
+    (winListeners.storage || []).forEach((fn) => fn({ key: "lorebox_view_mode", newValue: "doc" }));
+    assert(docEl.getAttribute("data-view") === "doc", "storage event with 'doc' must activate doc mode");
+    assert(!("lorebox_view_mode" in storage), "storage event sync must not rewrite localStorage");
+
+    console.log(`[OK] 43. document mode static & VM integration checks (${idxBytes} bytes)`);
+  }
+
+  console.log("[ALL 43 LOREBOX TESTS PASSED]");
 })().catch((err) => {
   console.error("[FAIL]", err);
   process.exit(1);

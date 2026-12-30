@@ -5,8 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="color-scheme" content="light dark">
 <title>知匣 LoreBox RAG · 本地离线知识库工作台</title>
-<script>(function(){var pref="system",fs="large";try{var t=localStorage.getItem("lorebox_theme");if(t==="dark"||t==="light"||t==="system")pref=t;var f=localStorage.getItem("lorebox_font_size");if(f==="normal")fs="normal";}catch(e){}var sysDark=false;try{sysDark=!!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);}catch(e){}var next=pref==="system"?(sysDark?"dark":"light"):pref;var meta=document.querySelector('meta[name="color-scheme"]');if(meta)meta.content=pref==="system"?"light dark":pref;document.documentElement.setAttribute("data-theme",next);document.documentElement.setAttribute("data-font-size",fs);document.documentElement.style.colorScheme=next;document.documentElement.style.backgroundColor=next==="dark"?"#111111":"#fafaf9";})();</script>
-<link rel="stylesheet" href="./css/app.css?v=15">
+<script>(function(){var d=document.documentElement,p="system",fs="large",v="";try{var t=localStorage.getItem("lorebox_theme");if(t==="dark"||t==="light"||t==="system")p=t;if(localStorage.getItem("lorebox_font_size")==="normal")fs="normal";if(localStorage.getItem("lorebox_view_mode")==="doc")v="doc";}catch(e){}var s=0;try{s=matchMedia("(prefers-color-scheme:dark)").matches}catch(e){}var n=p==="system"?(s?"dark":"light"):p,m=document.querySelector('meta[name="color-scheme"]');if(m)m.content=p==="system"?"light dark":p;d.setAttribute("data-theme",n);d.setAttribute("data-font-size",fs);if(v){d.setAttribute("data-view","doc");d.style.colorScheme="light";d.style.backgroundColor="#e6e6e6"}else{d.style.colorScheme=n;d.style.backgroundColor=n==="dark"?"#111111":"#fafaf9"}})();</script>
+<link rel="stylesheet" href="./css/app.css?v=16">
 </head>
 <body>
 <div class="app-shell">
@@ -44,6 +44,7 @@
         <button type="button" class="theme-opt" data-theme-set="light" title="浅色"><svg class="ico"><use href="#ico-sun"></use></svg><span>浅色</span></button>
         <button type="button" class="theme-opt" data-theme-set="dark" title="深色"><svg class="ico"><use href="#ico-moon"></use></svg><span>深色</span></button>
       </div>
+      <button type="button" id="docModeBtn" class="topbar-link-btn" title="切换文档模式" aria-pressed="false">文档</button>
       <button type="button" id="aboutBtn" class="topbar-link-btn" title="关于知匣">关于</button>
     </div>
   </header>
@@ -254,6 +255,6 @@
 <script src="./js/lexical_engine.js?v=2"></script>
 <script src="./js/neural_client.js?v=2"></script>
 <script src="./js/rag_solver.js?v=17"></script>
-<script src="./js/app.js?v=20"></script>
+<script src="./js/app.js?v=21"></script>
 </body>
 </html>

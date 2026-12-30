@@ -41,6 +41,8 @@
   var drawerToggleBtn = document.getElementById("drawerToggleBtn");
   var drawerCloseBtn = document.getElementById("drawerCloseBtn");
   var themeOptBtns = document.querySelectorAll(".theme-opt[data-theme-set]");
+  var docModeBtn = document.getElementById("docModeBtn");
+  var workspaceEl = document.getElementById("workspace");
   var aboutBtn = document.getElementById("aboutBtn");
   var aboutModal = document.getElementById("aboutModal");
   var aboutCloseBtn = document.getElementById("aboutCloseBtn");
@@ -130,6 +132,7 @@
     styleSelect.addEventListener("change", function () {
       var nextS = getActiveAnswerStyle();
       try { localStorage.setItem(ANSWER_STYLE_STORAGE_KEY, nextS); } catch (e) {}
+      syncDocStats();
     });
   })();
 
@@ -312,6 +315,7 @@
     isGenerating = false;
     stopBtn.hidden = true;
     sendBtn.disabled = !disclaimerAccepted || isMountingPack;
+    syncDocStats();
   }
 
   function cancelQuickSearch(clearInput) {
@@ -510,6 +514,22 @@
   // 主题管理（三态：跟随系统 / 浅色 / 深色；非法值统一规范为跟随系统）
   var THEME_STORAGE_KEY = "lorebox_theme";
   var FONT_SIZE_STORAGE_KEY = "lorebox_font_size";
+  var VIEW_MODE_STORAGE_KEY = "lorebox_view_mode";
+  var ORIGINAL_DOC_TITLE = (typeof document !== "undefined" && document.title) ? document.title : "知匣 LoreBox RAG · 本地离线知识库工作台";
+  var DOC_FAVICON_URI = "data:image/svg+xml," + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">' +
+      '<rect x="3" y="2" width="26" height="28" rx="1" fill="#ffffff" stroke="#2b2b2b" stroke-width="2"/>' +
+      '<rect x="3" y="2" width="16" height="28" fill="#2b2b2b"/>' +
+      '<path d="M7 10l2.2 12h1.8l1.6-7.5L14.2 22H16l2.2-12h-1.8l-1.3 8.2L13.5 11h-1.8l-1.6 7.2L8.8 10H7z" fill="#ffffff"/>' +
+      '<path d="M21 10h5M21 15h5M21 20h5M21 25h3" stroke="#666666" stroke-width="1.5"/>' +
+    '</svg>'
+  );
+  var docMode = false;
+  var docSealVisible = true;
+  var docScoreVisible = true;
+  var docCiteVisible = false;
+  var docChromeRefs = null;
+  var docFaviconLink = null;
   var themePref = "system";
   var sysThemeMql = null;
   try {
@@ -528,7 +548,7 @@
     var next = resolveEffectiveTheme(themePref);
     document.documentElement.setAttribute("data-theme", next);
     if (document.documentElement.style) {
-      document.documentElement.style.colorScheme = next;
+      document.documentElement.style.colorScheme = docMode ? "light" : next;
       document.documentElement.style.backgroundColor = "";
     }
     try {
@@ -563,6 +583,303 @@
     if (persist !== false) {
       try { localStorage.setItem(FONT_SIZE_STORAGE_KEY, nextFs); } catch (e) {}
     }
+    syncDocStats();
+  }
+
+  function ensureDocChrome() {
+    if (docChromeRefs) return docChromeRefs;
+    if (!appShell || typeof document.createElement !== "function") return null;
+    var topEl = document.createElement("div");
+    topEl.id = "docChromeTop";
+    topEl.className = "doc-chrome-top";
+    topEl.innerHTML =
+      '<div class="doc-titlebar">' +
+        '<div class="doc-titlebar-left">' +
+          '<span class="doc-autosave">自动保存 <b>关</b></span>' +
+          '<span class="doc-tb-ico" aria-hidden="true">' +
+            '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2.5 2.5h8.5l2.5 2.5v8.5h-11z"/><path d="M5 2.5v3.5h5.5V2.5M4.5 13.5V9h7v4.5"/></svg>' +
+          '</span>' +
+          '<span class="doc-tb-ico" aria-hidden="true">' +
+            '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M5 6.5H10a3 3 0 0 1 0 6H7"/><path d="M7.5 4 5 6.5 7.5 9"/></svg>' +
+          '</span>' +
+          '<span class="doc-tb-ico" aria-hidden="true">' +
+            '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M11 6.5H6a3 3 0 0 0 0 6h3"/><path d="M8.5 4 11 6.5 8.5 9"/></svg>' +
+          '</span>' +
+        '</div>' +
+        '<div class="doc-titlebar-center"><span id="docTitleFilename">2026学年综合复习测试卷（A卷）.docx - Word</span></div>' +
+        '<div class="doc-titlebar-right"><span class="doc-saved-state">已保存</span></div>' +
+      '</div>' +
+      '<div class="doc-menubar" role="menubar" aria-label="文档菜单">' +
+        '<button type="button" class="doc-tab" role="menuitem" data-doc-act="clear" title="新建空白文档">文件</button>' +
+        '<button type="button" class="doc-tab active" role="menuitem" data-doc-act="font" title="切换正文号数">开始</button>' +
+        '<button type="button" class="doc-tab" role="menuitem" data-doc-act="focus" title="定位到答题处">插入</button>' +
+        '<button type="button" class="doc-tab" role="menuitem" data-doc-act="score" title="显示或隐藏得分栏">设计</button>' +
+        '<button type="button" class="doc-tab" role="menuitem" data-doc-act="seal" title="显示或隐藏装订密封线">布局</button>' +
+        '<button type="button" class="doc-tab" role="menuitem" data-doc-act="cites" title="显示或隐藏参考标注">引用</button>' +
+        '<button type="button" class="doc-tab" role="menuitem" data-doc-act="search-mode" title="切换原文校对模式">审阅</button>' +
+        '<button type="button" class="doc-tab" role="menuitem" data-doc-act="exit" title="退出文档模式">视图</button>' +
+      '</div>' +
+      '<div class="doc-ribbon">' +
+        '<div class="doc-rib-group">' +
+          '<span class="doc-rib-box">宋体</span>' +
+          '<button type="button" class="doc-rib-btn doc-rib-size" data-doc-act="font" id="docFontLabel" title="切换正文字号">小四</button>' +
+        '</div>' +
+        '<span class="doc-rib-sep" aria-hidden="true"></span>' +
+        '<div class="doc-rib-group doc-rib-fmt" aria-hidden="true">' +
+          '<span class="doc-rib-glyph"><b>B</b></span>' +
+          '<span class="doc-rib-glyph"><i>I</i></span>' +
+          '<span class="doc-rib-glyph"><u>U</u></span>' +
+        '</div>' +
+        '<span class="doc-rib-sep" aria-hidden="true"></span>' +
+        '<div class="doc-rib-group doc-rib-align" aria-hidden="true">' +
+          '<span class="doc-align-ico"><svg viewBox="0 0 14 12" width="12" height="10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1 2h12M1 5h8M1 8h12M1 11h9"/></svg></span>' +
+          '<span class="doc-align-ico"><svg viewBox="0 0 14 12" width="12" height="10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1 2h12M3 5h8M1 8h12M2.5 11h9"/></svg></span>' +
+          '<span class="doc-align-ico"><svg viewBox="0 0 14 12" width="12" height="10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1 2h12M1 5h12M1 8h12M1 11h12"/></svg></span>' +
+        '</div>' +
+        '<span class="doc-rib-sep" aria-hidden="true"></span>' +
+        '<div class="doc-rib-group">' +
+          '<button type="button" class="doc-rib-btn" data-doc-act="style" id="docStyleLabel" title="切换正文样式">样式：正文(完整)</button>' +
+        '</div>' +
+      '</div>' +
+      '<div class="doc-ruler" aria-hidden="true">' +
+        '<div class="doc-ruler-track">' +
+          '<span>2</span><span>4</span><span>6</span><span>8</span><span>10</span><span>12</span><span>14</span><span>16</span><span>18</span><span>20</span><span>22</span><span>24</span><span>26</span><span>28</span><span>30</span><span>32</span><span>34</span><span>36</span>' +
+        '</div>' +
+      '</div>';
+
+    var ws = workspaceEl || (typeof document.getElementById === "function" ? document.getElementById("workspace") : null);
+    if (ws && typeof appShell.insertBefore === "function") {
+      appShell.insertBefore(topEl, ws);
+    } else if (typeof appShell.appendChild === "function") {
+      appShell.appendChild(topEl);
+    }
+
+    var sealEl = null;
+    var headerEl = null;
+    var chatInner = (typeof document.querySelector === "function") ? document.querySelector(".chat-inner") : null;
+    if (chatInner) {
+      sealEl = document.createElement("div");
+      sealEl.id = "docSealLine";
+      sealEl.className = "doc-seal-line";
+      sealEl.setAttribute("aria-hidden", "true");
+      sealEl.innerHTML =
+        '<span class="doc-seal-info">班级：________　姓名：________　学号：________</span>' +
+        '<span class="doc-seal-warn">密　封　线　内　不　要　答　题</span>';
+
+      headerEl = document.createElement("section");
+      headerEl.id = "docPaperHeader";
+      headerEl.className = "doc-paper-header";
+      headerEl.innerHTML =
+        '<div class="doc-paper-term">2025—2026 学年第二学期课程考核试卷（A 卷）</div>' +
+        '<h1 id="docPaperTitle" class="doc-paper-title">综合复习测试卷</h1>' +
+        '<div class="doc-paper-meta">考试形式：笔试　　考试时间：120 分钟　　总分：100 分</div>' +
+        '<table class="doc-score-table" id="docScoreTable" aria-label="得分栏">' +
+          '<thead><tr><th>题号</th><th>一</th><th>二</th><th>三</th><th>四</th><th>总分</th><th>核分人</th></tr></thead>' +
+          '<tbody><tr><th>得分</th><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody>' +
+        '</table>' +
+        '<div class="doc-section-hd">一、综合应用与简答题（请根据题干要求在下方空白处作答）</div>';
+
+      if (welcomeView && typeof chatInner.insertBefore === "function") {
+        chatInner.insertBefore(sealEl, welcomeView);
+        chatInner.insertBefore(headerEl, welcomeView);
+      } else if (typeof chatInner.appendChild === "function") {
+        chatInner.appendChild(sealEl);
+        chatInner.appendChild(headerEl);
+      }
+    }
+
+    var statusEl = document.createElement("footer");
+    statusEl.id = "docStatusBar";
+    statusEl.className = "doc-status-bar";
+    statusEl.innerHTML =
+      '<div class="doc-status-left">' +
+        '<span id="docPageInfo">第 1 页，共 1 页</span>' +
+        '<span id="docWordCount">0 个字</span>' +
+        '<span>中文(中国)</span>' +
+        '<button type="button" id="docStatusMode" class="doc-status-btn" title="切换校对状态或停止生成">校对: 标准</button>' +
+      '</div>' +
+      '<div class="doc-status-right">' +
+        '<button type="button" id="docExitStatusBtn" class="doc-status-btn doc-status-active" title="退出文档模式">文档视图</button>' +
+        '<span class="doc-zoom" aria-hidden="true">－ ──|── ＋　100%</span>' +
+      '</div>';
+    if (typeof appShell.appendChild === "function") {
+      appShell.appendChild(statusEl);
+    }
+
+    docChromeRefs = {
+      topEl: topEl,
+      sealEl: sealEl,
+      headerEl: headerEl,
+      statusEl: statusEl,
+      filenameEl: typeof document.getElementById === "function" ? document.getElementById("docTitleFilename") : null,
+      paperTitleEl: typeof document.getElementById === "function" ? document.getElementById("docPaperTitle") : null,
+      fontLabelEl: typeof document.getElementById === "function" ? document.getElementById("docFontLabel") : null,
+      styleLabelEl: typeof document.getElementById === "function" ? document.getElementById("docStyleLabel") : null,
+      pageInfoEl: typeof document.getElementById === "function" ? document.getElementById("docPageInfo") : null,
+      wordCountEl: typeof document.getElementById === "function" ? document.getElementById("docWordCount") : null,
+      statusModeBtn: typeof document.getElementById === "function" ? document.getElementById("docStatusMode") : null,
+      exitStatusBtn: typeof document.getElementById === "function" ? document.getElementById("docExitStatusBtn") : null
+    };
+
+    if (typeof topEl.addEventListener === "function") {
+      topEl.addEventListener("click", function (e) {
+        var btn = e && e.target && typeof e.target.closest === "function" ? e.target.closest("[data-doc-act]") : null;
+        if (!btn) return;
+        handleDocMenuAction(btn.getAttribute("data-doc-act"));
+      });
+    }
+    if (docChromeRefs.exitStatusBtn && typeof docChromeRefs.exitStatusBtn.addEventListener === "function") {
+      docChromeRefs.exitStatusBtn.addEventListener("click", function () {
+        applyDocMode(false, true);
+      });
+    }
+    if (docChromeRefs.statusModeBtn && typeof docChromeRefs.statusModeBtn.addEventListener === "function") {
+      docChromeRefs.statusModeBtn.addEventListener("click", function () {
+        if (isGenerating) {
+          cancelActiveRun("已停止生成");
+        } else if (llmOnline) {
+          manualSearchOnly = !manualSearchOnly;
+          syncWorkModeUi();
+          focusPromptInput(false);
+        }
+      });
+    }
+
+    syncDocModeMeta();
+    syncDocStats();
+    return docChromeRefs;
+  }
+
+  function handleDocMenuAction(act) {
+    if (!act) return;
+    if (act === "clear") {
+      clearConversation();
+    } else if (act === "font") {
+      var curFs = document.documentElement.getAttribute("data-font-size") === "large" ? "large" : "normal";
+      applyFontSize(curFs === "large" ? "normal" : "large", true);
+    } else if (act === "focus") {
+      focusPromptInput(true);
+    } else if (act === "score") {
+      docScoreVisible = !docScoreVisible;
+      if (appShell && appShell.classList) appShell.classList.toggle("doc-hide-score", !docScoreVisible);
+    } else if (act === "seal") {
+      docSealVisible = !docSealVisible;
+      if (appShell && appShell.classList) appShell.classList.toggle("doc-hide-seal", !docSealVisible);
+    } else if (act === "cites") {
+      docCiteVisible = !docCiteVisible;
+      if (appShell && appShell.classList) appShell.classList.toggle("doc-show-cites", docCiteVisible);
+    } else if (act === "search-mode") {
+      if (llmOnline) {
+        manualSearchOnly = !manualSearchOnly;
+        syncWorkModeUi();
+        focusPromptInput(false);
+      }
+    } else if (act === "style") {
+      if (styleSelect) {
+        var nextS = getNextAnswerStyle(getActiveAnswerStyle());
+        styleSelect.value = nextS;
+        try { localStorage.setItem(ANSWER_STYLE_STORAGE_KEY, nextS); } catch (e) {}
+        syncDocStats();
+      }
+    } else if (act === "exit") {
+      applyDocMode(false, true);
+    }
+  }
+
+  function syncDocModeMeta() {
+    var courseName = (currentManifest && typeof currentManifest.name === "string") ? currentManifest.name.trim() : "";
+    var paperTitle = courseName ? ("《" + courseName + "》课程综合试卷") : "综合复习测试卷";
+    var filename = courseName ? ("《" + courseName + "》期末综合测试卷（A卷）.docx - Word") : "2026学年综合复习测试卷（A卷）.docx - Word";
+    if (docChromeRefs) {
+      if (docChromeRefs.paperTitleEl) docChromeRefs.paperTitleEl.textContent = paperTitle;
+      if (docChromeRefs.filenameEl) docChromeRefs.filenameEl.textContent = filename;
+    }
+    if (typeof document !== "undefined") {
+      if (docMode) {
+        document.title = filename;
+        if (document.head && typeof document.createElement === "function" && !docFaviconLink) {
+          var link = document.createElement("link");
+          link.setAttribute("rel", "icon");
+          link.setAttribute("type", "image/svg+xml");
+          link.setAttribute("data-doc-favicon", "1");
+          link.setAttribute("href", DOC_FAVICON_URI);
+          document.head.appendChild(link);
+          docFaviconLink = link;
+        }
+      } else {
+        document.title = ORIGINAL_DOC_TITLE;
+        if (docFaviconLink && docFaviconLink.parentNode && typeof docFaviconLink.parentNode.removeChild === "function") {
+          docFaviconLink.parentNode.removeChild(docFaviconLink);
+        }
+        docFaviconLink = null;
+      }
+    }
+  }
+
+  function syncDocStats() {
+    if (!docChromeRefs) return;
+    var msgText = (messageList && messageList.textContent) ? String(messageList.textContent) : "";
+    var inpText = (promptInput && promptInput.value) ? String(promptInput.value) : "";
+    var chars = (msgText + inpText).replace(/\s+/g, "").length;
+    var pages = Math.max(1, Math.ceil(chars / 900));
+    if (docChromeRefs.wordCountEl) docChromeRefs.wordCountEl.textContent = chars + " 个字";
+    if (docChromeRefs.pageInfoEl) docChromeRefs.pageInfoEl.textContent = "第 1 页，共 " + pages + " 页";
+    if (docChromeRefs.fontLabelEl) {
+      var isLarge = document.documentElement.getAttribute("data-font-size") === "large";
+      docChromeRefs.fontLabelEl.textContent = isLarge ? "小四" : "五号";
+    }
+    if (docChromeRefs.styleLabelEl) {
+      var sKey = getActiveAnswerStyle();
+      var sShort = sKey === "exam" ? "考场" : (sKey === "brief" ? "极简" : "完整");
+      docChromeRefs.styleLabelEl.textContent = "样式：正文(" + sShort + ")";
+    }
+    if (docChromeRefs.statusModeBtn) {
+      if (isGenerating) {
+        docChromeRefs.statusModeBtn.textContent = "正在校验文档… · 停止";
+        docChromeRefs.statusModeBtn.setAttribute("data-busy", "1");
+      } else {
+        docChromeRefs.statusModeBtn.textContent = isSearchOnlyMode() ? "校对: 原文" : "校对: 标准";
+        docChromeRefs.statusModeBtn.removeAttribute("data-busy");
+      }
+    }
+  }
+
+  function applyDocMode(enable, persist) {
+    docMode = !!enable;
+    if (docMode) ensureDocChrome();
+    if (docMode) {
+      document.documentElement.setAttribute("data-view", "doc");
+      if (document.documentElement.style) {
+        document.documentElement.style.colorScheme = "light";
+        document.documentElement.style.backgroundColor = "";
+      }
+    } else {
+      document.documentElement.removeAttribute("data-view");
+      if (document.documentElement.style) {
+        document.documentElement.style.colorScheme = resolveEffectiveTheme(themePref);
+        document.documentElement.style.backgroundColor = "";
+      }
+    }
+    if (docModeBtn) {
+      docModeBtn.classList.toggle("active", docMode);
+      docModeBtn.setAttribute("aria-pressed", docMode ? "true" : "false");
+    }
+    if (persist !== false) {
+      try {
+        if (docMode) {
+          localStorage.setItem(VIEW_MODE_STORAGE_KEY, "doc");
+        } else if (typeof localStorage.removeItem === "function") {
+          localStorage.removeItem(VIEW_MODE_STORAGE_KEY);
+        } else {
+          localStorage.setItem(VIEW_MODE_STORAGE_KEY, "");
+        }
+      } catch (e) {}
+    }
+    if (typeof closeAllCustomSelects === "function") closeAllCustomSelects(false);
+    syncDocModeMeta();
+    syncWorkModeUi();
+    syncDocStats();
+    if (docMode) focusPromptInput(false);
   }
 
   (function initThemeAndFont() {
@@ -572,6 +889,9 @@
     var savedFs = "large";
     try { savedFs = localStorage.getItem(FONT_SIZE_STORAGE_KEY) || "large"; } catch (e) {}
     applyFontSize(savedFs, false);
+    var savedView = "";
+    try { savedView = localStorage.getItem(VIEW_MODE_STORAGE_KEY) || ""; } catch (e) {}
+    if (savedView === "doc") applyDocMode(true, false);
   })();
 
   if (sysThemeMql) {
@@ -592,6 +912,8 @@
         applyTheme(e.newValue || "system", false);
       } else if (e.key === FONT_SIZE_STORAGE_KEY) {
         applyFontSize(e.newValue || "normal", false);
+      } else if (e.key === VIEW_MODE_STORAGE_KEY) {
+        applyDocMode(e.newValue === "doc", false);
       }
     });
   }
@@ -599,6 +921,12 @@
   for (var ti = 0; ti < themeOptBtns.length; ti++) {
     themeOptBtns[ti].addEventListener("click", function () {
       applyTheme(this.getAttribute("data-theme-set"), true);
+    });
+  }
+
+  if (docModeBtn) {
+    docModeBtn.addEventListener("click", function () {
+      applyDocMode(!docMode, true);
     });
   }
 
@@ -631,7 +959,7 @@
     if (searchOnly) {
       sendBtnText.textContent = "搜原文";
       if (sendIcoUse) sendIcoUse.setAttribute("href", "#ico-search");
-      promptInput.placeholder = "输入关键词直接检索原文…";
+      promptInput.placeholder = docMode ? "在此输入检索关键词…" : "输入关键词直接检索原文…";
       modeBanner.hidden = false;
       if (!llmOnline) {
         if (!lexicalEngine) {
@@ -651,9 +979,10 @@
     } else {
       sendBtnText.textContent = "发送";
       if (sendIcoUse) sendIcoUse.setAttribute("href", "#ico-send");
-      promptInput.placeholder = "输入问题、报错日志或关键词…";
+      promptInput.placeholder = docMode ? "在此输入试题或作答内容…" : "输入问题、报错日志或关键词…";
       modeBanner.hidden = true;
     }
+    syncDocStats();
   }
 
   workModeQaBtn.addEventListener("click", function () {
@@ -875,6 +1204,7 @@
     optionBar.innerHTML = "";
     renderEvidencePanel([], "", [], null);
     updateScrollBottomBtn();
+    syncDocStats();
     focusPromptInput(false);
   }
 
@@ -1116,6 +1446,7 @@
         renderBrowseControls();
         renderKbInfoCard(null);
         renderEvidencePanel([], "", [], null);
+        syncDocModeMeta();
         syncRetrievalStatusUi();
         syncWorkModeUi();
         return;
@@ -1186,6 +1517,7 @@
         renderBrowseControls();
         renderKbInfoCard(currentManifest);
         renderEvidencePanel([], degradedNote, [], null);
+        syncDocModeMeta();
         syncRetrievalStatusUi();
         syncWorkModeUi();
         focusPromptInput(false);
@@ -1986,6 +2318,7 @@
       isGenerating = true;
       stopBtn.hidden = false;
       sendBtn.disabled = true;
+      syncDocStats();
       activeTurnCleanup = function (statusLabel) {
         var metaText = statusLabel ? ("只搜原文（" + statusLabel + "）· 命中 " + list.length + " 条") : baseMeta;
         turnEl._evidenceSnapshot = { packId: turnPackId, evidence: list, meta: metaText, terms: terms };
@@ -2022,6 +2355,7 @@
           isGenerating = false;
           stopBtn.hidden = true;
           sendBtn.disabled = !disclaimerAccepted || isMountingPack;
+          syncDocStats();
         }
       }
     }
@@ -2198,6 +2532,7 @@
     stopBtn.hidden = false;
     sendBtn.disabled = true;
     state.compareMode = false;
+    syncDocStats();
 
     var rewriteHint = "本次为「" + nextLabel + "」改写：请基于相同的参考证据换一种清晰准确的组织方式作答，不要遗漏关键术语、命令或数值。";
     var outText = "";
@@ -2280,6 +2615,7 @@
         if (slowTipEl) slowTipEl.hidden = true;
         stopBtn.hidden = true;
         sendBtn.disabled = !disclaimerAccepted || isMountingPack;
+        syncDocStats();
         focusPromptInput(true);
       }
     }
@@ -2506,6 +2842,7 @@
     isGenerating = true;
     stopBtn.hidden = false;
     sendBtn.disabled = true;
+    syncDocStats();
 
     // rAF 节流渲染器（不阻塞用户阅读上方已到达的原文，取消后立即停更）
     var pendingMd = null;
@@ -2534,6 +2871,7 @@
         chatScroll.scrollTop = chatScroll.scrollHeight;
       }
       updateScrollBottomBtn();
+      syncDocStats();
     }
 
     function scheduleRender(mdText, force) {
@@ -2785,6 +3123,7 @@
         slowTipEl.hidden = true;
         stopBtn.hidden = true;
         sendBtn.disabled = !disclaimerAccepted || isMountingPack;
+        syncDocStats();
         focusPromptInput(true);
       }
     }
@@ -2828,6 +3167,7 @@
     browsingHistory = false;
     autoResize();
     updateOptionChips(this.value);
+    syncDocStats();
   });
   promptInput.addEventListener("keydown", function (e) {
     if (e.isComposing || isImeComposing || e.keyCode === 229) return;
